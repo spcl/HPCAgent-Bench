@@ -4,14 +4,15 @@
 outputs (the parity harness of slice L0; it goes with run_cluster.sh)."""
 
 import pathlib
-import stat
 import subprocess
 
 import pytest
 
 from hpcagent_bench import paths
 from hpcagent_bench.launch import topology
+from hpcagent_bench.launch.__main__ import main as launch_main
 from hpcagent_bench.launch.model import Role
+from tests.bash_stub import bash_stub
 
 CLUSTER = paths.ROOT / "hpcagent_bench" / "cluster"
 
@@ -87,39 +88,21 @@ def test_shard_mask_refuses_more_slots_than_cores() -> None:
         topology.shard_mask(cpus, 2, 4)
 
 
-def shell_function(path: pathlib.Path, name: str) -> str:
-    """The text of shell function ``name`` of ``path``, through its closing brace at column 0."""
-    lines = path.read_text().splitlines()
-    start = lines.index(f"{name}() {{")
-    stop = lines.index("}", start)
-    return "\n".join(lines[start : stop + 1])
-
-
-@pytest.fixture
-def fake_lscpu(tmp_path: pathlib.Path) -> pathlib.Path:
-    """A bin dir whose ``lscpu -p=CPU,CORE,SOCKET`` prints the first three columns of ``$LSCPU_FIXTURE``."""
-    script = tmp_path / "lscpu"
-    script.write_text('#!/bin/sh\ncut -d, -f1-3 "$LSCPU_FIXTURE"\n')
-    script.chmod(script.stat().st_mode | stat.S_IEXEC)
-    return tmp_path
-
-
-def shell(bin_dir: pathlib.Path, fixture: pathlib.Path, script: str) -> str:
-    env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "LSCPU_FIXTURE": str(fixture)}
-    return subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, check=True).stdout.strip()
-
-
 @pytest.mark.parametrize("shape", SHAPES)
-def test_masks_match_the_shell_launcher(shape: str, fake_lscpu: pathlib.Path, tmp_path: pathlib.Path) -> None:
-    text = lscpu_text(*SHAPES[shape])
-    fixture = tmp_path / "lscpu.csv"
-    fixture.write_text(text)
-    cpus = topology.parse(text)
-    # Half a domain, so every role keeps cores on the one-socket shape too.
+def test_every_grading_slot_gets_its_own_block_of_cores(shape: str) -> None:
+    cpus = topology.parse(lscpu_text(*SHAPES[shape]))
     grade_cpus = topology.cores_per_domain(cpus) // 2
-    colocate = shell_function(CLUSTER / "run_cluster.sh", "colocate_mask")
-    flags = {Role.JUDGE: "--judge-node", Role.AGENT: "--agent-node", Role.INFERENCE: "--vllm-node"}
-    for role, flag in flags.items():
-        want = shell(fake_lscpu, fixture, f"GRADE_CPUS={grade_cpus}\n{colocate}\ncolocate_mask {flag}")
-        assert topology.colocate_mask(cpus, role, grade_cpus) == want, role
     assert tuple(topology.shard_mask(cpus, slot, grade_cpus) for slot in range(2)) == SHARD_MASKS[shape]
+
+
+def test_the_launch_script_reads_the_nodes_shape_and_refuses_a_node_lscpu_cannot_describe(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    bash_stub(tmp_path, "lscpu", f"cat <<'EOF'\n{lscpu_text(2, 4, 2, 1)}\nEOF")
+    monkeypatch.setenv("PATH", f"{tmp_path}:/usr/bin:/bin")
+    assert launch_main(["container", "node-shape", "--gpus", "1"]) == 0
+    cpus = topology.read()
+    assert capsys.readouterr().out.split() == ["8", str(topology.cores_per_domain(cpus)), "1"]
+    bash_stub(tmp_path, "lscpu", "exit 1")
+    with pytest.raises(subprocess.CalledProcessError):
+        launch_main(["container", "node-shape", "--gpus", "1"])

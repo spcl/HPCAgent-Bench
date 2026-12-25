@@ -204,25 +204,6 @@ async def collect_arun_many(
 async def crawl_with_crawl4ai(
     results: Iterable[SearchResult], query: str, max_pages: int, max_chars: int, settings: "Websearch"
 ) -> list[CrawledPage]:
-    fake = os.environ.get("WEBSEARCH_FAKE_CRAWL_JSON", "").strip()
-    if fake:
-        mapping = json.loads(fake)
-        pages: list[CrawledPage] = []
-        for result in list(results)[:max_pages]:
-            content = str(mapping.get(result.url, ""))
-            pages.append(
-                CrawledPage(
-                    result.title,
-                    result.url,
-                    result.snippet,
-                    content[:max_chars],
-                    "",
-                    bool(content),
-                    "" if content else "no fake crawl content for url",
-                )
-            )
-        return pages
-
     try:
         from crawl4ai import AsyncWebCrawler, BrowserConfig, CacheMode, CrawlerRunConfig
         from crawl4ai.content_filter_strategy import BM25ContentFilter
@@ -344,6 +325,8 @@ def call_llm(query: str, pages: list[CrawledPage], settings: "WebsearchLlm", tim
 
     headers: dict[str, str] = {}
     api_key = os.environ.get("WEBSEARCH_LLM_API_KEY", "").strip()
+    if settings.base_url and not api_key:
+        raise NotProvisionedError("websearch.llm.base_url names an endpoint of its own: export WEBSEARCH_LLM_API_KEY")
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
 

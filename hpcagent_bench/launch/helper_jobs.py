@@ -3,8 +3,8 @@
 """The helper jobs' batch bodies: ``python -m hpcagent_bench.launch helper <name> ...``, one per ``cluster/<name>.sbatch``.
 
 Every task runs as its own srun step through :mod:`~hpcagent_bench.launch.step_entry`, so a shard that dies or runs
-out of memory takes no other down. ``JUDGE_EDF`` names the judge image's EDF file: the steps then run in it, with this
-checkout mounted, else on this interpreter. Config keys reach a step through its run file alone, and what else a
+out of memory takes no other down. ``JUDGE_EDF`` names the judge image's EDF file: the steps run in it, with this
+checkout mounted. ``--host`` as the first argument runs them on this interpreter and the host's compilers instead. Config keys reach a step through its run file alone, and what else a
 container needs through an ``env NAME=value`` prefix, since the Container Engine sanitizes the environment.
 """
 
@@ -84,6 +84,17 @@ def need(environ: Mapping[str, str], name: str, why: str) -> str:
     if not value:
         raise HelperError(f"{name} is unset: {why}")
     return value
+
+
+def on_host(words: Sequence[str]) -> tuple[bool, list[str]]:
+    """Whether ``words`` start with ``--host``, and the rest of them. One of ``--host`` and ``JUDGE_EDF`` is required: a
+    forgotten EDF would otherwise grade with the host's compilers and look like any other row."""
+    host = list(words[:1]) == ["--host"]
+    if host and os.environ.get("JUDGE_EDF"):
+        raise HelperError("--host and JUDGE_EDF name two places to run in: drop one")
+    if not host:
+        need(os.environ, "JUDGE_EDF", "name the judge image's EDF, or pass --host first to use the host's compilers")
+    return host, list(words[1:] if host else words)
 
 
 def job_name(environ: Mapping[str, str]) -> str:
@@ -255,6 +266,7 @@ def grade_under(words: Sequence[str]) -> int:
     parser.add_argument(
         "--gang-offset", type=int, default=0, help="number the gangs on from here: a second job on one out dir"
     )
+    host, words = on_host(words)
     args = parser.parse_args(words)
     out = args.out.resolve()
     verb = ["grade-under", str(args.worklist.resolve()), "--out-dir", str(out)]
@@ -267,7 +279,7 @@ def grade_under(words: Sequence[str]) -> int:
     triton = {"TRITON_CACHE_DIR": os.environ.get("TRITON_CACHE_DIR") or str(out / "triton-cache")}
     if gang_nodes := config.current().judge.gang_nodes:
         return grade_gangs(verb, out, repo, site.job_environment(repo) | triton, gang_nodes, args.gang_offset)
-    if not os.environ.get("JUDGE_EDF"):
+    if host:
         return run_shards(host_steps(repo, dict(os.environ), triton), verb)
     env = site.job_environment(repo)
     with judge_steps(repo, env, out / f"judge-{job_name(env)}.edf.toml", handed=triton) as steps:
@@ -365,13 +377,16 @@ def baseline(words: Sequence[str]) -> int:
     parser = argparse.ArgumentParser(prog="baseline.sbatch", description=baseline.__doc__, allow_abbrev=False)
     parser.add_argument("out_root", type=pathlib.Path)
     parser.add_argument("--columns", default=",".join(BASELINE_COLUMNS), help="comma-separated (default: %(default)s)")
+    host, words = on_host(words)
     args, rest = parser.parse_known_args(words)
     selection = absolute_paths(("--kernels-file", "--opt"), rest)
     out_root = args.out_root.resolve()
     out_root.mkdir(parents=True, exist_ok=True)
     columns = [column for column in args.columns.split(",") if column]
+    if not columns:
+        raise HelperError(f"--columns {args.columns!r} names no column")
     repo = paths.repo_root()
-    if not os.environ.get("JUDGE_EDF"):
+    if host:
         return sweep(host_steps(repo, dict(os.environ), {}), columns, out_root, selection)
     env = site.job_environment(repo)
     copy = pathlib.Path(env[paths.SCRATCH_ENV]) / f"baseline-{job_name(env)}.edf.toml"
@@ -403,12 +418,13 @@ def swept(steps: Steps, column: str, out_root: pathlib.Path, selection: Sequence
 
 def optimizer(words: Sequence[str]) -> int:
     """One deterministic optimizer over a kernel list: ``hpcagent-bench agent <words>``."""
+    host, words = on_host(words)
     repo = paths.repo_root()
     env = site.job_environment(repo)
     cpus = int(need(env, "SLURM_CPUS_PER_TASK", "no --cpus-per-task: name the cores the task grades on"))
     verb = ["agent", *absolute_paths(("--output", "--save-submissions"), words)]
     step = SrunStep(ntasks=1, cpus_per_task=cpus, mem="0")
-    if not env.get("JUDGE_EDF"):
+    if host:
         return host_steps(repo, env, {}).run_step(step, verb)
     copy = pathlib.Path(env[paths.SCRATCH_ENV]) / f"optimizer-{job_name(env)}.edf.toml"
     with judge_steps(repo, env, copy) as steps:
@@ -424,10 +440,11 @@ def prepare(words: Sequence[str]) -> int:
         raise SystemExit(1)
 
     signal.signal(signal.SIGUSR1, stopped)
+    host, words = on_host(words)
     verb = ["prepare", *absolute_paths(("--problems", "--kernels-file", "--cpf-cache"), words)]
     repo = paths.repo_root()
     handed = {harness_prepare.CLAIMS_ENV: "1"}
-    if not os.environ.get("JUDGE_EDF"):
+    if host:
         return run_shards(host_steps(repo, dict(os.environ), handed), verb)
     env = site.job_environment(repo)
     cache, prerender = cpf_cache(env), pathlib.Path(env["HPCAGENT_BENCH_CPF_PRERENDER_DIR"])

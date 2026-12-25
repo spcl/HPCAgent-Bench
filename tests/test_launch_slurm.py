@@ -60,22 +60,6 @@ def test_job_end_epoch_reads_standard_time_and_refuses_an_unknown_end(bin_dir: p
         slurm.job_end_epoch("7")
 
 
-def test_sbatch_retry_retries_transient_errors_only(bin_dir: pathlib.Path, tmp_path: pathlib.Path) -> None:
-    count = tmp_path / "count"
-    fake(
-        bin_dir,
-        "sbatch",
-        f'echo x >>"{count}"\n'
-        f'(( $(wc -l <"{count}") < 3 )) && {{ echo "Unable to contact slurm controller" >&2; exit 1; }}\n'
-        'echo "42"',
-    )
-    assert slurm.sbatch_retry(["--parsable", "job.sbatch"], delays_s=(0, 0, 0)).strip() == "42"
-    assert count.read_text().count("x") == 3
-    fake(bin_dir, "sbatch", 'echo "Invalid account" >&2; exit 1')
-    with pytest.raises(slurm.SlurmError, match="Invalid account"):
-        slurm.sbatch_retry(["job.sbatch"], delays_s=(0,))
-
-
 def test_srun_feature_probe(bin_dir: pathlib.Path) -> None:
     fake(bin_dir, "srun", 'echo "      --oom-kill-step     kill the step on OOM"')
     slurm.srun_has_oom_kill_step.cache_clear()

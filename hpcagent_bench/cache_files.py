@@ -11,11 +11,11 @@ import hashlib
 import json
 import os
 import pathlib
-import stat
 import uuid
 from collections.abc import Iterator
 
 from hpcagent_agent.records import drop_torn_tail
+from hpcagent_agent.regular_file import opened_regular
 
 __all__ = ["append_line", "file_sha256", "json_digest", "read_regular", "replacing", "sha256_hex", "write_atomic"]
 
@@ -32,17 +32,8 @@ def file_sha256(path: pathlib.Path) -> str:
 
 
 def read_regular(path: pathlib.Path) -> bytes:
-    """The bytes of regular file ``path``, read through one no-follow descriptor. ``path`` is resolved, as the caller
-    checked it: a symlink anywhere in it, put there since or not, a FIFO or a device raises OSError.
-    """
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
-    with os.fdopen(fd, "rb") as handle:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            raise OSError("not a regular file")
-        # O_NOFOLLOW guards the last component only: a folder swapped for a symlink shows in the descriptor's path.
-        # Never resolved here, which would follow the swapped folder and find nothing wrong.
-        if os.readlink(f"/proc/self/fd/{fd}") != str(path):
-            raise OSError("a folder of its path is a symlink")
+    """The bytes of regular file ``path`` (:func:`hpcagent_agent.regular_file.opened_regular`)."""
+    with opened_regular(path) as handle:
         return handle.read()
 
 

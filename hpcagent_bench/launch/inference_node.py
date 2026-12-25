@@ -25,7 +25,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Callable, Iterable, MutableMapping
+from collections.abc import Iterable, MutableMapping
 from types import ModuleType
 from typing import TYPE_CHECKING
 
@@ -325,11 +325,10 @@ def publish_loop(
     url: str,
     layers: Iterable[tuple[pathlib.Path, pathlib.Path]],
     interval_s: float,
-    sleep: Callable[[float], None] = time.sleep,
 ) -> None:
     """Publish every (local, shared) layer each ``interval_s`` once the engine answers, until the step ends."""
     while not answers(url):
-        sleep(HEALTH_POLL_S)
+        time.sleep(HEALTH_POLL_S)
     while True:
         for local, shared in layers:
             try:
@@ -337,7 +336,7 @@ def publish_loop(
             except OSError as exc:  # the next round tries again
                 print(f"jit cache: {local}: {exc}", file=sys.stderr, flush=True)
         print("jit cache: published the node-local layer to the shared caches", flush=True)
-        sleep(interval_s)
+        time.sleep(interval_s)
 
 
 def layer_root(plan: "StepPlan", rank: int) -> pathlib.Path:

@@ -11,6 +11,7 @@ value set any earlier is lost (docs/serving/known-issues.md #5). Three of its na
 
 import dataclasses
 import pathlib
+import re
 from collections.abc import Mapping
 
 from hpcagent_bench.config_schema import Inference, Settings
@@ -41,6 +42,8 @@ class EngineError(ValueError):
 class Serving:
     """What the launcher computed for the step: where it runs and where its files go."""
 
+    #: The engine's image (an EDF name, an image reference or a file): its compiled kernels are cached per image.
+    image: str
     #: In rank order. The nodes of one pipeline are consecutive.
     nodes: tuple[str, ...]
     gpus_per_node: int
@@ -213,7 +216,7 @@ def step_plan(settings: Settings, serving: Serving) -> plan_schema.StepPlan:
                 health_url=health_url(inference, serving, place),
             )
         )
-    image = settings.images.edf.inference or "default"
+    image = re.sub(r"[^A-Za-z0-9._-]", "-", pathlib.PurePath(serving.image).name)
     return plan_schema.StepPlan(
         role="inference",
         run_id=serving.run_id,

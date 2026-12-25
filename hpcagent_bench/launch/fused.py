@@ -61,8 +61,8 @@ class QueuedLine:
 
     @property
     def kind(self) -> str:
-        """The explicit KIND; without one a ``--`` line is a command and an env line a setup."""
-        return self.exports.get("KIND") or ("command" if not self.env_file else "setup")
+        """The line's KIND (setup, command, server), "" when it states none: such a line is dropped, not guessed."""
+        return self.exports.get("KIND", "")
 
     def names(self, key: str) -> list[str]:
         return [name for name in self.exports.get(key, "").split(",") if name]
@@ -213,7 +213,9 @@ class Launcher:
         # Every launcher claims its run ids under a shared directory: without one, two launchers of the same job
         # would hand two lines the same run id (and write into the same run directory).
         self.index = int(first or 1) - 1
-        scratch = env.get("SCRATCH") or env.get("HPCAGENT_BENCH_SCRATCH") or str(instances.parent)
+        scratch = env.get("SCRATCH") or env.get("HPCAGENT_BENCH_SCRATCH")
+        if not scratch:
+            raise slurm.SlurmError("SCRATCH and HPCAGENT_BENCH_SCRATCH are unset: no folder to claim run ids in")
         self.claims = pathlib.Path(scratch) / ".hpcagent-bench-run-ids" / self.job
         self.claims.mkdir(parents=True, exist_ok=True)
 

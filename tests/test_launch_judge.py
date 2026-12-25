@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """launch/roles/judge.py: one judge node's run files, environment and processes."""
 
+import dataclasses
 import os
 import pathlib
 import signal
@@ -11,7 +12,7 @@ from collections.abc import Iterator
 import pytest
 from hpcagent_agent import run_config as agent_run_config
 
-from hpcagent_bench import paths
+from hpcagent_bench import config, paths
 from hpcagent_bench.cluster import jobs
 from hpcagent_bench.launch.roles import judge
 from tests.test_launch_stage import job_env, planned, values
@@ -195,3 +196,15 @@ def test_a_browser_is_installed_only_for_a_run_that_can_search(
     monkeypatch.setattr(judge, "install_browser", installed.append)
     judge.serve(judge_of(tmp_path))
     assert bool(installed) is installs
+
+
+@pytest.mark.parametrize(("endpoint", "key"), [("", "the-jobs-key"), ("https://llm.example/v1", "the-users-key")])
+def test_only_the_jobs_own_endpoint_gets_the_jobs_key(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, endpoint: str, key: str
+) -> None:
+    # Reproducer: the judge replaced the user's search key with the model key, also for another provider's endpoint.
+    monkeypatch.setenv("VLLM_API_KEY", "the-jobs-key")
+    monkeypatch.setenv("WEBSEARCH_LLM_API_KEY", "the-users-key")
+    with config.overridden("websearch.llm.base_url", endpoint):
+        rank = judge_of(tmp_path)
+        assert dataclasses.replace(rank, settings=config.current()).env()["WEBSEARCH_LLM_API_KEY"] == key

@@ -109,11 +109,20 @@ def test_wheel_is_pip_installable_and_complete(tmp_path: pathlib.Path) -> None:
 
 
 def locked_base_dependencies() -> tuple[list[str], dict[str, str]]:
-    """uv.lock's pins of the package's own dependencies (no extra) as requirement strings, and the git-pinned ones
+    """uv.lock's pins of the package's own dependencies and its DaCe extra as requirement strings, and the git-pinned ones
     (dace, relayout) as ``{name: uv source}``: a git package must come from its pin, not from a same-named index
     package."""
     done = subprocess.run(
-        ["uv", "export", "--frozen", "--no-emit-workspace", "--no-hashes", "--project", str(_ROOT)],
+        [
+            "uv",
+            "export",
+            "--frozen",
+            "--extra=dace-extended",
+            "--no-emit-workspace",
+            "--no-hashes",
+            "--project",
+            str(_ROOT),
+        ],
         capture_output=True,
         text=True,
         check=True,
@@ -146,7 +155,7 @@ def assert_the_installed_wheel_imports_without_the_checkout(whl: pathlib.Path, t
                 'name = "wheel-smoke"',
                 'version = "0"',
                 'requires-python = ">=3.12"',
-                f"dependencies = {json.dumps(['hpcagent-bench', 'hpcagent-agent', *git_sources])}",
+                f"dependencies = {json.dumps(['hpcagent-bench[dace-extended]', 'hpcagent-agent', *git_sources])}",
                 "[tool.uv]",
                 "package = false",
                 f"constraint-dependencies = {json.dumps(constraints)}",

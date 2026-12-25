@@ -349,8 +349,9 @@ def test_the_layer_is_published_only_once_the_engine_answers_and_again_each_inte
         if len(slept) == 4:
             raise StepEnded
 
+    monkeypatch.setattr(inference_node.time, "sleep", sleep)
     with pytest.raises(StepEnded):
-        inference_node.publish_loop("http://x", [(tmp_path / "local", tmp_path / "shared")], 60.0, sleep)
+        inference_node.publish_loop("http://x", [(tmp_path / "local", tmp_path / "shared")], 60.0)
     poll = inference_node.HEALTH_POLL_S
     assert slept == [(poll, False), (poll, False), (60.0, True), (60.0, True)]
 
@@ -410,6 +411,7 @@ def run_node(tmp_path: pathlib.Path, plan: plan_schema.StepPlan, rank: int, **en
 
 def plan_in(tmp_path: pathlib.Path, nodes: tuple[str, ...], **inference: object) -> plan_schema.StepPlan:
     serving = engine.Serving(
+        image="engine-mi300",
         nodes=nodes,
         gpus_per_node=4,
         run_dir=tmp_path / "run",
@@ -431,7 +433,7 @@ def test_the_node_becomes_the_engine_with_its_resolved_model_and_private_env(tmp
     assert env["NCCL_NET_GDR_LEVEL"] == "LOC", "the container's own value won over the setup's"
     # VLLM_PORT is the base of vLLM's internal ports, and EMPTY would be required as a literal key.
     assert not {"VLLM_PORT", "VLLM_API_KEY"} & set(env)
-    assert env["TRITON_CACHE_DIR"] == str(tmp_path / "jit" / ".triton" / "default")
+    assert env["TRITON_CACHE_DIR"] == str(tmp_path / "jit" / ".triton" / "engine-mi300")
     assert env["OMP_THREAD_LIMIT"] == str(len(os.sched_getaffinity(0)))
     assert pathlib.Path(env["HOME"]).is_dir()
 

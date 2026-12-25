@@ -19,7 +19,6 @@ import hashlib
 import json
 import os
 import pathlib
-import stat
 import sys
 import threading
 import time
@@ -27,6 +26,8 @@ from collections.abc import Callable, Mapping, Sequence
 from typing import Literal
 
 import pydantic
+
+from hpcagent_agent.regular_file import UNIT_EXTENSIONS, NotRegularError, opened_regular
 
 __all__ = [
     "BLOBS_DIRNAME",
@@ -51,19 +52,6 @@ CAPTURES_DIRNAME = "captures"
 BLOBS_DIRNAME = "blobs"
 EVENTS_NAME = "events.jsonl"
 
-#: Delivery language -> its unit's extensions, the canonical one first (the judge's ``source_file`` names).
-UNIT_EXTENSIONS: Mapping[str, tuple[str, ...]] = {
-    "c": (".c",),
-    "cpp": (".cpp", ".cc", ".cxx"),
-    "fortran": (".f90", ".F90"),
-    "python": (".py",),
-    "cuda": (".cu",),
-    "hip": (".hip",),
-    "triton": (".py",),
-    "triton-device": (".py",),
-    "llvm-ir": (".ll",),
-    "mlir": (".mlir",),
-}
 #: The GPU languages: a C++ host unit may stand beside the device unit.
 DEVICE_LANGUAGES = ("cuda", "hip")
 #: The folders of an episode every build of it reads (``sandbox.library_digest``).
@@ -154,18 +142,14 @@ def read_regular(path: pathlib.Path, folder: pathlib.Path) -> tuple[bytes, Signa
     real = path.resolve(strict=True)
     if not real.is_relative_to(folder.resolve()):
         raise SnapshotError(f"{path.name} links outside the agent's folder")
-    descriptor = os.open(real, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
-    with os.fdopen(descriptor, "rb") as handle:
-        before = os.fstat(descriptor)
-        if not stat.S_ISREG(before.st_mode):
-            raise SnapshotError(f"{path.name} is not a regular file")
-        if before.st_size > MAX_FILE_BYTES:
-            raise SnapshotError(f"{path.name} is larger than {MAX_FILE_BYTES} bytes")
-        # O_NOFOLLOW guards the last component only: a directory swapped for a link in between is caught here.
-        if os.readlink(f"/proc/self/fd/{descriptor}") != str(real):
-            raise SnapshotError(f"{path.name} changed its path while it was opened")
-        data = handle.read(MAX_FILE_BYTES + 1)
-        return data, signature(before)
+    try:
+        with opened_regular(real) as handle:
+            before = os.fstat(handle.fileno())
+            if before.st_size > MAX_FILE_BYTES:
+                raise SnapshotError(f"{path.name} is larger than {MAX_FILE_BYTES} bytes")
+            return handle.read(MAX_FILE_BYTES + 1), signature(before)
+    except NotRegularError as exc:
+        raise SnapshotError(f"{path.name}: {exc}") from exc
 
 
 def signature(status: os.stat_result) -> Signature:

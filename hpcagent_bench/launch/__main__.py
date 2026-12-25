@@ -73,6 +73,11 @@ def add_container_parser(parser: argparse.ArgumentParser) -> None:
     sha.add_argument("edf", type=pathlib.Path)
     verbs.add_parser("judge-store", help="create the judge's store and print it")
     verbs.add_parser("step-cores", help="print the physical cores of a whole-node step")
+    shape = verbs.add_parser("node-shape", help="print this node's physical cores, one NUMA domain's, and its slots")
+    shape.add_argument("--gpus", type=int, required=True, help="GPUs of the node: at most one grading slot each")
+    mask = verbs.add_parser("colocate-mask", help="print the srun mask_cpu of one role on a colocated node")
+    mask.add_argument("role", choices=[role.value for role in model.Role])
+    mask.add_argument("--grade-cpus", type=int, required=True)
     verbs.add_parser("plugin-dirs", help="print the plugins' container folders (HPCAGENT_BENCH_PLUGIN_DIRS)")
     gang = verbs.add_parser("gang-check", help="refuse an MPI gang under a runtime that cannot run one")
     gang.add_argument("--runtime", required=True)
@@ -119,6 +124,11 @@ def run_container(args: argparse.Namespace) -> int:
     elif args.verb == "step-cores":
         on_node = os.environ.get("SLURM_CPUS_ON_NODE", "")
         print(topology.node_step_cores(topology.read(), int(on_node) if on_node else None))
+    elif args.verb == "node-shape":
+        cpus = topology.read()
+        print(topology.physical_cores(cpus), topology.cores_per_domain(cpus), topology.judge_slots(cpus, args.gpus))
+    elif args.verb == "colocate-mask":
+        print(topology.colocate_mask(topology.read(), model.Role(args.role), args.grade_cpus))
     elif args.verb == "plugin-dirs":
         print(container.plugin_dirs(launch))
     elif args.verb == "gang-check":

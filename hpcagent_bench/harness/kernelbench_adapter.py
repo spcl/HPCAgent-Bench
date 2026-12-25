@@ -219,10 +219,7 @@ def upstream_init_values(module: ModuleType, cls: type) -> dict[str, Any]:
     getter = modules.optional_function(module, INIT_INPUTS_FUNC)
     if not callable(getter):
         return {}
-    try:
-        values = getter()
-    except Exception:  # noqa: BLE001 -- treated as no getter
-        return {}
+    values = getter()
     if not isinstance(values, Sequence) or isinstance(values, (str, bytes)):
         return {}
     return dict(zip(init_parameter_names(cls), values, strict=False))

@@ -82,7 +82,9 @@ class Judge:
         env = dict(os.environ)
         env[run_config.RUN_ENV] = str(self.run)
         env |= job.reader_env(self.facts, self.settings, self.rank, self.rank_dir, self.upstream_url)
-        env["WEBSEARCH_LLM_API_KEY"] = env.get("VLLM_API_KEY") or self.settings.inference.api_key
+        if not self.settings.websearch.llm.base_url:
+            # The job's own endpoint answers the search. Another one never sees the job's key: it takes the user's.
+            env["WEBSEARCH_LLM_API_KEY"] = env.get("VLLM_API_KEY") or self.settings.inference.api_key
         # What this step owns, not the batch shell's whole node.
         env |= flags.openmp_launch_env()
         # One slot's width: the runtimes keep the team they read at load, and every graded child forks onto one slot's

@@ -3,6 +3,7 @@
 """launch/engine.py: each rank's vLLM or SGLang command line and environment, planned on the host."""
 
 import copy
+import dataclasses
 import pathlib
 
 import pydantic
@@ -27,6 +28,7 @@ def settings(**inference: object) -> Settings:
 def serving(nodes: int = 1, auth_config: pathlib.Path | None = None) -> engine.Serving:
     root = pathlib.Path("/scratch")
     return engine.Serving(
+        image="engine-mi300",
         nodes=NODES[:nodes],
         gpus_per_node=4,
         run_dir=root / "run",
@@ -167,9 +169,7 @@ def test_the_pipeline_layer_turns_gpu_direct_rdma_off_by_name() -> None:
 
 
 def test_the_caches_are_keyed_by_the_serving_image() -> None:
-    tree = settings().model_dump()
-    config.nest(tree, "images.edf.inference", "sglang-v10")
-    plan = engine.step_plan(Settings.model_validate(tree), serving())
+    plan = engine.step_plan(settings(), dataclasses.replace(serving(), image="/images/sglang:v10"))
     assert plan.cache_roots["TRITON_CACHE_DIR"] == pathlib.Path("/scratch/jit/.triton/sglang-v10")
     assert plan.cache_roots["HOME"] == pathlib.Path("/scratch/jit/.home/sglang-v10")
     assert engine.step_plan(settings(jit_local=False), serving()).jit_layer is None

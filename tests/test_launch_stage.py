@@ -23,6 +23,7 @@ def job_env(tmp_path: pathlib.Path, **changed: str) -> dict[str, str]:
         "RUN_DIR": str(tmp_path / "runs" / "77"),
         "HPCAGENT_BENCH_REPO": "/repo",
         "INFERENCE_SOURCE": "node",
+        "INFERENCE_CE_ENV": "engine-mi300",
         "INFERENCE_NODELIST": "n0",
         "AGENT_NODELIST": "n1",
         "JUDGE_NODELIST": "n2",
@@ -130,7 +131,15 @@ def test_the_cli_plans_a_serving_job_from_its_nodes_alone(
 ) -> None:
     """serve-only has no judge or agent, and its key goes in by SGLang's config."""
     env = job_env(tmp_path)
-    for name in ("RUN_DIR", "INFERENCE_NODELIST", "GPUS_PER_NODE", "FAST_SCRATCH", "JIT_CACHE_ROOT", "SLURM_JOB_ID"):
+    for name in (
+        "RUN_DIR",
+        "INFERENCE_CE_ENV",
+        "INFERENCE_NODELIST",
+        "GPUS_PER_NODE",
+        "FAST_SCRATCH",
+        "JIT_CACHE_ROOT",
+        "SLURM_JOB_ID",
+    ):
         monkeypatch.setenv(name, env[name])
     monkeypatch.setenv("HPCAGENT_BENCH_REPO", "/repo")
     for name in ("HF_HOME", "HPCAGENT_BENCH_RUN_ID"):

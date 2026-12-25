@@ -20,13 +20,13 @@ __all__ = [
     "ProblemValue",
     "as_float",
     "as_int",
-    "fetch_problems",
     "judge_urls",
     "kernel_stem",
     "load_problem_file",
     "load_problems",
     "normalize_problem",
     "pool_urls",
+    "problem_language",
     "response_closed",
     "server_root",
     "vllm_urls",
@@ -61,10 +61,6 @@ def as_float(raw: object) -> float:
     return 0.0
 
 
-def fetch_problems() -> list[Problem] | None:
-    """Fetch assigned problems from the future task-assignment service."""
-
-
 #: One line of a problems file: a bare string (that entry's task) or an open object.
 PROBLEM_LINE = pydantic.TypeAdapter(str | Problem)
 
@@ -90,7 +86,7 @@ def load_problems() -> list[Problem]:
 
     kernels = [value.strip() for value in os.environ.get("KERNELS", "").split(",") if value.strip()]
     if kernels:
-        language = os.environ.get("LANGUAGE", "hip")
+        language = problem_language({})
         return [
             {
                 "id": index,
@@ -101,7 +97,15 @@ def load_problems() -> list[Problem]:
             for index, kernel in enumerate(kernels)
         ]
 
-    return fetch_problems() or []
+    return []
+
+
+def problem_language(problem: Problem) -> str:
+    """The language ``problem`` is delivered in: its own, else the setup's ``$LANGUAGE``. Naming neither is an error."""
+    language = str(problem.get("language") or os.environ.get("LANGUAGE", "")).strip()
+    if not language:
+        raise SystemExit(f"agent_driver: problem {problem.get('id')} names no language and LANGUAGE is unset")
+    return language
 
 
 def response_closed(error: BaseException) -> BaseException:

@@ -70,12 +70,13 @@ def test_a_fused_job_runs_each_line_on_its_own_nodes_and_hands_freed_nodes_to_th
     show.write_text('echo "$HPCAGENT_BENCH_RUN_ID $SLURM_JOB_NODELIST $SLURM_NNODES $MARK"\n')
     instances = tmp_path / "instances.txt"
     instances.write_text(
-        f"# comment\na 2 {tmp_path} MARK=x -- bash {show}\nc 3 {tmp_path} -- bash {show}\nb 2 {tmp_path} -- bash {show}\n"
+        f"# comment\na 2 {tmp_path} KIND=command MARK=x -- bash {show}\nc 3 {tmp_path} KIND=command -- bash {show}\nb 2 {tmp_path} KIND=command -- bash {show}\n"
     )
     done = run_launcher(
         instances,
         {
             "PATH": f"{bin_dir}:/usr/bin:/bin",
+            "SCRATCH": str(tmp_path),
             "SLURM_JOB_ID": "9",
             "SLURM_JOB_NODELIST": "n[1-4]",
             "HPCAGENT_BENCH_EXPERIMENTS_DIR": str(paths.EXPERIMENTS_DIR),
@@ -103,7 +104,7 @@ def test_a_run_id_another_launcher_of_the_job_claimed_is_skipped(tmp_path: pathl
     scratch = tmp_path / "scratch"
     (scratch / ".hpcagent-bench-run-ids" / "9" / "901").mkdir(parents=True)
     instances = tmp_path / "instances.txt"
-    instances.write_text(f"a 1 {tmp_path} -- true\nb 1 {tmp_path} -- true\n")
+    instances.write_text(f"a 1 {tmp_path} KIND=command -- true\nb 1 {tmp_path} KIND=command -- true\n")
     done = run_launcher(
         instances,
         {
@@ -130,11 +131,12 @@ def test_a_fused_line_wider_than_the_allocation_is_dropped_so_freed_nodes_still_
         (bin_dir / tool).chmod(0o755)
     updates = tmp_path / "updates.txt"
     instances = tmp_path / "instances.txt"
-    instances.write_text(f"wide 5 {tmp_path} -- true\na 1 {tmp_path} -- sleep 0.3\n")
+    instances.write_text(f"wide 5 {tmp_path} KIND=command -- true\na 1 {tmp_path} KIND=command -- sleep 0.3\n")
     done = run_launcher(
         instances,
         {
             "PATH": f"{bin_dir}:/usr/bin:/bin",
+            "SCRATCH": str(tmp_path),
             "SLURM_JOB_ID": "9",
             "SLURM_JOB_NODELIST": "n[1-2]",
             "SLURMD_NODENAME": "n1",
@@ -166,12 +168,13 @@ def test_a_fused_job_releases_the_nodes_of_ended_runs_once_nothing_is_queued(
     instances = tmp_path / "instances.txt"
     instances.write_text(
         ("@hold\n" if hold else "")
-        + f"host 1 {tmp_path} -- true\nslow 1 {tmp_path} -- sleep 1\nshort 1 {tmp_path} -- true\n"
+        + f"host 1 {tmp_path} KIND=command -- true\nslow 1 {tmp_path} KIND=command -- sleep 1\nshort 1 {tmp_path} KIND=command -- true\n"
     )
     done = run_launcher(
         instances,
         {
             "PATH": f"{bin_dir}:/usr/bin:/bin",
+            "SCRATCH": str(tmp_path),
             "SLURM_JOB_ID": "9",
             "SLURM_JOB_NODELIST": "n[1-3]",
             "SLURMD_NODENAME": "n1",
@@ -203,11 +206,12 @@ def test_a_fused_job_logs_each_runs_own_exit_status(tmp_path: pathlib.Path) -> N
     fails = tmp_path / "fails.sh"
     fails.write_text("exit 3\n")
     instances = tmp_path / "instances.txt"
-    instances.write_text(f"ok 1 {tmp_path} -- true\nfails 1 {tmp_path} -- bash {fails}\n")
+    instances.write_text(f"ok 1 {tmp_path} KIND=command -- true\nfails 1 {tmp_path} KIND=command -- bash {fails}\n")
     done = run_launcher(
         instances,
         {
             "PATH": f"{bin_dir}:/usr/bin:/bin",
+            "SCRATCH": str(tmp_path),
             "SLURM_JOB_ID": "9",
             "SLURM_JOB_NODELIST": "n[1-2]",
             "HPCAGENT_BENCH_EXPERIMENTS_DIR": str(paths.EXPERIMENTS_DIR),
@@ -245,10 +249,11 @@ def pool_fixture(tmp_path: pathlib.Path, demand: int) -> tuple[pathlib.Path, pat
     setup.write_text(f"INFERENCE_SOURCE=pool\nINFERENCE_POOL_DIR={pool}\n")
     instances = tmp_path / "instances.txt"
     instances.write_text(
-        f"@serve srv 1 {tmp_path} KIND=server SERVE_POOL={pool} -- bash {server}\nuser 1 {tmp_path} {setup}\n"
+        f"@serve srv 1 {tmp_path} KIND=server SERVE_POOL={pool} -- bash {server}\nuser 1 {tmp_path} KIND=setup {setup}\n"
     )
     env = {
         "PATH": f"{bin_dir}:/usr/bin:/bin",
+        "SCRATCH": str(tmp_path),
         "SLURM_JOB_ID": "9",
         "SLURM_JOB_NODELIST": "n[1-3]",
         "SLURMD_NODENAME": "n1",
@@ -299,9 +304,10 @@ def test_a_malformed_fused_line_is_dropped_instead_of_killing_the_launcher(tmp_p
     for tool in ("scontrol", "squeue"):
         (bin_dir / tool).chmod(0o755)
     instances = tmp_path / "instances.txt"
-    instances.write_text(f"bad 1\ngood 1 {tmp_path} -- true\n")
+    instances.write_text(f"bad 1\ngood 1 {tmp_path} KIND=command -- true\n")
     env = {
         "PATH": f"{bin_dir}:/usr/bin:/bin",
+        "SCRATCH": str(tmp_path),
         "SLURM_JOB_ID": "9",
         "SLURM_JOB_NODELIST": "n[1-2]",
         "HPCAGENT_BENCH_EXPERIMENTS_DIR": str(paths.EXPERIMENTS_DIR),
@@ -315,10 +321,10 @@ def test_a_malformed_fused_line_is_dropped_instead_of_killing_the_launcher(tmp_p
 def test_a_fused_launcher_takes_an_inbox_file_once_and_runs_its_lines(tmp_path: pathlib.Path) -> None:
     inbox = tmp_path / "inbox"
     inbox.mkdir()
-    (inbox / "more").write_text(f"late 1 {tmp_path} -- true\n")
-    (inbox / ".partial").write_text(f"hidden 1 {tmp_path} -- true\n")
+    (inbox / "more").write_text(f"late 1 {tmp_path} KIND=command -- true\n")
+    (inbox / ".partial").write_text(f"hidden 1 {tmp_path} KIND=command -- true\n")
     instances = tmp_path / "instances.txt"
-    instances.write_text(f"first 1 {tmp_path} -- true\n")
+    instances.write_text(f"first 1 {tmp_path} KIND=command -- true\n")
 
     done = run_launcher(instances, fused_stubs(tmp_path), inbox=inbox)
 
@@ -339,13 +345,14 @@ def test_a_fused_line_waits_for_the_lines_its_fused_after_names(tmp_path: pathli
         (bin_dir / tool).chmod(0o755)
     instances = tmp_path / "instances.txt"
     instances.write_text(
-        f"prep 1 {tmp_path} -- sleep 0.5\n"
-        f"gold 1 {tmp_path} FUSED_AFTER=prep -- false\n"
-        f"setup 1 {tmp_path} FUSED_AFTER=prep,gold -- true\n"
-        f"orphan 1 {tmp_path} FUSED_AFTER=later -- true\n"
+        f"prep 1 {tmp_path} KIND=command -- sleep 0.5\n"
+        f"gold 1 {tmp_path} KIND=command FUSED_AFTER=prep -- false\n"
+        f"setup 1 {tmp_path} KIND=command FUSED_AFTER=prep,gold -- true\n"
+        f"orphan 1 {tmp_path} KIND=command FUSED_AFTER=later -- true\n"
     )
     env = {
         "PATH": f"{bin_dir}:/usr/bin:/bin",
+        "SCRATCH": str(tmp_path),
         "SLURM_JOB_ID": "9",
         "SLURM_JOB_NODELIST": "n[1-3]",
         "HPCAGENT_BENCH_EXPERIMENTS_DIR": str(paths.EXPERIMENTS_DIR),
@@ -370,9 +377,10 @@ def test_a_fused_pool_server_starts_only_with_a_setup_of_its_pool(tmp_path: path
     instances, pool, env = pool_fixture(tmp_path, demand=0)
     setup = tmp_path / ".env.setup"
     text = instances.read_text().replace(
-        f"user 1 {tmp_path} {setup}", f"a 2 {tmp_path} -- sleep 0.5\nuser 2 {tmp_path} {setup}"
+        f"user 1 {tmp_path} KIND=setup {setup}",
+        f"a 2 {tmp_path} KIND=command -- sleep 0.5\nuser 2 {tmp_path} KIND=setup {setup}",
     )
-    instances.write_text(text + f"wide 3 {tmp_path} {setup}\n")
+    instances.write_text(text + f"wide 3 {tmp_path} KIND=setup {setup}\n")
     done = run_launcher(instances, env)
     assert done.returncode == 1, done.stderr  # a dropped line fails the job: its experiment never ran
     starts = [line.split()[2] for line in done.stdout.splitlines() if " start " in line]
@@ -432,11 +440,12 @@ def test_a_launcher_started_as_a_step_hands_its_runs_the_jobs_cpus_not_the_steps
     show = tmp_path / "show.sh"
     show.write_text('echo "cpus=$SLURM_CPUS_ON_NODE bind=${SLURM_CPU_BIND-unset} list=${SLURM_CPU_BIND_LIST-unset}"\n')
     instances = tmp_path / "instances.txt"
-    instances.write_text(f"a 2 {tmp_path} -- bash {show}\n")
+    instances.write_text(f"a 2 {tmp_path} KIND=command -- bash {show}\n")
     done = run_launcher(
         instances,
         {
             "PATH": f"{bin_dir}:/usr/bin:/bin",
+            "SCRATCH": str(tmp_path),
             "SLURM_JOB_ID": "9",
             "SLURM_JOB_NODELIST": "n[1-2]",
             "SLURM_STEP_ID": "7",
@@ -870,6 +879,7 @@ def fused_stubs(tmp_path: pathlib.Path, time_answer: str = "2100-01-01T00:00:00"
         (bin_dir / tool).chmod(0o755)
     return {
         "PATH": f"{bin_dir}:/usr/bin:/bin",
+        "SCRATCH": str(tmp_path),
         "SLURM_JOB_ID": "9",
         "SLURM_JOB_NODELIST": "n[1-2]",
         "HPCAGENT_BENCH_EXPERIMENTS_DIR": str(paths.EXPERIMENTS_DIR),
@@ -880,7 +890,7 @@ def test_an_unknown_time_left_starts_nothing_and_warns(tmp_path: pathlib.Path) -
     """squeue that cannot tell the end (or answers a non-integer) starts no line and emits a warning event:
     neither MIN_LEFT_S nor the silent per-line-floor skip stands in for an unknown."""
     instances = tmp_path / "instances.txt"
-    instances.write_text(f"a 1 {tmp_path} -- true\n")
+    instances.write_text(f"a 1 {tmp_path} KIND=command -- true\n")
     done = run_launcher(instances, fused_stubs(tmp_path, time_answer="unknown"))
     assert done.returncode == 1, done.stderr
     assert "starting nothing" in done.stderr
@@ -894,7 +904,7 @@ def test_an_unknown_time_left_starts_nothing_and_warns(tmp_path: pathlib.Path) -
 def test_a_launcher_waits_for_squeue_and_then_runs_its_lines(tmp_path: pathlib.Path) -> None:
     """One failed squeue call at the start must not give the allocation back with every line unstarted."""
     instances = tmp_path / "instances.txt"
-    instances.write_text(f"a 1 {tmp_path} -- echo ran\n")
+    instances.write_text(f"a 1 {tmp_path} KIND=command -- echo ran\n")
     env = fused_stubs(tmp_path)
     squeue = tmp_path / "bin" / "squeue"
     answer = squeue.read_text().removeprefix("#!/bin/bash\n")
@@ -909,7 +919,9 @@ def test_a_non_numeric_line_floor_is_dropped_with_a_reason(tmp_path: pathlib.Pat
     """A hand-written FUSED_LINE_MIN_LEFT that is not an integer is dropped with a named reason; the other
     line still runs."""
     instances = tmp_path / "instances.txt"
-    instances.write_text(f"bad 1 {tmp_path} FUSED_LINE_MIN_LEFT=lots -- true\ngood 1 {tmp_path} -- true\n")
+    instances.write_text(
+        f"bad 1 {tmp_path} KIND=command FUSED_LINE_MIN_LEFT=lots -- true\ngood 1 {tmp_path} KIND=command -- true\n"
+    )
     done = run_launcher(instances, fused_stubs(tmp_path))
     assert done.returncode == 1, done.stderr
     events = fused_health.read_events(tmp_path / "logs")
@@ -928,7 +940,7 @@ def test_duplicate_and_malformed_serve_lines_are_dropped(tmp_path: pathlib.Path)
         f"@serve two 1 {tmp_path} KIND=server SERVE_POOL={pool} -- true\n"
         f"@serve bad xy {tmp_path} KIND=server SERVE_POOL={pool}/bad -- true\n"
         f"@serve few 1 {tmp_path} KIND=server -- true\n"
-        f"u 1 {tmp_path} -- true\n"
+        f"u 1 {tmp_path} KIND=command -- true\n"
     )
     done = run_launcher(instances, fused_stubs(tmp_path))
     assert done.returncode == 1, done.stderr
@@ -941,11 +953,20 @@ def test_duplicate_and_malformed_serve_lines_are_dropped(tmp_path: pathlib.Path)
     assert all(fused_schema.Event.model_validate(event) for event in events)
 
 
-def test_a_launcher_without_scratch_still_claims_run_ids(tmp_path: pathlib.Path) -> None:
-    """The claim directory is not conditional on $SCRATCH: two launchers of one job never get the same run id,
-    and a second launcher's state and events live under their own names."""
+def test_a_line_that_states_no_kind_is_dropped_and_fails_the_job(tmp_path: pathlib.Path) -> None:
+    """A line without KIND= is reported by name; the lines beside it still run."""
     instances = tmp_path / "instances.txt"
-    instances.write_text(f"a 1 {tmp_path} -- true\nb 1 {tmp_path} -- true\n")
+    instances.write_text(f"bare 1 {tmp_path} -- true\nstated 1 {tmp_path} KIND=command -- true\n")
+    done = run_launcher(instances, fused_stubs(tmp_path))
+    assert done.returncode == 1
+    assert "never started (bad-kind): bare" in done.stdout + done.stderr
+    assert [path.name.split("-", 1)[1] for path in (tmp_path / "logs").glob("*.out")] == ["stated.out"]
+
+
+def test_launchers_of_one_job_never_get_the_same_run_id(tmp_path: pathlib.Path) -> None:
+    """They claim ids under $SCRATCH, whatever folder their lines are in; without one a launcher refuses to start. A second launcher's state and events live under their own names."""
+    instances = tmp_path / "instances.txt"
+    instances.write_text(f"a 1 {tmp_path} KIND=command -- true\nb 1 {tmp_path} KIND=command -- true\n")
     env = fused_stubs(tmp_path)
     first = run_launcher(instances, env)
     second = run_launcher(instances, env)
@@ -955,13 +976,15 @@ def test_a_launcher_without_scratch_still_claims_run_ids(tmp_path: pathlib.Path)
     assert len(ids) == 6 and len(set(ids)) == 6, ids
     assert (tmp_path / "logs" / "state.second.json").is_file()
     assert (tmp_path / "logs" / "events.second.jsonl").is_file()
+    refused = run_launcher(instances, {name: value for name, value in env.items() if name != "SCRATCH"})
+    assert refused.returncode != 0 and "no folder to claim run ids in" in refused.stderr
 
 
 def test_a_claim_loop_that_cannot_find_a_free_run_id_fails_with_a_named_reason(tmp_path: pathlib.Path) -> None:
     """Every id in a launcher's range is claimed: it stops after 100 tries, drops the line with a named
     reason and fails the job instead of spinning forever."""
     instances = tmp_path / "instances.txt"
-    instances.write_text(f"a 1 {tmp_path} -- true\n")
+    instances.write_text(f"a 1 {tmp_path} KIND=command -- true\n")
     env = fused_stubs(tmp_path)
     claims = pathlib.Path(env["PATH"].split(":")[0]).parent / ".hpcagent-bench-run-ids" / "9"
     claims.mkdir(parents=True)
@@ -978,7 +1001,7 @@ def test_event_values_are_json_escaped(tmp_path: pathlib.Path) -> None:
     """A value with a quote stays one JSON string in both events.jsonl and state.json."""
     instances = tmp_path / "instances.txt"
     name = 'a"b'
-    instances.write_text(f"{name} 1 {tmp_path} -- true\n")
+    instances.write_text(f"{name} 1 {tmp_path} KIND=command -- true\n")
     env = fused_stubs(tmp_path)
     done = run_launcher(instances, env)
     assert done.returncode == 0, done.stderr
