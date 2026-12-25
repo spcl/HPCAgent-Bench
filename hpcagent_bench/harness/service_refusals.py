@@ -20,6 +20,7 @@ from relayout.ops import (
     DigitOperation,
     Distribute,
     Format,
+    Operation,
     Place,
     Shuffle,
     Unzip,
@@ -55,6 +56,7 @@ from hpcagent_bench.harness.mpi_descriptor import (
 )
 from hpcagent_bench.harness.precision_casts import extent_names
 from hpcagent_bench.harness.requests_api import (
+    REGROUP_ACTIONS,
     CheckedArray,
     CheckedStruct,
     Location,
@@ -140,13 +142,14 @@ def requests_refusal(submission: Submission, task: Task, datatype: str) -> str |
     arrays = kernel_arrays(binding, ndims, kernel_dtypes(spec, binding, datatype))
     try:
         requests.run(arrays)
+        requests.per_array(arrays)
     except ValueError as exc:
         return str(exc)
     if task.residency is Residency.DISTRIBUTED and spec.mpi_reference is None:
         # The ML track's layout is resolved at every launched rank count (ml_layout).
         return unplaced_refusal(requests, ndims) or rank_layout_refusal(submission, spec, binding, ndims)
     if not requests.distributed:
-        return shuffle_refusal(requests, spec, arrays) or single_node_layout_refusal(submission, task, spec, datatype)
+        return shuffle_refusal(requests, spec, arrays) or single_node_layout_refusal(submission, task, spec, arrays)
     return unplaced_refusal(requests, ndims)
 
 
@@ -230,9 +233,11 @@ def requests_check(kernel: str, language: Language, raw: object, datatype: str) 
                 CheckedArray(
                     extents=group.layout.extents(),
                     zips=regroup.parts,
-                    struct=CheckedStruct(type=group.struct, members={part.field: part.stored for part in group.parts}),
+                    struct=CheckedStruct(
+                        type=regroup.struct, members={part.field: part.stored for part in group.parts}
+                    ),
                 )
-                if group.struct
+                if regroup.struct
                 else CheckedArray(
                     dtype=regroup.whole_dtype.name, extents=group.layout.extents(), zips=regroup.parts, dim=group.dim
                 )
@@ -286,8 +291,8 @@ def single_node_layout_ops(requests: Requests) -> list[DigitOperation]:
 
 
 def converts_kernel_arrays(requests: Requests) -> bool:
-    """Whether the judge converts the kernel's arrays around the call: a cast, or a gridless layout/zip/unzip."""
-    regroups = not requests.distributed and any(isinstance(op, Zip | Unzip) for op in requests.operations)
+    """Whether the judge converts the kernel's arrays around the call: a cast, or a gridless layout or regrouping."""
+    regroups = not requests.distributed and any(op.action in REGROUP_ACTIONS for op in requests.operations)
     return bool(requests.precisions() or single_node_layout_ops(requests)) or regroups
 
 
@@ -298,7 +303,7 @@ def shuffle_refusal(requests: Requests, spec: BenchSpec, arrays: Sequence[ArrayS
     ``init.arrays`` shapes are skipped.
     """
     shuffled = {op.array for op in requests.operations if isinstance(op, Shuffle)}
-    regroups = [op for op in requests.operations if isinstance(op, Zip | Unzip)]
+    regroups = [op for op in requests.per_array(arrays) if isinstance(op, Zip | Unzip)]
     named = shuffled | {name for op in regroups for name in regrouped_names(op)}
     try:
         params = spec.parameters[Preset.S.text]
@@ -338,13 +343,16 @@ def shuffle_refusal(requests: Requests, spec: BenchSpec, arrays: Sequence[ArrayS
     return None
 
 
-def single_node_layout_refusal(submission: Submission, task: Task, spec: BenchSpec, datatype: str) -> str | None:
+def single_node_layout_refusal(
+    submission: Submission, task: Task, spec: BenchSpec, arrays: Sequence[ArraySpec]
+) -> str | None:
     """Why a gridless request's operations cannot be honoured, or None (python, sparse, index and distributed
     kernels are not covered by the layouts; ``place`` by :func:`single_node_place_refusal`)."""
     requests = submission.requests
     layout_ops = single_node_layout_ops(requests)
-    regroup_ops = [op for op in requests.operations if isinstance(op, Zip | Unzip)]
-    handled = (*layout_ops, *regroup_ops)
+    operations = requests.per_array(arrays)
+    regroup_ops = [op for op in operations if isinstance(op, Zip | Unzip)]
+    handled = [op for op in requests.operations if op in layout_ops or op.action in REGROUP_ACTIONS]
     other = sorted(
         {
             op.action.value
@@ -354,7 +362,7 @@ def single_node_layout_refusal(submission: Submission, task: Task, spec: BenchSp
     )
     if other:
         return f"{', '.join(other)} without startup.grid is not implemented yet (see docs/requests_api.md)"
-    placed = single_node_place_refusal(requests, task, spec)
+    placed = single_node_place_refusal(requests, operations, task, spec)
     if placed is not None or not handled:
         return placed
     actions = ", ".join(sorted({op.action.value for op in handled}))
@@ -375,16 +383,19 @@ def single_node_layout_refusal(submission: Submission, task: Task, spec: BenchSp
         if isinstance(op, Zip) and len({shapes.get(name) for name in op.arrays}) != 1:
             return f"zip of {list(op.arrays)}: the arrays must have one shape"
     try:
-        requests.single_node(kernel_arrays(binding, binding_ndims(binding), kernel_dtypes(spec, binding, datatype)))
+        requests.single_node(arrays)
     except ValueError as exc:
         return str(exc)
     return None
 
 
-def single_node_place_refusal(requests: Requests, task: Task, spec: BenchSpec) -> str | None:
+def single_node_place_refusal(
+    requests: Requests, operations: Sequence[Operation], task: Task, spec: BenchSpec
+) -> str | None:
     """Why gridless ``place`` operations cannot be honoured, or None: one node hands a device grade's dense array to the
     kernel on host (``on: device`` there and ``on: host`` on host grades are no-ops); sparse arrays, host arrays on
-    device, and host arrays also cast/laid out/regrouped are unimplemented.
+    device, and host arrays also cast/laid out/regrouped are unimplemented. ``operations`` is
+    :meth:`Requests.per_array`.
     """
     host = requests.host_arrays()
     if (
@@ -404,7 +415,7 @@ def single_node_place_refusal(requests: Requests, task: Task, spec: BenchSpec) -
         | host
         & {
             name
-            for op in requests.operations
+            for op in operations
             if not isinstance(op, Place)
             # Every operation but Zip names one array; the base Operation declares none.
             for name in (regrouped_names(op) if isinstance(op, Zip | Unzip) else (op.array,))  # type: ignore[attr-defined, unused-ignore]  # pyright: ignore[reportAttributeAccessIssue]

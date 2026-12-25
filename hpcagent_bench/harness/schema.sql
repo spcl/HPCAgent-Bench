@@ -387,11 +387,12 @@ CREATE TABLE grade_requests (
     grade_id INTEGER NOT NULL REFERENCES grades (id) ON DELETE CASCADE,
     position INTEGER NOT NULL CHECK (position >= 0),  -- the entry's place in the request: libraries, grid,
                                                       -- then the operations in the order they run
-    kind     TEXT NOT NULL CHECK (kind IN ('library', 'grid', 'cast', 'format', 'zip', 'unzip', 'block',
+    kind     TEXT NOT NULL CHECK (kind IN ('library', 'grid', 'cast', 'format', 'zip', 'unzip', 'unzip_complex', 'zip_complex', 'block',
                                            'unblock', 'split', 'unsplit', 'permute', 'pad', 'unpad', 'shuffle',
                                            'linear_shuffle', 'distribute', 'replicate', 'place')),
     array    TEXT NOT NULL DEFAULT '',                -- the array the operation acts on; '' for a library, the
-                                                      -- grid and a zip (its parts and whole are in params)
+                                                      -- grid, a zip (its parts and whole are in params) and
+                                                      -- an unzip_complex / zip_complex (its arrays are)
     value    TEXT NOT NULL DEFAULT '',                -- what the entry sets: the library, the grid, a cast's
                                                       -- precision, a format's sparse format, a place's
                                                       -- residency; '' for every other operation

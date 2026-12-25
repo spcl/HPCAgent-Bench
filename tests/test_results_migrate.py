@@ -134,6 +134,29 @@ def test_the_migrated_copy_takes_a_triton_gpu_grade_and_keeps_its_rows_and_index
             conn.execute("UPDATE grades SET denominator = 'numpy'")
 
 
+def test_a_migrated_v1_2_0_file_takes_the_complex_request_kinds(tmp_path: pathlib.Path) -> None:
+    """The release's ``grade_requests`` CHECK lists neither kind, and a copy that kept it could record no such grade."""
+    ((table, old, new),) = migrate.WIDENED[46]
+    source = old_file(tmp_path / "old.db", 43)
+    insert = "INSERT INTO grade_requests (grade_id, position, kind) SELECT id, ?, ? FROM grades"
+    with contextlib.closing(sqlite3.connect(source)) as conn:
+        conn.execute("PRAGMA writable_schema = ON")
+        conn.execute("UPDATE sqlite_master SET sql = replace(sql, ?, ?) WHERE name = ?", (new, old, table))
+        cookie = int(conn.execute("PRAGMA schema_version").fetchone()[0])
+        conn.execute(f"PRAGMA schema_version = {cookie + 1}")
+        conn.execute("PRAGMA writable_schema = OFF")
+        conn.commit()
+    with contextlib.closing(sqlite3.connect(source)) as conn, pytest.raises(sqlite3.IntegrityError, match="CHECK"):
+        conn.execute(insert, (0, "unzip_complex"))
+
+    migrate.migrate_db(source, tmp_path / "out.db")
+
+    with contextlib.closing(sqlite3.connect(tmp_path / "out.db")) as conn:
+        conn.executemany(insert, enumerate(results_schema.GRADE_REQUEST_KINDS))
+        with pytest.raises(sqlite3.IntegrityError, match="CHECK"):
+            conn.execute(insert, (99, "bogus"))
+
+
 def test_a_check_with_neither_text_is_refused_and_leaves_no_output(tmp_path: pathlib.Path) -> None:
     source = with_old_check(tmp_path / "old.db")
     with contextlib.closing(sqlite3.connect(source)) as conn:

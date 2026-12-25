@@ -121,6 +121,58 @@
       "type": "object"
      },
      {
+      "description": "Store each complex array of ``arrays`` (default: every complex array) as two real arrays of its component precision, ``<name>_re`` and ``<name>_im``.",
+      "properties": {
+       "action": {
+        "const": "unzip_complex"
+       },
+       "arrays": {
+        "anyOf": [
+         {
+          "items": {
+           "type": "string"
+          },
+          "type": "array"
+         },
+         {
+          "type": "null"
+         }
+        ],
+        "default": null
+       }
+      },
+      "required": [
+       "action"
+      ],
+      "type": "object"
+     },
+     {
+      "description": "The inverse of ``unzip_complex``: the real arrays ``<name>_re`` and ``<name>_im`` back into the complex array ``name`` for each ``name`` of ``arrays`` (default: every such pair). Both parts must be float64 or both float32.",
+      "properties": {
+       "action": {
+        "const": "zip_complex"
+       },
+       "arrays": {
+        "anyOf": [
+         {
+          "items": {
+           "type": "string"
+          },
+          "type": "array"
+         },
+         {
+          "type": "null"
+         }
+        ],
+        "default": null
+       }
+      },
+      "required": [
+       "action"
+      ],
+      "type": "object"
+     },
+     {
       "description": "Cut digit ``digit`` ``(d, s, e)`` into ``into``: coarse ``(d, s*b, ceil(e/b))`` and fine ``(d, s, b)``.",
       "properties": {
        "action": {

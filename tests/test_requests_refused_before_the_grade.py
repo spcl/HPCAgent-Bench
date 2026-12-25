@@ -73,6 +73,9 @@ def test_a_distributed_request_that_would_fail_the_grade_is_refused_first(raw: d
     assert answer is not None and why in answer, answer
 
 
+COMPLEX_KERNEL = "gather_accumulate_scatter"  # three complex128 arrays x, y, out
+
+
 def device_request(operations: list[dict[str, Any]], *, profile: bool = False) -> str | None:
     task = Task("jacobi_2d", SourceMode.RESTRICTED, Language.CUDA, residency=Residency.DEVICE)
     submission = Submission(language=Language.CUDA, source="x", requests=Requests.validate({"operations": operations}))
@@ -91,6 +94,28 @@ def test_placing_an_array_a_zip_made_is_refused() -> None:
         ]
     )
     assert answer is not None and "place on host of ['AB']" in answer, answer
+
+
+def test_a_complex_regrouping_is_refused_where_an_unzip_is() -> None:
+    """On the host by ``place``, in a profile, without the ``layout`` capability and over a grid."""
+    task = Task(COMPLEX_KERNEL, SourceMode.RESTRICTED, Language.CUDA, residency=Residency.DEVICE)
+
+    def answer(*operations: dict[str, Any], profile: bool = False) -> str:
+        requests = Requests.validate({"operations": operations})
+        submission = Submission(language=Language.CUDA, source="x", requests=requests)
+        return str(request_refusal(profile, submission, task, BenchSpec.load(COMPLEX_KERNEL), "float64"))
+
+    unzip = {"action": "unzip_complex"}
+    with allowing(RequestCapability.PLACE_SINGLE_NODE, RequestCapability.LAYOUT):
+        assert answer(unzip) == "None"
+        assert "place on host of ['x']" in answer({"action": "place", "array": "x", "on": "host"}, unzip)
+        assert "operations from a /profile request" in answer(unzip, profile=True)
+    with allowing(RequestCapability.LOAD):
+        assert "does not allow layout requests: drop the unzip_complex" in answer(unzip)
+    for action in ("unzip_complex", "zip_complex"):
+        gridded = Requests.validate({"startup": {"grid": ["P"]}, "operations": [{"action": action}]})
+        with pytest.raises(ValueError, match=f"{action} is not implemented yet with startup.grid"):
+            gridded.plan({"x": 1}, 2)
 
 
 def test_a_profile_does_not_ignore_a_placement() -> None:

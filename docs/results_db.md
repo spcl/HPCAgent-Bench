@@ -292,6 +292,7 @@ request is the one of the grade it re-timed, so join `grade_requests` on its `of
 | `place` | the array | the residency (`host`, `device`) | `''` |
 | `replicate` | the array | `''` | `''` |
 | `zip` | `''` | `''` | `arrays`, `into`, `dim` when set |
+| `unzip_complex`, `zip_complex` | `''` | `''` | `arrays` when set (none selects every array), and `compute` of an `unzip_complex` as relayout writes it (always `real`) |
 | `unzip`, `block`, `unblock`, `split`, `unsplit`, `permute`, `pad`, `unpad`, `shuffle`, `linear_shuffle`, `distribute` | the array | `''` | the operation's other fields, as relayout writes them (`{"digit": "i0", "factor": 4, "into": ["i0o", "i0i"]}`, `{"grid_dim": 0, "dim": 0, "scheme": "cyclic"}`) |
 
 The schema's CHECK lists exactly these kinds (`results_schema.GRADE_REQUEST_KINDS`: the two startup entries and
