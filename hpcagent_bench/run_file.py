@@ -389,15 +389,24 @@ def is_secret_ref(text: str) -> bool:
     return not stripped or all(SECRET_REF.fullmatch(part.strip()) for part in stripped.split(","))
 
 
+#: Keys the launch uses as the key itself, never as the name of a variable, and the one value that is no key: a file may
+#: not set another. The key comes from the environment (``VLLM_API_KEY``, ``LITELLM_MASTER_KEY``).
+LITERAL_KEYS = frozenset({"config.inference.api_key", "config.inference.litellm_key"})
+NO_KEY = "EMPTY"
+
+
 def secret_fields(node: object, where: str = "") -> list[str]:
     """The dotted fields of ``node`` holding key material: a string that is no key-var reference under a secret-named
-    key. Never write key material in an experiment file: a bare alphanumeric string reads as a variable name."""
+    key, and any value but :data:`NO_KEY` under one of :data:`LITERAL_KEYS`. Elsewhere a bare alphanumeric string reads
+    as a variable name, so never write key material in an experiment file."""
     found: list[str] = []
     if isinstance(node, Mapping):
         for key, value in node.items():
             field = f"{where}.{key}" if where else str(key)
-            if isinstance(key, str) and SECRET_KEY.search(key) and isinstance(value, str) and not is_secret_ref(value):
-                found.append(field)
+            if isinstance(key, str) and SECRET_KEY.search(key) and isinstance(value, str):
+                literal = field in LITERAL_KEYS
+                if (value.strip() not in ("", NO_KEY)) if literal else not is_secret_ref(value):
+                    found.append(field)
             found += secret_fields(value, field)
     elif isinstance(node, list):
         for index, value in enumerate(node):
@@ -495,7 +504,10 @@ class Experiment(Strict):
     @classmethod
     def no_key_material(cls, data: object) -> object:
         if found := secret_fields(data):
-            raise ValueError(f"secret value under {', '.join(found)}: give a key-var reference, never key material")
+            raise ValueError(
+                f"secret value under {', '.join(found)}: give a key-var reference, never key material (the engine's own "
+                "key comes from VLLM_API_KEY or LITELLM_MASTER_KEY in the environment)"
+            )
         return data
 
     @field_validator("config", mode="before")

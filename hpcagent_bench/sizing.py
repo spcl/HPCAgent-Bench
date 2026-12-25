@@ -16,7 +16,7 @@ import numpy as np
 
 from hpcagent_bench import config, flags
 from hpcagent_bench.categories import Preset
-from hpcagent_bench.dtypes import storage_dtype
+from hpcagent_bench.dtypes import storage_dtype, working_dtype
 from hpcagent_bench.fuzz import (
     EVAL_ERRORS,
     FuzzValue,
@@ -234,6 +234,7 @@ def working_bytes(
     if spec.init is None or not spec.init.shapes:
         return None
     undeclared = numpy_dtype(precision_from_datatype(datatype))
+    run_float = np.dtype(undeclared).name
     wanted = None if names is None else set(names)
     namespace = shape_namespace(spec, values)
     dense: dict[str, int] = {}
@@ -249,7 +250,7 @@ def working_bytes(
             return None
         declared = spec.init.dtypes.get(array)
         # Declared dtype is sized by storage (int4 uses an int8 byte)."
-        width = int(np.dtype(storage_dtype(declared) if declared else undeclared).itemsize)
+        width = int(np.dtype(storage_dtype(working_dtype(declared, run_float)) if declared else undeclared).itemsize)
         dense[array] = math.prod(dims) * width
     if wanted and not dense:
         return None

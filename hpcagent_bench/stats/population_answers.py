@@ -22,6 +22,7 @@ from hpcagent_bench.results.recorded_rows import INFRA_PREFIX, RERUN_PREFIXES, T
 from hpcagent_bench.stats import score_rule, summary
 from hpcagent_bench.stats.cost import CRASHED_COLUMN, VOID_COLUMN, VOID_UNPRICED_COLUMN
 from hpcagent_bench.stats.population import (
+    CAUSE_COLUMN,
     CHEAT_COLUMN,
     CLOCK_COLUMN,
     EPISODE_KEY,
@@ -547,10 +548,6 @@ def unanswered_states(rows: "pd.DataFrame") -> dict[tuple[str, ...], RunState]:
 #: The column a cost table reports the void fraction of everything spent in: ``void / (cost + void)``.
 VOID_SHARE_COLUMN: str = "void_share"
 
-#: The observations column holding what ended an episode's final attempt (``episodes.cause``, an
-#: ``driver_records.AttemptCause`` spelling, ``token_cost.VOID_CAUSE`` the void one); blank in an episode recorded
-#: before causes.
-CAUSE_COLUMN: str = "episode_cause"
 #: How an episode row's launch started: ``resume`` (the session of the launch before it) or ``fresh``.
 LAUNCH_MODE_COLUMN: str = "episode_launch_mode"
 
@@ -566,12 +563,16 @@ def episode_causes(tasks: "pd.DataFrame") -> "pd.DataFrame":
 
 
 def continued_episodes(
-    tasks: "pd.DataFrame", by: Sequence[str], voided: Collection[tuple[str, ...]]
+    tasks: "pd.DataFrame",
+    by: Sequence[str],
+    voided: Collection[tuple[str, ...]],
+    absent: Collection[tuple[str, ...]],
 ) -> frozenset[tuple[str, ...]]:
     """The :data:`EPISODE_KEY` of every episode row whose tokens a later launch of its ``by`` group holds too. A
     ``resume`` launch (:data:`LAUNCH_MODE_COLUMN`) counts the restored transcript again
     (:func:`hpcagent_bench.results.assignment_ledger.launch_chains`). A launch that counts stays counted when every
-    launch that resumed it is in ``voided``: no other counted record holds its tokens."""
+    launch that resumed it is in ``voided`` or ``absent`` (a launch no total is read from): no other counted record
+    holds its tokens."""
     if LAUNCH_MODE_COLUMN not in tasks.columns:
         return frozenset()
     continued: set[tuple[str, ...]] = set()
@@ -583,8 +584,9 @@ def continued_episodes(
         resumed = (launches[LAUNCH_MODE_COLUMN].astype(str) == "resume").tolist()
         held = False  # whether a later launch of the same session counts
         for index in range(len(keys) - 2, -1, -1):
-            held = resumed[index + 1] and (held or keys[index + 1] not in voided)
-            if held or (resumed[index + 1] and keys[index] in voided):
+            after = keys[index + 1]
+            held = resumed[index + 1] and (held or (after not in voided and after not in absent))
+            if held or (resumed[index + 1] and keys[index] in voided and after not in absent):
                 continued.add(keys[index])
     return frozenset(continued)
 
@@ -686,10 +688,11 @@ def slot_tokens(frame: "pd.DataFrame", by: Sequence[str] = ("setup", "kernel")) 
         pd.MultiIndex.from_frame(judge_voided_episodes(frame))
     )
     named_keys = pd.MultiIndex.from_frame(named)
-    measured = tasks.loc[pd.MultiIndex.from_frame(tasks.loc[:, ids].astype(str)).isin(named_keys)]
-    continued = named_keys.isin(sorted(continued_episodes(measured, keys, set(named_keys[voided & ~is_chosen]))))
     left_out = (cause == "") | pd.MultiIndex.from_frame(named).isin(task_changed)
     others = ~is_chosen
+    launches = pd.MultiIndex.from_frame(tasks.loc[:, ids].astype(str))
+    absent = {*launches[~launches.isin(named_keys)], *named_keys[others & ~voided & left_out]}
+    continued = named_keys.isin(sorted(continued_episodes(tasks, keys, set(named_keys[voided & others]), absent)))
     counted = episodes.tokens.where(is_chosen | (others & ~voided & ~left_out), 0.0)
     void = episodes[VOID_COLUMN].where(is_chosen | voided | ~left_out, 0.0)
     void += episodes.tokens.where(others & voided & ~continued, 0.0)
