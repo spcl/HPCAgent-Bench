@@ -116,6 +116,11 @@ class Regroup:
         """The element types of :attr:`kernel`'s pointers, in order."""
         return (self.whole_dtype,) if self.zipped else tuple(np.dtype(dtype) for dtype in self.part_dtypes)
 
+    @property
+    def struct(self) -> str:
+        """The C struct a zip's pointer names; "" for a builtin element type (a complex whole is one)."""
+        return self.group.struct if self.zipped and self.whole_dtype.fields is not None else ""
+
     def part_shape(self, problem_shape: tuple[int, ...]) -> tuple[int, ...]:
         """The parts' logical shape from a problem array's (a part's for a zip, the whole's for an unzip)."""
         if self.zipped or self.group.dim is None:

@@ -5,7 +5,6 @@
 import json
 
 import pytest
-from relayout.ops import Action
 from relayout.requests import requests_schema
 
 from hpcagent_bench import paths
@@ -17,7 +16,6 @@ from hpcagent_bench.harness.requests_api import (
     requests_schema_text,
     self_contained,
 )
-from hpcagent_bench.harness.results_schema import REFUSED_ACTIONS
 
 VENDORED = paths.ROOT / "agent/hpcagent_agent/tools/requests_schema.json"
 
@@ -54,9 +52,11 @@ def test_a_request_setting_an_sdfg_only_field_is_refused_by_name(raw: dict[str, 
         Requests.validate(raw)
 
 
-@pytest.mark.parametrize("action", REFUSED_ACTIONS, ids=str)
-def test_an_action_the_judge_does_not_apply_is_neither_offered_nor_accepted(action: Action) -> None:
-    """relayout parses it, so an accepted one would grade the untouched layout or fail when the grade is recorded."""
-    with pytest.raises(ValueError, match=f"takes no {action.value}"):
-        Requests.validate({"operations": [{"action": action.value}]})
-    assert f'"{action.value}"' not in requests_schema_text()
+def test_the_judge_offers_the_complex_actions_without_compute_and_refuses_it_by_name() -> None:
+    """``compute`` types a DaCe tasklet's arithmetic, which a compiled kernel has none of."""
+    branches = json.loads(requests_schema_text())["properties"]["operations"]["items"]["oneOf"]
+    fields = {branch["properties"]["action"]["const"]: set(branch["properties"]) for branch in branches}
+    assert fields["unzip_complex"] == {"action", "arrays"}
+    assert fields["zip_complex"] == {"action", "arrays"}
+    with pytest.raises(ValueError, match="compute 'complex' of unzip_complex"):
+        Requests.validate({"operations": [{"action": "unzip_complex", "compute": "complex"}]})

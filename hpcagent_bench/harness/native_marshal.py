@@ -412,7 +412,7 @@ class CallMarshal:
     @classmethod
     def of(cls, binding: Binding, data: KernelData, lang: Language, regroups: Sequence[Regroup] = ()) -> "CallMarshal":
         """The marshal for ``binding`` called from ``lang`` on ``data``; a struct zip passes a pointer to its struct."""
-        structs = {r.group.name: r.group for r in regroups if r.zipped and r.group.struct}
+        structs = {r.group.name: r.group for r in regroups if r.struct}
         base = index_base(lang)
         rebase: dict[str, int] = {}
         ptr_cdecl: dict[str, str] = {}
