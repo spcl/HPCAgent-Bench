@@ -1419,7 +1419,11 @@ def _fsm_speculative(
     """Speculate, check, repair; adds the outputs into ``out`` and returns True, or returns False with ``out``
     unchanged when the automaton does not synchronise."""
     W, device = table.shape[1], table.device
-    L = _FSM_SPEC_CHUNK_HIST if mode == FSM_EMIT_STATE and nvalid > 2 else _FSM_SPEC_CHUNK
+    L = _FSM_SPEC_CHUNK
+    if mode == FSM_EMIT_STATE and nvalid > 2:
+        # A chunk is one lane's serial work, about 8 ms at full length. Too few chunks to keep the GPU busy meanwhile
+        # finish sooner as short ones (dfa, 5060 Ti: 134M symbols 7.9 -> 3.9 ms, 264M 8.0 -> 7.5, 521M 11.1 -> 12.2).
+        L = _FSM_SPEC_CHUNK_HIST if triton.cdiv(N, _FSM_SPEC_CHUNK_HIST) >= 3 * _FSM_SPEC_LANES else _FSM_SPEC_CHUNK_HIST // 4
     while L > _FSM_SPEC_WARM and triton.cdiv(N, L) < _FSM_SPEC_LANES:
         L //= 2
     n = triton.cdiv(N, L)

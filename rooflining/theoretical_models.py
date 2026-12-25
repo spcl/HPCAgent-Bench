@@ -14,7 +14,7 @@ For each benchmark, provides:
                                             valid closed-form algorithmic lower bound (omitted
                                             from Algorithmic Roofline; retains Empirical Roofline,
                                             launch-overhead tracking, and triage)
-  - `w_alg`:       Reference work under the stated model, not a universal minimum (full problem, or per cycle when
+  - `w_alg`:       Cheapest known work under the stated model (check_walg17.py runs the reformulated ones), not a proof of a universal minimum (full problem, or per cycle when
                    `scope == "per_cycle"` and `cycles` is set; None for `empirical_only`)
   - `inout_args`:  Arguments that are BOTH read and written (counted 2x in auto B_min)
   - `b_min`:       Optional custom compulsory memory-bytes formula; if omitted, B_min is
@@ -131,16 +131,22 @@ def _bout_cells(p: Params) -> Tuple[float, float]:
 def _bout_b_min(p: Params, e: Extra, ab: ArrayBytes, fp_b: int) -> float:
     # Whole run, shared out over the steps. Only P, Psi, U change, and their y-planes are independent of each other, so all
     # steps of a plane can run in cache: every input read once, ddt_* and P/Psi/U written once.
+    # Guard cells: outputs and coefficients cover the interior only, five fields also need one x-plane on either side.
+    cells, _ = _bout_cells(p)
+    interior = cells / (p["NX"] * p["NY"] * p["NZ"])
     state = sum(ab.get(k, 0) for k in ("P", "Psi", "U"))
-    return float((sum(ab.values()) + state) / max(1, p["nsteps"]))
+    planes = sum(2 * ab.get(k, 0) / p["NX"] for k in ("P", "Psi", "U", "Jpar", "phi")) * (p["NY"] - 4) / p["NY"]
+    return float(((sum(ab.values()) + state) * interior + planes) / max(1, p["nsteps"]))
 
 
 def _fv3_b_min(p: Params, e: Extra, ab: ArrayBytes, fp_b: int) -> float:
     # Whole run, shared out over the steps. A (j, k) column depends on no other, so all steps of a batch of columns can
     # run in cache: q is read and written once, courant read once, xflux written once; dxa only in 8 edge columns.
-    nsteps = max(1, p["nsteps"])
-    edge = 8.0 / (p["ni"] + 2 * p.get("nhalo", 3))
-    return float((2 * ab["q"] + ab["courant"] + ab["xflux"] + edge * ab["dxa"]) / nsteps)
+    # Only the interior of q is written, and only the ni + 1 interfaces of courant and xflux are used.
+    nsteps, ni = max(1, p["nsteps"]), p["ni"]
+    full = ni + 2 * p.get("nhalo", 3)
+    planes = (full + ni) * ab["q"] + (ni + 1) * (ab["courant"] + ab["xflux"]) + 8 * ab["dxa"]
+    return float(planes / full / nsteps)
 
 
 def _cheb_b_min(p: Params, e: Extra, ab: ArrayBytes, fp_b: int) -> float:
@@ -152,16 +158,21 @@ def _cheb_b_min(p: Params, e: Extra, ab: ArrayBytes, fp_b: int) -> float:
 
 
 def _xsbench_b_min(p: Params, e: Extra, ab: ArrayBytes, fp_b: int) -> float:
-    # Touched words only (index_grid alone is 3.3 GB at XL but each lookup reads one 4 B entry):
-    # per sample energy+material+5 outputs, the egrid binary-search path (top levels shared),
-    # one index_grid entry per lookup, two adjacent 6-double nuclide rows per DISTINCT (nuclide, interval).
+    # Only the elements the outputs depend on, each read once: per sample energy, material and 5 outputs; the two union
+    # energies that bracket each sample; the distinct index_grid entries (4 B) and nuclide grid points (6 doubles).
+    # Neighbouring intervals share a grid point, so points are counted, not (interval, interval + 1) pairs.
     ns = p["n_samples"]
     lookups = e.get("xs_total_lookups", ns * e.get("avg_num_nucs", 0.5 * p["max_num_nucs"]))
-    rows = e.get("xs_unique_nuclide_rows", lookups)
-    n_union = e.get("xs_n_union", p["n_isotopes"] * p["n_gridpoints"])
-    search = 8.0 * ns * max(1.0, math.log2(max(2.0, n_union / max(1, ns))) + 2.0)
+    points = e.get("xs_touched_grid_points", e.get("xs_unique_nuclide_rows", lookups))
+    entries = e.get("xs_touched_index_entries", 0)
+    search = e.get("xs_touched_union_points", e.get("xs_unique_search_rows", 0))
     small = sum(ab.get(k, 0) for k in ("num_nucs", "concs", "mats"))
-    return float(ns * (8 + 4 + 5 * 8) + search + 4.0 * lookups + 96.0 * rows + small)
+    return float(ns * (8 + 4 + 5 * 8) + 8.0 * search + 4.0 * entries + 48.0 * points + small)
+
+
+def _xsbench_w(p: Params, e: Extra) -> float:
+    direct = 25.0 * e.get("xs_total_lookups", p["n_samples"] * e.get("avg_num_nucs", 0.5 * p["max_num_nucs"]))
+    return float(e.get("xs_min_flops", direct - 5.0 * p["n_samples"]))
 
 
 def _cp2k_b_min(p: Params, e: Extra, ab: ArrayBytes, fp_b: int) -> float:
@@ -171,8 +182,12 @@ def _cp2k_b_min(p: Params, e: Extra, ab: ArrayBytes, fp_b: int) -> float:
 
 
 def _dwt_w(p: Params, e: Extra) -> float:
-    halves = (int(p["N"]) >> (lvl + 1) for lvl in range(max(0, int(p["nlevels"]))))
-    return float(sum(30 * h * h for h in halves))  # h x h blocks of 2 x 2 samples per level
+    levels = max(0, int(p["nlevels"]))
+    work = 0
+    for lvl in range(levels):  # h x h blocks of 2 x 2 samples; LL's scale is carried to the next level as a constant
+        h = int(p["N"]) >> (lvl + 1)
+        work += h * h * (28 + (1 if lvl == 0 else 3) + (1 if lvl == levels - 1 else 0))
+    return float(work)
 
 
 def _scalar_scan(*inout: str) -> ModelSpec:
@@ -187,13 +202,14 @@ def _scalar_scan(*inout: str) -> ModelSpec:
     )
 
 
-def _nfa_w(p: Params, e: Extra) -> float:
-    if "nfa_class_activations" in e:  # cheapest known form: simulate one state per left-equivalence class
-        return float(p["T"] + e["nfa_class_start_tests"] + 2 * e["nfa_class_edge_traversals"]
-                     + e["nfa_class_activations"] + e["nfa_report_states"])
-    starts = e.get("nfa_start_tests", p["T"] * p["NSTART"])
-    edges = e.get("nfa_edge_traversals", 0.67 * p["T"] * p["NSTART"])
-    return float(p["T"] + starts + 2 * edges + 2 * e.get("nfa_activations", 0.4 * p["T"] * p["NSTART"]))
+def _nfa_b_min(p: Params, e: Extra, ab: ArrayBytes, fp_b: int) -> float:
+    # Table entries of states that are never enabled, and successor lists of states that never match, are not needed.
+    if "nfa_enabled_states" not in e:
+        return _auto_b_min_from_array_bytes(ab, ("activation_counts",))
+    active, others = e["nfa_active_states"], e["nfa_enabled_states"] - e["nfa_all_input_starts"]
+    columns = e["nfa_all_input_starts"] * e["nfa_stream_symbols"] + max(0, others)
+    small = sum(ab.get(k, 0) for k in ("comp_ptr", "start_ptr", "start_idx", "start_sod", "report_counts"))
+    return float(ab["stream"] + columns + active * (8 + 1 + 2 * 8) + 8 * e["nfa_active_edges"] + small)
 
 
 _YAML_INDEX_CACHE: Dict[str, Dict[str, str]] = {}
@@ -499,14 +515,12 @@ THEORETICAL_MODELS: Dict[str, ModelSpec] = {
         category="finite_state_machine",
         op_kind="INT_OP",
         scope="full",
-        w_alg=_nfa_w,
-        inout_args=("activation_counts", "report_counts"),
-        rationale="Reference traversal measured in Pass 1: states with the same accepted symbols, start flags and set of "
-        "predecessor classes (left-equivalent, coarsest partition) are enabled and matched together, so one state per class is "
-        "simulated. Per symbol 1 (end-of-data test); per enabled start class 1 (symbol test; start-of-data classes only after a "
-        "record end); per class edge traversal 2 (push to the frontier, symbol test); per class activation 1 (count); per report "
-        "state 1 (its count added to the component total). Per-state counts are copies of their class's count. Without the "
-        "class stats (older Pass-1 data) it falls back to per-state counts.",
+        w_alg=lambda p, e: float(p["T"]),
+        b_min=_nfa_b_min,
+        rationale="One transition query per input symbol, as for the six serial automata: the active set after each symbol is one "
+        "state of the determinised automaton. Building that automaton and adding up the counts are excluded, so this is a floor, "
+        "not a practical cost: following one state per left-equivalence class takes 6.0e8 operations at XL. "
+        "B_min: the stream, the counters, and only the table entries of states that are enabled or match.",
     ),
     # --------------------------------------------------------------------------
     # graph_traversal
@@ -588,12 +602,16 @@ THEORETICAL_MODELS: Dict[str, ModelSpec] = {
         scope="per_cycle",
         cycles=lambda p, e: float(p["niter"]),
         w_alg=lambda p, e: float(
-            2 * p["npoints"] * p["nclusters"] * p["dim"] + p["npoints"] * p["dim"] + 2 * p["nclusters"] * p["dim"]
+            2 * p["npoints"] * (p["nclusters"] - 1) * p["dim"]
+            + p["npoints"] * p["dim"] / max(1, p["niter"])
+            + (3 * p["nclusters"] - 1) * p["dim"]
         ),
         inout_args=("centroids",),
-        rationale="Per iteration: argmin_k |x-c_k|^2 = argmax_k (x.c_k - |c_k|^2/2), so each (point, cluster) pair costs D products + "
-        "D-1 adds + 1 subtraction = 2*D; |c|^2/2 2*K*D; member sums N*D - K*D; division K*D. Compares are not FLOPs. "
-        "Triangle-inequality pruning (data-dependent) is excluded by convention.",
+        rationale="Dense all-pairs scoring. Per iteration: labels need only score differences, so cluster 0 is the reference and "
+        "each point scores the other K - 1 clusters as x.(c_k - c_0) - (|c_k|^2 - |c_0|^2)/2: D products, D - 1 adds, 1 "
+        "subtraction = 2*D. Centre differences (K - 1)*D, |c|^2/2 2*K*D, member sums N*D - K*D in the first iteration (later ones can "
+        "be updated for the points that move, a data-dependent cost that is not credited), division K*D. Compares are not "
+        "FLOPs. Triangle-inequality pruning and Strassen-type products are excluded by convention.",
     ),
     "ls3df_lda_xc_potential": ModelSpec(
         category="map_reduce",
@@ -627,15 +645,13 @@ THEORETICAL_MODELS: Dict[str, ModelSpec] = {
         category="map_reduce",
         op_kind="FLOP",
         scope="full",
-        w_alg=lambda p, e: float(
-            25.0 * e.get("xs_total_lookups", p["n_samples"] * e.get("avg_num_nucs", 0.5 * p["max_num_nucs"]))
-            - 5.0 * p["n_samples"]
-        ),
+        w_alg=_xsbench_w,
         b_min=_xsbench_b_min,
-        rationale="Per (sample, nuclide) lookup: interpolation factor f 3, weights g = conc*f and conc - g 2, then 5 channels x (2 mul + "
-        "2 add) 20 = 25 FLOPs, minus the first add of each of the 5 sums per sample; binary-search compares are not FLOPs. "
-        "Lookups = sum_s num_nucs[mat_s] (materials are drawn non-uniformly, so the per-material mean undercounts by 27% at XL). "
-        "B_min counts only touched words (one index_grid entry per lookup, distinct nuclide-row pairs), not whole tables.",
+        rationale="Counted from Pass-1 data. The sum over a material's nuclides is piecewise linear in the energy, A + E*S. With the "
+        "samples of a material in energy order, A and S change only for nuclides that enter another grid interval: 32 FLOPs into "
+        "the next interval, 47 across several (15 more if the old intercept was not formed), 37 for the first, and 10 per "
+        "sample. Per material the cheaper of this sweep and the direct form (25 per lookup, 5 fewer per sample) is taken. "
+        "Search compares and sorting are not FLOPs. B_min counts only the elements the outputs depend on, each once.",
     ),
     # --------------------------------------------------------------------------
     # n_body_methods
@@ -774,21 +790,23 @@ THEORETICAL_MODELS: Dict[str, ModelSpec] = {
         op_kind="FLOP",
         scope="per_cycle",
         cycles=lambda p, e: float(p["m"]),
-        w_alg=lambda p, e: float((27 + 2.0 / p["k"] - 2.0 / max(1, p["m"])) * (p["N"] ** 3) * p["k"]),
+        w_alg=lambda p, e: float((24 + 2.0 / (p["k"] * p["m"]) - (p["m"] == 1)) * (p["N"] ** 3) * p["k"]),
         b_min=_cheb_b_min,
-        rationale="Per DOF per step: the 25-point Laplacian has one weight per distance, so 4 distances x (sum of 6 neighbours 4 adds, as a "
-        "diagonal pair sum serves two points; weight 1; accumulate 1) = 24, centre coefficient x value 1, -beta*prev 2 (absent in "
-        "step 1) = 27; centre coefficient a + s*vloc 2 per grid point, shared by the k vectors. Scale and shift are folded into the "
-        "weights. B_min for the whole filter: X read + result written + vloc read once, per step.",
+        rationale="Per value and step: the 25-point Laplacian has one weight per distance, so 4 distances x (sum of 6 neighbours 3.5, "
+        "weight 1, accumulate 1) = 22. The neighbour sum takes 3 pair sums and 2 adds, and with a suitable pairing every pair sum "
+        "serves two points. Centre coefficient x value 1. The recurrence is run on Y_j / s_j, T_(j+1) = 2 (H - c)/e T_j - T_(j-1), so "
+        "the previous vector costs 1 subtraction and one scaling in the last step: 24 in total. The centre coefficients are formed "
+        "once, 2 per grid point. B_min for the whole filter: X read + result written + vloc read once, per step.",
     ),
     "dwt2d_daubechies": ModelSpec(
         category="spectral_methods",
         op_kind="FLOP",
         scope="non_uniform_loop",
         w_alg=_dwt_w,
-        rationale="db2 by lifting (Daubechies-Sweldens): 7 FLOPs per even/odd pair without the two scalings. A 2x2 block has 2 row pairs + "
-        "2 column pairs = 28; the scalings of both axes merge, K1*K2 = -1 leaves LH/HL free (sign folded into the steps) and LL, HH "
-        "cost 1 each = 30 FLOPs per block; level l has (N>>(l+1))^2 blocks (the direct 4-tap filters need 56).",
+        rationale="db2 by lifting (Daubechies-Sweldens): 7 FLOPs per even/odd pair without the two scalings, 28 per 2x2 block. The "
+        "scalings of both axes merge, and the scale of LL is carried to the next level as a constant. The first level then scales "
+        "only HH (LH and HL have K1*K2 = -1, a sign), later levels scale LH, HL and HH, and the last level also LL. Level l has "
+        "(N>>(l+1))^2 blocks (the direct 4-tap filters need 56).",
     ),
     # --------------------------------------------------------------------------
     # structured_grids
@@ -860,23 +878,22 @@ THEORETICAL_MODELS: Dict[str, ModelSpec] = {
         op_kind="FLOP",
         scope="per_cycle",
         cycles=lambda p, e: float(p["nsteps"]),
-        w_alg=lambda p, e: float(
-            (10 + (0 if abs(int(p.get("iord", 5))) == 5 else 3) + 3.0 / p["nsteps"]) * p["ni"] * p["nj"] * p["nk"]
-        ),
+        w_alg=lambda p, e: float(max(3, 5 * p["ni"] - 2) * p["nj"] * p["nk"]),
         inout_args=("q",),
         b_min=_fv3_b_min,
-        rationale="Per cell per step, each quantity computed once: interface value 5, bl and br 2, update 3 = 10 (iord 6/7: b0, "
-        "3|b0|, bl-br 3 more); the two flux weights are formed once per run (3/nsteps). The flux correction "
-        "q + (1-|c|)^2*br - |c|(1-|c|)*bl (4) is needed only on faces the limiter leaves alone, a data-dependent share, so it is "
-        "omitted from this fixed-stencil estimate. The iord 5 limiter test "
-        "bl*br < 0 is a sign compare; compares/abs/select are not FLOPs. B_min per run, not per "
-        "step ((j, k) columns are independent, so steps can share a pass): q read+write + courant + xflux; dxa only in 8 edge columns.",
+        rationale="Per cell and step 5, with d_i = q_i - q_(i-1): d 1, e_i = d_(i-1) - d_(i+1) 1, 6 d_i 1; the interface value gives "
+        "12 bl = e_i - 6 d_i and 12 br = e_(i+1) + 6 d_(i+1), whose signs are plain comparisons. Without a correction the flux "
+        "difference is d_i itself, so the update is 2. One cell per row may need no update where the wind changes sign (-2). The flux "
+        "corrections (about 4.5 per cell if two thirds of the faces need one) depend on the data and are not credited. "
+        "B_min per run, not per step ((j, k) columns are independent, so steps can share a pass): q read, its interior written, "
+        "ni + 1 interfaces of courant and xflux; dxa only in 8 edge columns.",
     ),
     "harris_corner": ModelSpec(
         category="structured_grids",
         op_kind="FLOP",
         scope="full",
         w_alg=lambda p, e: float(24 * max(1, p["H"] - 4) * max(1, p["W"] - 4)),
+        b_min=lambda p, e, ab, fp_b: float(fp_b * (p["H"] * p["W"] + max(1, p["H"] - 4) * max(1, p["W"] - 4))),
         rationale="Per interior pixel, every intermediate computed once: det and trace are rotation invariant, so the Sobel pair is "
         "replaced by its 45-degree rotation: 2x2 box sum 2, two diagonal differences 2, 3 products, separable 3x3 box sums 3 x 3 "
         "(two neighbouring 3-sums share their middle pair: 3 adds for 2 sums, per axis), det - k*tr^2 7, one final scale 1 = 24 "
@@ -937,11 +954,12 @@ THEORETICAL_MODELS: Dict[str, ModelSpec] = {
         category="unstructured_grids",
         op_kind="FLOP",
         scope="full",
-        w_alg=lambda p, e: float(142 * p["ncells"]),
+        w_alg=lambda p, e: float(137 * p["ncells"]),
         inout_args=("res_density", "res_momentum", "res_energy"),
-        rationale="Per cell once 12: 2*rho, |m|^2 5, half pressure 3, e+p 2, alpha*p 1. Own flux once with the 4 face normals summed (the "
-        "flux is linear in the normal) 29; each neighbour face 24 with the dissipation folded into the velocity (vn - alpha) and 5 "
-        "accumulates, 4 x 24 - 5 = 91; combine 5, residual add 5 = 142 FLOPs/cell (the reference: 302).",
+        rationale="Per cell once 14: half velocity u = m/(2 rho) 4, half pressure h from m.u 7, e+p 2, alpha*h 1. Own flux once with "
+        "the 4 face normals summed (the flux is linear in the normal) 22: normal sum 9, u.S 5, dissipation folded in 1, five "
+        "products 5, energy correction 2. Each neighbour face 19, with the own pressure added to the neighbour's before the normal is "
+        "applied, and 5 accumulates: 4 x 24 - 5 = 91. Combine 5, residual add 5 = 137 FLOPs/cell (the reference: 302).",
     ),
     "icon_edge_grad_w": ModelSpec(
         category="unstructured_grids",
