@@ -338,14 +338,15 @@ def test_the_cache_knob_on_mounts_the_spack_and_pip_caches(
         {"SCRATCH": str(tmp_path), "CE_BUILD_CACHE": knob},
     )
     assert done.returncode == 0, done.stderr
-    mounts = [
-        "-v",
-        f"{tmp_path}/spack-buildcache:/spack-buildcache:rw",
-        "-v",
-        f"{tmp_path}/uv-cache/gfx90a:/uv-cache:rw",
-    ]
-    # off mounts no build cache
-    assert [line for line in done.stdout.splitlines() if line] == (mounts if knob == "1" else [])
+    mounted = [line for line in done.stdout.splitlines() if line]
+    if knob == "0":
+        assert mounted == []
+        return
+    uv_cache = pathlib.Path(mounted.pop().removesuffix(":/uv-cache:rw"))
+    assert mounted == ["-v", f"{tmp_path}/spack-buildcache:/spack-buildcache:rw", "-v"]
+    # A folder of this build alone: a wheel left there by an earlier one may have lost files to a scratch cleanup.
+    assert uv_cache.parent == tmp_path / "uv-cache" / "gfx90a"
+    assert uv_cache.is_dir() and not list(uv_cache.iterdir())
 
 
 @pytest.mark.parametrize(
