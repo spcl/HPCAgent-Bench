@@ -395,7 +395,16 @@ def call_native_impl(
             # bracket opens on an idle device, as timed_call's own clock does after its first settle.
             if drain is not None:
                 drain()
-            rep = clocked_native(CHILD.clock, (fn, c_args, settle), timed_call, binding, buffers, rebase, warming)
+            rep = clocked_native(
+                CHILD.clock,
+                (fn, c_args, settle),
+                timed_call,
+                binding,
+                buffers,
+                rebase,
+                warming,
+                on_device=drain is not None,
+            )
         cast_back = [a.name for a in binding.args if a.role == "output" and a.name in staged]
         convert_out_ns = timed_conversions([staged[name] for name in cast_back], convert, inward=False)
         convert_out_ns += timed_groups([g for g in groups if g.output], regroup, to_kernel=False)
@@ -432,14 +441,15 @@ def clocked_native(
     buffers: Mapping[str, "ArrayBuffer"],
     rebase: Mapping[str, int],
     warming: bool,
+    on_device: bool,
 ) -> RepTiming:
-    """One native ``call`` (kernel, arguments, settle) under the parent clock: device call inside its event pair returns
-    event time; host call alone with settle exposes staged arrays and outputs (none warming). The host rep's own reading
+    """One native ``call`` (kernel, arguments, settle) under the parent clock: a device call inside its event pair
+    returns event time, whatever memory its arrays were placed in; host call alone with settle exposes staged arrays and outputs (none warming). The host rep's own reading
     spans the handshake and is never credited.
     """
     fn, c_args, settle = call
     arrays = {name: buf for name, buf in buffers.items() if isinstance(buf, np.ndarray)}
-    if len(arrays) < len(buffers):
+    if on_device or len(arrays) < len(buffers):
         return clock.bracket(
             functools.partial(timed_call, fn, c_args, settle),
             (),
