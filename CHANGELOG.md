@@ -258,6 +258,9 @@ Runs at float64, the default, are unchanged unless a line says so.
   tuned time.
 - While a plugin started a process, the other requests of a fused judge read that process's configuration as their
   own. They keep theirs.
+- A plugin's task grader that calls `sys.exit` is a judge fault with its traceback in the judge's log. The episode lost
+  its one `/submit` without a word.
+- Two requests of one setup that arrive together no longer collide on the run file of their child processes.
 
 ### Costs, figures and tables
 
@@ -306,6 +309,10 @@ Runs at float64, the default, are unchanged unless a line says so.
   episodes that `owed` continues. It was `COMPLETED` or `FAILED` before, depending on whether one agent had ended.
 - An episode still waiting for a worker when the job stops the agents no longer starts. It held the step until the hard
   end of the job, and the run was not merged.
+- **An agent that the job's end stops is not started again.** The driver took it for a crash and resumed it. The
+  step then ran into the time limit without a merge, or the episode ended as `relaunch_limit`, which `owed` never
+  continues. It now ends once, marked `cancelled` with cause `infra`. A wait for a key, a start slot or a throttled
+  service ends too.
 - A run whose agents got no grade at all fails. `sacct` listed it as `COMPLETED`.
 - An episode that was continued and then cut off again is listed by `owed`. The record of the earlier launch hid it.
 - `hpcagent-bench health` exits 1 for a FAIL only. It exited 1 for every healthy job, because of its warnings about

@@ -4,6 +4,7 @@
 secrets beside them), restored exactly, indexed, verified, staged for an extension."""
 
 import errno
+import fcntl
 import hashlib
 import io
 import json
@@ -14,6 +15,7 @@ import signal
 import subprocess
 import sys
 import tarfile
+from typing import IO
 
 import pytest
 from hpcagent_agent.driver.driver_env import MCP_SERVER_NAME
@@ -1027,15 +1029,29 @@ def test_a_removal_that_was_cut_off_is_finished_by_the_next_pack(tmp_path: pathl
     assert sorted(path.name for path in (run / WORKER).iterdir()) == ["attempts.jsonl", "tokens.json"]
 
 
-def test_a_second_packer_is_refused_and_changes_nothing(tmp_path: pathlib.Path) -> None:
-    """# Reproducer: two packers of one run shared the partial folder, and one sealed the run under the other."""
+def test_a_second_packer_is_refused_and_changes_nothing(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """# Reproducer: two packers of one run shared the partial folder, and one sealed the run under the other. NFS refuses
+    an exclusive lock on a descriptor that is not open for writing, on a sealed run too."""
     run = ended_run(tmp_path)
+    (run / run_layout.JUDGE_DIRNAME).mkdir()
+    data_guard.seal(run, writable=False)
     before = tree(run)
+    locked: list[int] = []
+    flock = fcntl.flock
+
+    def recorded(handle: IO[bytes], operation: int) -> None:
+        locked.append(fcntl.fcntl(handle, fcntl.F_GETFL) & os.O_ACCMODE)
+        flock(handle, operation)
+
+    monkeypatch.setattr(artifacts.fcntl, "flock", recorded)
     with artifacts.writing(run):
         for attempt in (artifacts.pack_run, artifacts.unpack_run, lambda path: artifacts.pack_episode(path, LABEL)):
             with pytest.raises(SystemExit, match="another pack or unpack"):
                 attempt(run)
     assert tree(run) == before
+    assert locked == [os.O_RDWR] * 4
     artifacts.pack_run(run, remove_loose=True)
 
 

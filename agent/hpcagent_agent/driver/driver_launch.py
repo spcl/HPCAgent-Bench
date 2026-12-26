@@ -33,6 +33,7 @@ from hpcagent_agent.driver.driver_env import (
 from hpcagent_agent.driver.driver_records import (
     API_TIMEOUT_MARKS,
     CONTEXT_OVERFLOW_MARK,
+    JOB_CANCELLED,
     MODEL_ERROR_MARKS,
     OUTPUT_CAP_MARK,
     RESULT_TAIL_BYTES,
@@ -103,6 +104,7 @@ __all__ = [
     "throttled",
     "transcript_closing",
     "watch_dead_stream",
+    "watch_job_stop",
     "watch_output_budget",
     "watch_silence",
     "watch_submission",
@@ -122,11 +124,13 @@ def start_agent(
 ) -> tuple[subprocess.Popen[bytes], int]:
     """Spawn the agent, retrying while its MCP server fails to connect; returns (process, attempts).
 
-    Raises :class:`McpUnavailable` once the attempts are spent. The start gate is held across spawn and wait; a
-    retry truncates the log back to byte ``since``."""
+    Raises :class:`McpUnavailable` once the attempts are spent or the job stops the agents. The start gate is held across
+    spawn and wait; a retry truncates the log back to byte ``since``."""
     attempt = 1
     while True:
         with start_gate():
+            if JOB_CANCELLED.is_set():
+                raise McpUnavailable("agent_driver: the job stopped the agents; the agent is not run")
             process = subprocess.Popen(command, cwd=cwd, env=environment, stdout=log, stderr=subprocess.STDOUT)
             # Before the MCP wait, so a retry's replacement process is pinned too.
             pin(process, cpus, memory_bytes, log)
@@ -402,6 +406,15 @@ class AgentState(TypedDict):
     silent: NotRequired[bool]
     output_tokens: NotRequired[int]
     output_exceeded: NotRequired[bool]
+
+
+def watch_job_stop(process: subprocess.Popen[bytes]) -> None:
+    """End the agent once the job stops the agents. Slurm's own signal may miss it: a sealed harness is the init of its
+    PID namespace, which a SIGTERM it does not handle leaves alone, and one started just then got none."""
+    while process.poll() is None:
+        if JOB_CANCELLED.wait(TOKEN_POLL_SECONDS):
+            terminate(process)
+            return
 
 
 def watch_submission(process: subprocess.Popen[bytes], marker: pathlib.Path, state: AgentState) -> None:

@@ -855,12 +855,13 @@ PACK_ERRORS = (SystemExit, OSError, ValueError, EOFError, tarfile.TarError, Zstd
 def writing(run_dir: pathlib.Path) -> Iterator[None]:
     """``run_dir`` unsealed (:func:`data_guard.unsealed`) for this process alone: two packers write one partial folder and
     one index, and the first to end seals the directory under the other. Exits while another holds it. The lock is on the
-    folder log, a file that a sealed run has too; without that log there is no episode to pack."""
+    folder log, which a sealed run has too and the seal leaves writable, as an exclusive lock on NFS needs. Without that
+    log there is no episode to pack."""
     log = run_dir / AGENT_FOLDERS_LOG
     with contextlib.ExitStack() as stack:
         if data_guard.present(log):
             try:
-                fcntl.flock(stack.enter_context(log.open("rb")), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(stack.enter_context(log.open("r+b")), fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 raise SystemExit(f"artifacts: another pack or unpack of {run_dir} is running") from None
         stack.enter_context(data_guard.unsealed(run_dir))

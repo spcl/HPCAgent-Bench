@@ -32,7 +32,7 @@ from hpcagent_agent import run_config
 
 __all__ = ["GlobalLeases", "KeySlots", "from_environ", "node_share"]
 
-#: How often an episode waiting on the shared leases (another job holds them) looks again, in seconds.
+#: How often a waiting episode looks again, in seconds: another job may hold the shared leases, or this one stop.
 LEASE_POLL_SECONDS = 15.0
 
 #: Where an upstream key reaches this node's proxies (node.py), slot k in ``<prefix><k>``.
@@ -121,12 +121,15 @@ class KeySlots:
         return None
 
     @contextlib.contextmanager
-    def lease(self) -> Iterator[int]:
-        """Hold a key slot for one episode: waits while every key is at this node's cap or at the service's."""
-        shared = self.leases is not None or self.local is not None
+    def lease(self, stop: threading.Event) -> Iterator[int | None]:
+        """Hold a key slot for one episode: waits while every key is at this node's cap or at the service's. None once
+        ``stop`` is set before a slot was free."""
         while (claimed := self.claim()) is None:
             with self.changed:
-                self.changed.wait(LEASE_POLL_SECONDS if shared else None)
+                self.changed.wait(LEASE_POLL_SECONDS)
+            if stop.is_set():
+                yield None
+                return
         slot, fds = claimed
         try:
             yield slot

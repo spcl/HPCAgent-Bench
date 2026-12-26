@@ -27,6 +27,7 @@ from hpcagent_agent.coded import Coded
 from pydantic import BaseModel, TypeAdapter, ValidationError
 from pydantic.fields import FieldInfo
 
+from hpcagent_bench.cache_files import write_atomic
 from hpcagent_bench.config_codes import GRADING_PROFILES, GradingProfile
 from hpcagent_bench.config_schema import Premises, RequestCapability, Section, Settings, yaml_defaults
 
@@ -341,8 +342,7 @@ def scoped_run_file(run: pathlib.Path | None, scope: ScopeState, overrides: Over
     text = json.dumps({"config": jsonable(resolved)}, sort_keys=True)
     path = scope_dir() / f"run-{hashlib.sha256(text.encode()).hexdigest()[:16]}.json"
     if not path.exists():
-        path.write_text(text, encoding="utf-8")
-        path.chmod(0o444)
+        write_atomic(path, text.encode(), mode=0o444)
     return path
 
 

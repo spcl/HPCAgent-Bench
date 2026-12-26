@@ -29,8 +29,9 @@ from hpcagent_agent.driver import (
 from hpcagent_bench import config as bench_config
 from hpcagent_bench import paths
 from hpcagent_bench.harness.episodes import EpisodeRecord
+from hpcagent_bench.results import owed_classes
 from tests import results_seed
-from tests.fresh_module import module_at, set_in_driver
+from tests.fresh_module import get_in_driver, module_at, set_in_driver
 
 REPO = paths.ROOT
 FIXTURES = REPO / "tests" / "fixtures" / "claude_driver_golden"
@@ -1054,3 +1055,120 @@ def test_a_throttled_first_request_waits_and_resumes_on_the_last_attempt(tmp_pat
     assert (record["cause"], record["throttled_seconds"]) == ("agent", 0.2)
     # Every key the driver writes is one the merge reads: an unknown key made every 12-01 record unreadable.
     assert EpisodeRecord.model_validate(record).throttled_seconds == 0.2
+
+
+THROTTLED_END = result("API Error: 429 rate limit exceeded", is_error=True, turns=3)
+CAPPED_END = result("API Error: the response exceeded the 32000 output token maximum", is_error=True, turns=3)
+
+
+def job_stop() -> threading.Event:
+    """The driver's flag, which its SIGTERM handler sets."""
+    stop = get_in_driver("JOB_CANCELLED")
+    assert isinstance(stop, threading.Event)
+    return stop
+
+
+# Reproducer: the driver took an agent the job had stopped for a crash and started it again. The step ran into the time
+# limit without a merge, or the episode ended as relaunch_limit, which `owed` never continues
+@pytest.mark.parametrize(
+    ("end", "relaunch", "lost_before"),
+    [
+        pytest.param([], "resume", 0, id="resume"),
+        pytest.param([], "fresh", 0, id="fresh"),
+        pytest.param([], "resume", 3, id="last_attempt"),
+        pytest.param([THROTTLED_END], "resume", 0, id="throttled"),
+        pytest.param([CAPPED_END], "resume", 0, id="reply_cap"),
+        pytest.param([result("API Error: Connection error.", is_error=True, turns=3)], "resume", 0, id="proxy_gone"),
+    ],
+)
+def test_an_agent_the_job_stopped_ends_once_and_stays_owed(
+    tmp_path: pathlib.Path, end: list[str], relaunch: str, lost_before: int
+) -> None:
+    launches: list[list[str]] = []
+
+    def spawn(command: list[str], cwd: pathlib.Path, env: dict[str, str], stdout: TextIO, stderr: int) -> object:
+        launches.append(list(command))
+        stdout.write("\n".join([*CRASHED_LEG[:-1], *end]) + "\n")
+        stdout.flush()
+        job_stop().set()
+        return capture.RecordedProcess(143 if not end else 1)
+
+    run_agent(tmp_path, spawn, crash_relaunch=relaunch, infra_attempts=lost_before)
+    workdir = tmp_path / capture.WORKDIR
+    record = EpisodeRecord.model_validate_json((workdir / "tokens.json").read_bytes())
+    assert len(launches) == 1
+    assert (workdir / driver_records.CANCELLED_MARKER).is_file()
+    assert (record.cause, record.returncode) == ("infra", driver_records.RC_JOB_STOPPED)
+    assert [line.cause for line in token_cost.attempt_ledger(workdir)] == ["infra"]
+    assert owed_classes.episode_class(record.cause, record.returncode, cancelled=True) is owed_classes.OwedClass.INFRA
+
+
+def test_the_jobs_stop_ends_a_throttle_wait(tmp_path: pathlib.Path) -> None:
+    launches: list[list[str]] = []
+
+    def spawn(command: list[str], cwd: pathlib.Path, env: dict[str, str], stdout: TextIO, stderr: int) -> object:
+        launches.append(list(command))
+        stdout.write("\n".join([*CRASHED_LEG[:-1], THROTTLED_END]) + "\n")
+        stdout.flush()
+        threading.Timer(0.5, job_stop().set).start()
+        return capture.RecordedProcess(1)
+
+    started = time.monotonic()
+    run_agent(tmp_path, spawn, throttle_waits=(60.0, 60.0))
+    assert time.monotonic() - started < 30
+    assert len(launches) == 1
+    assert (tmp_path / capture.WORKDIR / driver_records.CANCELLED_MARKER).is_file()
+    assert ledger_causes(tmp_path) == [(False, "infra")]
+
+
+def test_the_jobs_stop_keeps_an_agent_that_already_submitted(tmp_path: pathlib.Path) -> None:
+    """It submitted and was stopped before the watcher saw the marker."""
+    launches: list[list[str]] = []
+
+    def spawn(command: list[str], cwd: pathlib.Path, env: dict[str, str], stdout: TextIO, stderr: int) -> object:
+        launches.append(list(command))
+        stdout.write("\n".join(CRASHED_LEG[:-1]) + "\n")
+        stdout.flush()
+        (tmp_path / capture.WORKDIR / driver_records.SUBMISSION_MARKER).write_text("{}", encoding="utf-8")
+        job_stop().set()
+        return capture.RecordedProcess(143)
+
+    run_agent(tmp_path, spawn, start_watchers=lambda *args: [])
+    workdir = tmp_path / capture.WORKDIR
+    record = EpisodeRecord.model_validate_json((workdir / "tokens.json").read_bytes())
+    assert (len(launches), record.returncode, record.cause) == (1, driver_records.RC_SUBMITTED, "agent")
+    assert not (workdir / driver_records.CANCELLED_MARKER).exists()
+
+
+@pytest.mark.parametrize("stagger", [0, 600])
+def test_an_episode_does_not_start_once_the_job_stopped_the_agents(tmp_path: pathlib.Path, stagger: int) -> None:
+    """Its stagger slot or key came after the stop: nothing is started and nothing recorded, so it stays owed."""
+
+    def stopped(worker_index: int, agents: int) -> list[int]:
+        raise AssertionError("started")
+
+    def spawn(*args: object) -> object:
+        raise AssertionError("started")
+
+    class Stopped(threading.Event):
+        def __init__(self) -> None:
+            super().__init__()
+            self.set()
+
+    run_agent(
+        tmp_path,
+        spawn,
+        config={"agent.start_stagger_s": stagger, "agent.start_stagger_max_s": 600},
+        overrides={"JOB_CANCELLED": Stopped(), "agent_cpus": stopped},
+    )
+    assert not (tmp_path / capture.WORKDIR).exists()
+
+
+def test_the_jobs_stop_ends_an_agent_slurms_signal_missed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A sealed harness is the init of its PID namespace: a SIGTERM it does not handle leaves it alone."""
+    stop = threading.Event()
+    stop.set()
+    monkeypatch.setattr(driver_launch, "JOB_CANCELLED", stop)
+    with subprocess.Popen(["sleep", "60"]) as process:
+        driver_launch.watch_job_stop(process)
+        assert process.returncode == -15

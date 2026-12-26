@@ -326,6 +326,23 @@ def test_a_relaunch_keeps_the_transcript_of_the_crash_it_followed(
     )
 
 
+def test_no_further_mcp_attempt_once_the_job_stopped_the_agents(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+) -> None:
+    driver = load_driver(monkeypatch)
+    stop = threading.Event()
+    stop.set()
+    monkeypatch.setattr(driver_launch, "JOB_CANCELLED", stop)
+    popen = fake_popen_class(["connected"])
+    monkeypatch.setattr(driver.subprocess, "Popen", popen)
+    with (
+        (tmp_path / "claude.log").open("w", encoding="utf-8") as log,
+        pytest.raises(driver_sandbox.McpUnavailable, match="the job stopped the agents"),
+    ):
+        driver_launch.start_agent(["claude"], tmp_path, {}, log, tmp_path / "claude.log", _UNPINNED, 0)
+    assert popen.spawned == 0
+
+
 def test_spent_mcp_attempts_end_that_agent_with_a_record_not_the_whole_node(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: pathlib.Path,
