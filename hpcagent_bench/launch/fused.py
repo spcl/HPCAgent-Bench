@@ -6,7 +6,8 @@
 
 Each line of ``<instances>`` gets a node slice as its own job would, and ended runs free nodes for queued lines. The
 settings are the :class:`~hpcagent_bench.launch.model.FusedConfig` in ``fused.json`` beside the instances file
-(``fused_plan`` writes it). Launchers that run at the same time need separate folders. Lines (``#`` comments) start in file order as nodes free::
+(``fused_plan`` writes it). Launchers that run at the same time need separate folders. Lines (``#`` comments) start in
+file order as nodes free::
 
     <name> <nodes> <checkout> [KEY=VALUE ...] KIND=setup <env file>    one setup (services.sbatch)
     <name> <nodes> <checkout> [KEY=VALUE ...] KIND=command -- <cmd>    a command run in <checkout>
@@ -631,7 +632,7 @@ class Launcher:
         self.free = [node for node in self.free if node == self.batch_host]
 
     def write_state(self) -> None:
-        """Replace the state file. ``cache_files.write_atomic`` would create a log folder that went missing, and hide it."""
+        """Replace the state file. ``cache_files.write_atomic`` would recreate a log folder that went missing."""
         record = StateRecord(
             t=int(time.time()),
             job=self.job,
