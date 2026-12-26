@@ -364,7 +364,11 @@ def test_spent_mcp_attempts_end_that_agent_with_a_record_not_the_whole_node(
     assert "MCP still not connected" in (workdir / "claude.log").read_text(encoding="utf-8")
 
 
-def test_an_agent_thread_that_raises_costs_the_node_one_rc_not_its_summary(monkeypatch: pytest.MonkeyPatch) -> None:
+# Reproducer: a SystemExit out of one agent ended the node's driver unseen, and no agent's end was counted
+@pytest.mark.parametrize("fault", [RuntimeError, SystemExit])
+def test_an_agent_thread_that_raises_costs_the_node_one_rc_not_its_summary(
+    monkeypatch: pytest.MonkeyPatch, fault: type[BaseException]
+) -> None:
     """Any other exception out of one agent thread is that agent's failure: main() records RC_AGENT_FAULT for it and
     still counts every agent's end."""
     import concurrent.futures
@@ -372,7 +376,7 @@ def test_an_agent_thread_that_raises_costs_the_node_one_rc_not_its_summary(monke
     load_driver(monkeypatch)
 
     def boom() -> int:
-        raise RuntimeError("one agent's fault")
+        raise fault("one agent's fault")
 
     def clean() -> int:
         return 0

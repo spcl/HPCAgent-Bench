@@ -283,6 +283,9 @@ Runs at float64, the default, are unchanged unless a line says so.
   lines use side by side. Without an inbox, free nodes go back at once.
 - The preparation of a job and the helper jobs mount the site directory in their containers, as the judge does. A
   workspace outside the mounts of the EDF ended the run after two minutes.
+- **Every agent of a fused setup starts.** Agents of one setup that started at the same moment wrote its run file under
+  one temporary name, and all but one could be lost. The node's driver then failed without naming them, so a healthy job
+  could end as failed. An agent that cannot start is now one failed agent, with its reason in the log.
 - The preparation steps take the cores of one NUMA domain, no longer 32. On nodes with 24 cores per socket the 32 cores
   spanned two sockets, and the preparation stopped because no build command could be rendered.
 - A run retries `squeue` for five minutes before it gives up its merge.
