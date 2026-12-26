@@ -313,7 +313,7 @@ def test_a_malformed_fused_line_is_dropped_instead_of_killing_the_launcher(tmp_p
     }
     done = run_launcher(instances, env)
     assert done.returncode == 1, done.stderr  # a dropped line fails the job: its experiment never ran
-    assert "never started (0 nodes, the launcher has 2): bad" in done.stdout
+    assert "never started (malformed): bad" in done.stdout
     assert " end good status=0 " in done.stdout
 
 
@@ -415,8 +415,27 @@ def test_a_fused_pool_server_that_ends_under_running_setups_is_replaced(tmp_path
     assert list((pool / "servers").iterdir()) == []
 
 
+# Reproducer (never remove): a pool server that failed at its start was started again every poll until the job had no run
+# id left, and queued lines of other work were dropped (launch/fused.py reassign)
+def test_a_pool_whose_servers_never_come_up_is_given_up(tmp_path: pathlib.Path) -> None:
+    instances, pool, env = pool_fixture(tmp_path, demand=0)
+    (tmp_path / "hpcagent_bench" / "cluster" / "services.sbatch").write_text("sleep 2\n")
+    setup = tmp_path / ".env.setup"
+    text = instances.read_text().replace(f"bash {tmp_path / 'server.sh'}", "false")
+    instances.write_text(
+        f"{text}other 1 {tmp_path} KIND=command FUSED_AFTER=user -- true\n"
+        f"later 1 {tmp_path} KIND=setup FUSED_AFTER=user {setup}\n"
+    )
+    done = run_launcher(instances, env)
+    assert done.returncode == 1
+    assert sorted(starts_of(done)) == ["other", "srv-1", "srv-2", "srv-3", "user"], done.stdout
+    assert " end other status=0 " in done.stdout
+    events = fused_health.read_events(tmp_path / "logs")
+    assert [(e["name"], e["reason"]) for e in events if e["event"] == "dropped"] == [("later", "server-lost")]
+
+
 def test_a_fused_pool_grows_on_free_nodes_while_its_setups_have_unstarted_episodes(tmp_path: pathlib.Path) -> None:
-    """Under FUSED_REASSIGN=1, nothing queued and a free node: the pool whose setup reports unstarted episodes gets a
+    """With reassign on, nothing queued and a free node: the pool whose setup reports unstarted episodes gets a
     second server, which the setup then sees."""
     instances, pool, env = pool_fixture(tmp_path, demand=5)
     done = run_launcher(instances, env, reassign=True)
@@ -427,35 +446,14 @@ def test_a_fused_pool_grows_on_free_nodes_while_its_setups_have_unstarted_episod
     assert list((pool / "servers").iterdir()) == []
 
 
-def test_a_launcher_started_as_a_step_hands_its_runs_the_jobs_cpus_not_the_steps(tmp_path: pathlib.Path) -> None:
-    """A launcher run as a one-CPU step (srun --overlap -c1) must not pass that step's CPU count or CPU binding to
-    its runs: a role srun without its own --cpu-bind applies the inherited SLURM_CPU_BIND."""
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    (bin_dir / "scontrol").write_text("#!/bin/bash\nprintf 'n%s\\n' 1 2\n")
-    (bin_dir / "squeue").write_text('#!/bin/bash\n[[ "$*" == *%C* ]] && echo "384 2" || echo 2100-01-01T00:00:00\n')
-    for tool in ("scontrol", "squeue"):
-        (bin_dir / tool).chmod(0o755)
-    show = tmp_path / "show.sh"
-    show.write_text('echo "cpus=$SLURM_CPUS_ON_NODE bind=${SLURM_CPU_BIND-unset} list=${SLURM_CPU_BIND_LIST-unset}"\n')
+def test_a_launcher_started_as_a_step_is_refused(tmp_path: pathlib.Path) -> None:
+    """A role srun without its own --cpu-bind would apply the step's binding (docs/serving/known-issues.md, 10)."""
     instances = tmp_path / "instances.txt"
-    instances.write_text(f"a 2 {tmp_path} KIND=command -- bash {show}\n")
-    done = run_launcher(
-        instances,
-        {
-            "PATH": f"{bin_dir}:/usr/bin:/bin",
-            "SCRATCH": str(tmp_path),
-            "SLURM_JOB_ID": "9",
-            "SLURM_JOB_NODELIST": "n[1-2]",
-            "SLURM_STEP_ID": "7",
-            "SLURM_CPUS_ON_NODE": "2",
-            "SLURM_CPU_BIND": "quiet,mask_cpu:1000000000000000000000001",
-            "SLURM_CPU_BIND_LIST": "1000000000000000000000001",
-            "HPCAGENT_BENCH_EXPERIMENTS_DIR": str(paths.EXPERIMENTS_DIR),
-        },
-    )
-    assert done.returncode == 0, done.stderr
-    assert (tmp_path / "logs" / "901-a.out").read_text() == "cpus=192 bind=unset list=unset\n"
+    instances.write_text(f"a 1 {tmp_path} KIND=command -- true\n")
+    done = run_launcher(instances, {**fused_stubs(tmp_path), "SLURM_STEP_ID": "7"})
+    assert done.returncode == 2
+    assert "started as a job step" in done.stderr
+    assert starts_of(done) == []
 
 
 @pytest.mark.parametrize(
@@ -965,6 +963,21 @@ def test_a_line_that_states_no_kind_is_dropped_and_fails_the_job(tmp_path: pathl
     assert [path.name.split("-", 1)[1] for path in (tmp_path / "logs").glob("*.out")] == ["stated.out"]
 
 
+# Reproducer (never remove): the launcher ran `KIND=command <env file>` as a setup and `KIND=setup -- <command>` as a
+# command, and recorded the kind the line stated (launch/fused.py spawn)
+def test_a_line_whose_words_do_not_fit_its_kind_is_dropped(tmp_path: pathlib.Path) -> None:
+    instances = tmp_path / "instances.txt"
+    instances.write_text(
+        f"@serve server 1 {tmp_path} KIND=server SERVE_POOL={tmp_path}/pool {tmp_path}/x.env\n"
+        f"command 1 {tmp_path} KIND=command {tmp_path}/x.env\nsetup 1 {tmp_path} KIND=setup -- true\n"
+    )
+    done = run_launcher(instances, fused_stubs(tmp_path))
+    assert done.returncode == 1
+    dropped = [e for e in fused_health.read_events(tmp_path / "logs") if e["event"] == "dropped"]
+    assert [(e["name"], e["reason"]) for e in dropped] == [(n, "bad-kind") for n in ("server", "command", "setup")]
+    assert starts_of(done) == []
+
+
 @pytest.mark.parametrize(
     ("fix", "status"),
     [("broken 1 {at} KIND=command -- true", 0), ("copy 1 {at} KIND=command FUSED_SUPERSEDES=broken -- true", 0),
@@ -1036,18 +1049,16 @@ def test_the_end_of_an_older_run_does_not_decide_the_job(tmp_path: pathlib.Path,
 
 
 def test_launchers_of_one_job_never_get_the_same_run_id(tmp_path: pathlib.Path) -> None:
-    """They claim ids under $SCRATCH, whatever folder their lines are in; without one a launcher refuses to start. A second launcher's state and events live under their own names."""
+    """They claim ids under $SCRATCH, whatever folder their lines are in; without one a
+    launcher refuses to start."""
     instances = tmp_path / "instances.txt"
     instances.write_text(f"a 1 {tmp_path} KIND=command -- true\nb 1 {tmp_path} KIND=command -- true\n")
     env = fused_stubs(tmp_path)
     first = run_launcher(instances, env)
     second = run_launcher(instances, env)
-    third = run_launcher(instances, {**env, "FUSED_FIRST_INDEX": "3"})
-    assert all(done.returncode == 0 for done in (first, second, third)), first.stderr + second.stderr + third.stderr
+    assert all(done.returncode == 0 for done in (first, second)), first.stderr + second.stderr
     ids = sorted(path.name.split("-")[0] for path in (tmp_path / "logs").glob("*.out"))
-    assert len(ids) == 6 and len(set(ids)) == 6, ids
-    assert (tmp_path / "logs" / "state.first3.json").is_file()
-    assert (tmp_path / "logs" / "events.first3.jsonl").is_file()
+    assert len(ids) == 4 and len(set(ids)) == 4, ids
     refused = run_launcher(instances, {name: value for name, value in env.items() if name != "SCRATCH"})
     assert refused.returncode != 0 and "no folder to claim run ids in" in refused.stderr
 
