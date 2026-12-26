@@ -982,7 +982,10 @@ def uncopied(out: pathlib.Path, *, threads: int = 8) -> list[str]:
                 ]
             try:
                 needs = graded(src, finished=results_db.finished_db(src)).needs
-            except (results_schema.SchemaVersionError, sqlite3.DatabaseError):
+            except results_schema.NoResultsError:
+                continue
+            except (results_schema.SchemaVersionError, sqlite3.DatabaseError) as exc:
+                problems.append(f"{src}: the files its grades need are not checked ({exc})")
                 continue
             problems += [
                 f"{need.what} of {src}: not in the copy"
