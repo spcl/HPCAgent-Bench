@@ -896,3 +896,70 @@ def test_a_flush_that_fails_keeps_every_loose_file(tmp_path: pathlib.Path, monke
     with pytest.raises(artifacts.PackFailed, match="quota"):
         artifacts.pack_run(run, remove_loose=True)
     assert before.items() <= tree(run).items()
+
+
+def test_a_damaged_workspaces_tar_is_refused_and_stays(tmp_path: pathlib.Path) -> None:
+    """# Reproducer: tarfile ends its list at a damaged header, and the pack removed the tar with the members behind it."""
+    run = ended_run(tmp_path)
+    archive = run / run_layout.WORKSPACES_ARCHIVE
+    append_member(run, f"{FOLDER}/first.c", b"int a;\n")
+    append_member(run, f"{FOLDER}/second.c", b"int b;\n")
+    whole = archive.read_bytes()
+    with tarfile.open(archive) as tar:
+        header = tar.getmember(f"{FOLDER}/first.c").offset
+    before = tree(run)
+    for damaged in (
+        whole[: header + 148] + b"\xff" + whole[header + 149 :],
+        whole[:header] + bytes(512) + whole[header + 512 :],
+        whole[: header + 100],
+        whole[:header],
+    ):
+        archive.write_bytes(damaged)
+        with pytest.raises(tarfile.ReadError, match=f"damaged at byte {header}"):
+            artifacts.pack_run(run, remove_loose=True)
+        assert archive.read_bytes() == damaged
+    archive.write_bytes(whole)
+    assert tree(run) == before
+    artifacts.pack_run(run, remove_loose=True)
+    assert not archive.exists()
+
+
+def test_an_archive_of_1_2_0_without_an_installed_library_keeps_workspaces_tar(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """1.2.0 listed the file behind ``lib/libz.a`` under ``omitted``. # Reproducer: that passed as archived, and the pack
+    removed workspaces.tar, the last copy. The way the refusal names keeps every file."""
+    run = ended_run(tmp_path)
+    library = f"{FOLDER}/build/libz.a"
+    append_member(run, library, b"!<arch>\n\0\1")
+    (run / FOLDER / "lib" / "libz.a").symlink_to("../build/libz.a")
+    with monkeypatch.context() as old:
+        old.setattr(artifacts, "omitted_data", lambda name, head, libraries: artifacts.binary_data(head))
+        (directory,) = artifacts.pack_run(run)
+    before = tree(run)
+    with pytest.raises(artifacts.PackFailed, match=f"first {library}; nothing removed.*runs unpack"):
+        artifacts.pack_run(run, remove_loose=True)
+    assert tree(run) == before
+
+    artifacts.unpack_run(run, LABEL)
+    shutil.move(directory, tmp_path / "aside")
+    artifacts.pack_run(run, remove_loose=True)
+    assert library in members(directory, "workspace.tar.zst")
+    assert not (run / run_layout.WORKSPACES_ARCHIVE).exists()
+
+
+def test_an_archive_written_again_is_indexed_as_it_is_now(tmp_path: pathlib.Path) -> None:
+    """# Reproducer: the index kept the line of the folder that was moved away, and ``verify`` failed the new one. A folder
+    that alone held the episode is not written again from what is left."""
+    run = ended_run(tmp_path)
+    (directory,) = artifacts.pack_run(run)
+    shutil.rmtree(directory)
+    write(run, {f"{WORKER}/prompt.txt": "another task\n"})
+    artifacts.pack_run(run, remove_loose=True)
+    assert artifacts.verify_run(run) == []
+
+    shutil.move(directory, tmp_path / "aside")
+    with pytest.raises(artifacts.PackFailed, match="put the archive back"):
+        artifacts.pack_run(run)
+    shutil.move(tmp_path / "aside", directory)
+    assert artifacts.pack_run(run) == [directory]

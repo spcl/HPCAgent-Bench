@@ -337,12 +337,24 @@ def loose_entries(run_dir: pathlib.Path, episode: Episode) -> list[pathlib.Path]
 
 
 def workspace_members(run_dir: pathlib.Path) -> list[tarfile.TarInfo]:
-    """The headers of the job's :data:`~hpcagent_bench.run_layout.WORKSPACES_ARCHIVE`; none without one."""
+    """The headers of the job's :data:`~hpcagent_bench.run_layout.WORKSPACES_ARCHIVE`; none without one. A damaged one
+    raises."""
     archive = run_dir / run_layout.WORKSPACES_ARCHIVE
-    if not archive.is_file():
+    if not data_guard.present(archive):
         return []
     with tarfile.open(archive) as tar:
-        return tar.getmembers()
+        members = tar.getmembers()
+        # tarfile ends the list without a word at a damaged header too: from the end of a whole tar on, all is zero.
+        with archive.open("rb") as rest:
+            rest.seek(tar.offset)
+            block = rest.read(tarfile.BLOCKSIZE)
+            whole = len(block) == tarfile.BLOCKSIZE
+            while block and whole:
+                whole = not any(block)
+                block = rest.read(1 << 20)
+    if not whole:
+        raise tarfile.ReadError(f"{archive} is damaged at byte {tar.offset}: it holds more than its list shows")
+    return members
 
 
 def writable(info: tarfile.TarInfo) -> tarfile.TarInfo:
@@ -648,8 +660,15 @@ def packed(
     """:func:`pack_episode` once the run is known finished and writable."""
     directory = run_dir / episode.directory
     planned = plan(run_dir, episode, members)
+    indexed = index(run_dir).get(episode.label)
+    fresh = not (directory / EPISODE_JSON).is_file()
     # Two steps, each resumable: a pack cut off after the rename indexes the folder it left on the next run.
-    if not (directory / EPISODE_JSON).is_file():
+    if fresh:
+        if indexed is not None and removed_before(run_dir, episode, indexed, planned):
+            raise SystemExit(
+                f"artifacts: {directory} is gone and {episode.worker} no longer holds the files it was made from: put "
+                "the archive back"
+            )
         partial = directory.with_name(f".{directory.name}.partial")
         shutil.rmtree(partial, ignore_errors=True)
         partial.mkdir(parents=True)
@@ -664,10 +683,10 @@ def packed(
         proven(run_dir, episode, partial, planned, removal=False)
         partial.rename(directory)
         sync(directory.parent)
-    elif index(run_dir).get(episode.label) is None:
+    elif indexed is None:
         proven(run_dir, episode, directory, planned, removal=False)
     manifest = read_manifest(directory)
-    if index(run_dir).get(episode.label) is None:
+    if fresh or indexed is None:
         entry = IndexEntry(
             label=episode.label,
             setup=setup_of(episode.label),
@@ -690,6 +709,13 @@ def packed(
         if (run_dir / episode.worker / run_layout.TOKENS_NAME).is_file():
             remove_worker_files(run_dir, episode, held)
     return directory
+
+
+def removed_before(run_dir: pathlib.Path, episode: Episode, indexed: IndexEntry, planned: Plan) -> bool:
+    """Whether an earlier pack removed loose files of the episode, which only the archive ``indexed`` names holds."""
+    return not data_guard.present(run_dir / episode.worker / PROMPT) or (
+        LOGS in indexed.members and LOGS not in planned.tars
+    )
 
 
 def settle(run_dir: pathlib.Path, directory: pathlib.Path) -> None:
@@ -720,21 +746,26 @@ def proven(
         if file_sha256(directory / name) != member.sha256:
             raise SystemExit(f"artifacts: {directory / name} is not what {EPISODE_JSON} states; nothing removed")
     sources = [item for entries in planned.tars.values() for item in entries]
-    wanted = run_prints(run_dir, [*sources, *(planned.binaries if removal else ())])
-    accounted: dict[str, Print] = {
-        name: (one.bytes, one.sha256)
-        for name, one in manifest.omitted.items()
-        if one.bytes is not None and one.sha256 is not None
-    } | {
-        name: fingerprint
-        for tar in planned.tars
-        if (directory / tar).is_file()
-        for name, fingerprint in tar_prints(directory / tar).items()
+    wanted = run_prints(run_dir, sources)
+    binaries = run_prints(run_dir, planned.binaries) if removal else {}
+    archived = {
+        name: fingerprint for tar in manifest.files for name, fingerprint in tar_prints(directory / tar).items()
     }
-    differs = sorted(name for name, fingerprint in wanted.items() if accounted.get(name) != fingerprint)
+    omitted = {name: (one.bytes, one.sha256) for name, one in manifest.omitted.items()}
+    lacking = [name for name, fingerprint in wanted.items() if archived.get(name) != fingerprint]
+    differs = sorted(
+        lacking + [name for name, print_ in binaries.items() if print_ not in (archived.get(name), omitted.get(name))]
+    )
     if differs:
+        # Releases before 1.2.1 omitted the static libraries and modules an episode installed.
+        remedy = (
+            f". An earlier release left it out: `hpcagent-bench runs unpack {run_dir} --label {episode.label}`, move "
+            f"{directory} out of the run directory and pack again"
+            if any(wanted[name] == omitted.get(name) for name in lacking)
+            else ""
+        )
         raise SystemExit(
-            f"artifacts: {directory} lacks or changes {len(differs)} files, first {differs[0]}; nothing removed"
+            f"artifacts: {directory} lacks or changes {len(differs)} files, first {differs[0]}; nothing removed{remedy}"
         )
     worker = run_dir / episode.worker
     if removal and (directory / transcripts.EXTRACT_NAME).is_file() and (worker / run_layout.CLAUDE_LOG).is_file():
