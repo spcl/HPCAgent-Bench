@@ -34,6 +34,7 @@ import os
 import pathlib
 import shutil
 import sqlite3
+import stat
 import sys
 import tarfile
 from collections.abc import Callable, Iterable, Iterator, Sequence
@@ -313,7 +314,7 @@ def archive_folders(top: pathlib.Path) -> list[pathlib.Path]:
     from hpcagent_bench.harness import artifacts  # Lazy: artifacts imports this module.
 
     found: list[pathlib.Path] = []
-    for directory, dirs, files in top.absolute().walk():
+    for directory, dirs, files in data_guard.walked(top.absolute()):
         if AGENTS_DIRNAME in dirs and any(directory.glob(WORKER_GLOB)):
             dirs[:] = [name for name in dirs if name == EPISODES_DIRNAME]  # a job: no other job lies in it
         dirs[:] = sorted(name for name in dirs if not fnmatch.fnmatch(name, ".*.partial"))
@@ -496,8 +497,16 @@ def holds_results(kind: DataSource, top: pathlib.Path) -> bool:
     """Whether a run directory, or in a root of databases any database, lies at or below ``top``."""
     return any(
         is_job(directory) if kind is DataSource.RUNS else any(is_db(pathlib.PurePath(name)) for name in files)
-        for directory, unused_dirs, files in top.walk()
+        for directory, unused_dirs, files in data_guard.walked(top)
     )
+
+
+def regular(file: pathlib.Path) -> bool:
+    """Whether ``file`` is a regular file, no link; False for one that is gone. One that cannot be read raises."""
+    try:
+        return stat.S_ISREG(file.lstat().st_mode)
+    except FileNotFoundError:
+        return False
 
 
 def walk(root: Root) -> Iterator[pathlib.PurePosixPath]:
@@ -507,7 +516,7 @@ def walk(root: Root) -> Iterator[pathlib.PurePosixPath]:
     top = pathlib.PurePosixPath()
     #: Each directory still to visit: the folder its path is judged from, and whether a job holds it.
     visit = {top: (top, is_job(root.path))}
-    for directory, dirs, files in root.path.walk():
+    for directory, dirs, files in data_guard.walked(root.path):
         here = pathlib.PurePosixPath(directory.relative_to(root.path).as_posix())
         base, in_job = visit.pop(here)
         inner = here.relative_to(base)
@@ -518,8 +527,7 @@ def walk(root: Root) -> Iterator[pathlib.PurePosixPath]:
                 visit[here / name] = (here / name, is_job(directory / name))
         dirs[:] = sorted(name for name in dirs if here / name in visit)
         for name in sorted(files):
-            file = directory / name
-            if wanted(root.kind, inner / name) and file.is_file() and not file.is_symlink():
+            if wanted(root.kind, inner / name) and regular(directory / name):
                 yield here / name
 
 
@@ -597,7 +605,8 @@ class Need:
         """The files of this need where it is: the file, or an agent folder's ``lib``/``include``."""
         if self.sha256:
             return [self.path] if self.path.is_file() else []
-        return sorted(file for sub in ("lib", "include") for file in (self.path / sub).rglob("*") if file.is_file())
+        listings = [data_guard.listed(self.path / sub) for sub in data_guard.ARCHIVE_KEEP]
+        return sorted(file for listing in listings for file in listing.files if file.is_file())
 
     def met(self, kept: pathlib.Path | None, texts: AbstractSet[str]) -> bool:
         """Whether a copy holds this need at ``kept``, or as one of the source ``texts`` its results DBs store."""
@@ -787,7 +796,7 @@ def copy(roots: Sequence[Root], out: pathlib.Path, *, threads: int = 8, full_tra
 
 def files_of(out: pathlib.Path) -> list[pathlib.Path]:
     """Every collected file under ``out`` except the checksum file."""
-    return sorted(p for p in out.rglob("*") if p.is_file() and p.name != SUMS)
+    return sorted(p for p in data_guard.listed(out).files if p.name != SUMS)
 
 
 def write_sums(out: pathlib.Path, *, threads: int = 8) -> None:
@@ -906,8 +915,8 @@ def archive_problems(out: pathlib.Path, target: pathlib.Path) -> list[str]:
         return [f"{target} does not match {out}: {exc}"]
     return [
         f"{target} lacks {rel}"
-        for p in out.rglob("*")
-        if p.is_file() and (rel := f"{out.name}/{p.relative_to(out).as_posix()}") not in held
+        for p in data_guard.listed(out).files
+        if (rel := f"{out.name}/{p.relative_to(out).as_posix()}") not in held
     ]
 
 

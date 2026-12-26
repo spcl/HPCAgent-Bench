@@ -24,7 +24,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Container, Iterable, Mapping, Sequence
 
 import pydantic
 from hpcagent_agent.driver import driver_records, promote_unsubmitted, token_cost
@@ -79,6 +79,8 @@ __all__ = [
 
 #: What ``--remove-loose`` leaves in a packed episode's worker directory: what ``owed`` and a re-merge read in place.
 LOOSE_KEEP = frozenset({run_layout.TOKENS_NAME, ATTEMPTS_NAME, CANCELLED_MARKER})
+#: The task prompt in a worker directory, which every worker the driver started holds.
+PROMPT = "prompt.txt"
 #: 3: binary data in the workspace (:func:`binary_data`) is listed under ``omitted`` in ``episode.json``, not archived.
 SCHEMA = 3
 #: The files of a worker directory the driver writes a key into: the episode's judge token (``write_mcp_config``) and the
@@ -320,18 +322,17 @@ def unmerged(run_dir: pathlib.Path) -> str | None:
 
 
 def loose_entries(run_dir: pathlib.Path, episode: Episode) -> list[pathlib.Path]:
-    """The episode's files, folders and symlinks on disk, parents first. Sockets and FIFOs carry no data."""
+    """The episode's files, folders and symlinks on disk, parents first (:func:`data_guard.listed`, which raises on what
+    it cannot read). Exits when one of its folders is a link or lies behind one: its files are not the run's."""
     entries: list[pathlib.Path] = []
     for top in (episode.worker, *episode.folders):
         root = run_dir / top
-        if not root.is_dir() or root.is_symlink():
+        if not data_guard.present(root):
             continue
-        for folder, dirs, files in root.walk():
-            dirs.sort()
-            entries.append(folder)
-            entries += [
-                folder / name for name in sorted(files) if (folder / name).is_symlink() or (folder / name).is_file()
-            ]
+        if (led := root.resolve(strict=True)) != root:
+            raise SystemExit(f"artifacts: {root} leads to {led}; move that folder into the run directory first")
+        found = data_guard.listed(root)
+        entries += [*found.folders, *found.files]
     return entries
 
 
@@ -680,10 +681,10 @@ def packed(
     if remove_loose:
         # For every episode: once all are packed, the job's workspaces.tar goes too.
         refuse_conflicts(run_dir, episode, members)
-        proven(run_dir, episode, directory, planned, removal=True)
+        held = proven(run_dir, episode, directory, planned, removal=True)
         # Without a record the job's end cut the episode off: owed finds and times it by its loose prompt and transcript.
         if (run_dir / episode.worker / run_layout.TOKENS_NAME).is_file():
-            remove_worker_files(run_dir / episode.worker)
+            remove_worker_files(run_dir, episode, held)
     return directory
 
 
@@ -694,10 +695,10 @@ def proven(
     planned: Plan,
     *,
     removal: bool,
-) -> None:
+) -> dict[str, Print]:
     """Verify every episode file and link (disk and workspaces.tar) is archived byte-for-byte. Before a ``removal`` also
     that the manifest lists every binary no tar holds as it is now, and that the extract's token totals match its logs.
-    Raises SystemExit naming the first difference.
+    Raises SystemExit naming the first difference. Returns the :data:`Print` of every file it proved, by name.
     """
     manifest = read_manifest(directory)
     for name, member in manifest.members.items():
@@ -729,19 +730,29 @@ def proven(
                 raise SystemExit(
                     f"artifacts: the extract of {episode.label} gives other token totals than its logs; nothing removed"
                 )
+    return wanted
 
 
-def remove_worker_files(worker: pathlib.Path) -> None:
-    """Remove a packed episode's worker directory but :data:`LOOSE_KEEP`; folders are given their write bit first."""
-    for folder in (folder for folder, _, _ in worker.walk() if not folder.is_symlink()):
+def remove_worker_files(run_dir: pathlib.Path, episode: Episode, held: Container[str]) -> None:
+    """Remove the files of a packed episode's worker directory but :data:`LOOSE_KEEP`: only what is in ``held``
+    (:func:`proven`), the files that hold a key, and sockets. Exits before the first removal when another file is there."""
+    worker = run_dir / episode.worker
+    found = data_guard.listed(worker)
+    names = [str(file.relative_to(run_dir)) for file in found.files]
+    if unproven := [name for name in names if name not in held and not episode.key_file(name)]:
+        raise SystemExit(
+            f"artifacts: {len(unproven)} files of {episode.label} came after its archive was checked, first "
+            f"{unproven[0]}; nothing removed"
+        )
+    for folder in found.folders:
         folder.chmod(folder.stat().st_mode | stat.S_IWUSR)
-    for entry in worker.iterdir():
-        if entry.name in LOOSE_KEEP:
-            continue
-        if entry.is_dir() and not entry.is_symlink():
-            shutil.rmtree(entry)
-        else:
-            entry.unlink()
+    # The prompt goes first: its absence tells a reader that the archive holds what is missing here.
+    files = sorted(found.files, key=lambda file: file != worker / PROMPT)
+    for file in (*files, *found.empty):
+        if file.parent != worker or file.name not in LOOSE_KEEP:
+            file.unlink()
+    for folder in reversed(found.folders[1:]):
+        folder.rmdir()
 
 
 def redundant(run_dir: pathlib.Path, packed_episodes: Sequence[Episode], total: int) -> list[pathlib.Path]:

@@ -3,6 +3,7 @@
 """``hpcagent-bench runs``: one folder per episode of a synthetic run directory (loose files, ``workspaces.tar``,
 secrets beside them), restored exactly, indexed, verified, staged for an extension."""
 
+import errno
 import hashlib
 import io
 import json
@@ -803,3 +804,63 @@ def test_a_hard_link_outside_every_episode_keeps_workspaces_tar(
     artifacts.pack_run(run, remove_loose=True)
     assert (run / run_layout.WORKSPACES_ARCHIVE).is_file()
     assert "first shared/agent-9/kernel.c" in capsys.readouterr().err
+
+
+def unlistable(monkeypatch: pytest.MonkeyPatch, folder: pathlib.Path) -> None:
+    """Make every listing of ``folder`` fail as a file system that lost its server does."""
+    scandir = os.scandir
+
+    def failing(path: str | os.PathLike[str] = ".") -> object:
+        if pathlib.Path(path) == folder:
+            raise OSError(errno.EIO, os.strerror(errno.EIO), str(path))
+        return scandir(path)
+
+    monkeypatch.setattr(os, "scandir", failing)
+
+
+def test_a_folder_that_does_not_list_keeps_every_loose_file(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """# Reproducer: the walk passed over a folder it could not list, and the pack removed what no archive held."""
+    run = ended_run(tmp_path)
+    write(run, {f"{WORKER}/notes/plan.txt": "plan\n"})
+    before = tree(run)
+    with monkeypatch.context() as patch:
+        unlistable(patch, run / WORKER / "notes")
+        with pytest.raises(artifacts.PackFailed, match="Input/output error"):
+            artifacts.pack_run(run, remove_loose=True)
+    assert tree(run) == before
+    artifacts.pack_run(run, remove_loose=True)
+    assert f"{WORKER}/notes/plan.txt" in members(run / EPISODE_DIR, "worker.tar.zst")
+
+
+@pytest.mark.parametrize("linked", [WORKER, "agents", FOLDER])
+def test_an_episode_folder_behind_a_link_is_refused_and_keeps_its_files(tmp_path: pathlib.Path, linked: str) -> None:
+    """# Reproducer: a linked worker directory counted as empty, and the pack removed the files behind the link."""
+    run = ended_run(tmp_path)
+    shutil.move(run / linked, tmp_path / "elsewhere")
+    (run / linked).symlink_to(tmp_path / "elsewhere")
+    before = tree(tmp_path / "elsewhere")
+    with pytest.raises(artifacts.PackFailed, match="leads to"):
+        artifacts.pack_run(run, remove_loose=True)
+    assert tree(tmp_path / "elsewhere") == before
+    assert (run / run_layout.WORKSPACES_ARCHIVE).is_file()
+
+
+def test_a_file_that_comes_after_the_last_check_stops_the_removal(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run = ended_run(tmp_path)
+    proven = artifacts.proven
+
+    def then_a_late_file(*args: object, removal: bool) -> object:
+        held = proven(*args, removal=removal)
+        if removal:
+            write(run, {f"{WORKER}/late.txt": "late\n"})
+        return held
+
+    monkeypatch.setattr(artifacts, "proven", then_a_late_file)
+    before = tree(run)
+    with pytest.raises(artifacts.PackFailed, match=f"first {WORKER}/late.txt; nothing removed"):
+        artifacts.pack_run(run, remove_loose=True)
+    assert before.items() <= tree(run).items()
