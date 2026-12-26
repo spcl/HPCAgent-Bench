@@ -32,8 +32,8 @@ and logs) and `results.db` lose their write bits, files
 and directories, and the job directory itself does too, so a plain `rm -r` or an overwrite by the
 owner fails. Only these lift the seal, through the same function: a job that starts in the
 directory again (`run_cluster.sh` unseals it first), a re-merge (`merge_results.py`) and
-`grade-under apply` (both seal it again), `collect archive --remove-sources`, `runs pack`, `runs unpack`, `runs adopt` and `data_guard archive`
-(these four seal it again). By hand:
+`grade-under apply`, `runs pack`, `runs unpack`, `runs adopt` and `data_guard archive` (all of these seal it again),
+and `collect archive --remove-sources`. By hand:
 `python -m hpcagent_bench.results.data_guard seal|unseal RUN_DIR`.
 
 ### Finding a run's folder
@@ -101,14 +101,15 @@ once its jobs end. `scheduler.pack_after: 0` in the experiment YAML leaves a job
 name, `<job>` or a fused `<job><kk>`), and refuses the run when `squeue` fails for another reason than an unknown job.
 It is idempotent and skips an episode whose `attempts.jsonl` holds no line yet. The folder is written under a
 temporary name, every file and link of the episode on disk and in `workspaces.tar` is read back from the tars and
-compared by size and sha256, and only then is it renamed into place and indexed. Without `--remove-loose` nothing is
+compared by size and sha256, and only then is it renamed into place and indexed. Everything is flushed to disk before it is compared, and one pack or
+unpack of a run works at a time. Without `--remove-loose` nothing is
 removed. With it, and only after that comparison (and, for a Claude Code episode, the token totals of the restored
 extract equal to those of its logs), the worker directory's files go but `tokens.json`, `attempts.jsonl` and the
 `cancelled` marker, which `owed` and a re-merge read in place. So do the job's `vllm/nccl.*.log` debug dumps and, once
 every episode of the job is packed and every file in it lies in an episode, its `workspaces.tar`. An episode keeps
 every file when a path has other content on disk than in `workspaces.tar`, or when a binary no tar holds is not under
-`omitted` as it is now. An episode whose archive does not read back equal, or whose files cannot be read (a truncated
-`tokens.json`), keeps every loose file, and the job's `workspaces.tar` stays too. The other episodes and run
+`omitted` as it is now. An episode whose archive does not read back equal, whose files cannot be read (a truncated
+`tokens.json`, a folder that does not list) or lie behind a link, keeps every loose file, and the job's `workspaces.tar` stays too. The other episodes and run
 directories are packed, each failure is printed, and `pack` exits 1 at the end. An episode without `tokens.json` (cut off by the job's end) is archived and
 keeps its loose files, from which `owed` finds it. While `MERGE_FAILED` exists or `results.db` is missing, the archives
 are written and nothing is removed, because the merge reads the loose files: `pack` exits 1 with the merge command, and
