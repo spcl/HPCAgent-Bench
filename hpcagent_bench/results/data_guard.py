@@ -193,7 +193,8 @@ def seal(run_dir: pathlib.Path, *, writable: bool) -> None:
             paths += [entry for folder, _, files in top.walk() for entry in (folder, *(folder / f for f in files))]
         else:
             paths.append(top)
-    for path in paths:
+    # run_dir is writable last and read-only first: cut off in between, it still reads as sealed (unsealed).
+    for path in reversed(paths) if writable else paths:
         if not path.is_symlink():
             mode = path.stat().st_mode
             path.chmod(mode | stat.S_IWUSR if writable else mode & ~WRITE_BITS)
@@ -283,7 +284,7 @@ def archive(run_dir: pathlib.Path, *, dry_run: bool = False) -> int:
                 sync(partial)
             # -C precedes the names it resolves.
             tar = ["tar", *command, "--format=posix", "-C", str(run_dir), "--no-recursion", "--null", "--files-from=-"]
-            done = subprocess.run(tar, input=names.encode(), capture_output=True, check=False)
+            done = subprocess.run(tar, input=os.fsencode(names), capture_output=True, check=False)
             if done.returncode != 0:
                 partial.unlink(missing_ok=True)
                 raise SystemExit(f"data_guard archive: {' '.join(tar[:2])} exited {done.returncode}: {done.stderr!r}")

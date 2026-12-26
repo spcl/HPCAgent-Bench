@@ -335,6 +335,9 @@ Runs at float64, the default, are unchanged unless a line says so.
 - `runs unpack` puts every file in place whole. A cut-off unpack left a truncated log that the next one kept. Run
   `runs verify` and compare a job whose unpack was cut off under an earlier release before you remove its archive.
 - `collect archive` gives the tar its name only after it read back equal.
+- A run whose seal was being lifted when a command was stopped is lifted whole by the next one. `runs unpack` failed
+  there with a permission error until `data_guard unseal` was run by hand.
+- A job whose agent leaves a file with a name that is not UTF-8 archives its workspaces. The end of such a job failed.
 - A fused job's pack goes on past a line that left no run, and compression uses the CPUs of its allocation.
 - `runs pack` finds a fused run's Slurm job from its records, and refuses when `squeue` cannot answer.
 - Episode archives keep `lib/` and `include/` whole, so a resume or a regrade works from the archive alone.
