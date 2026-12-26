@@ -84,7 +84,7 @@ __all__ = [
 LOOSE_KEEP = frozenset({run_layout.TOKENS_NAME, ATTEMPTS_NAME, CANCELLED_MARKER})
 #: The task prompt in a worker directory, which every worker the driver started holds.
 PROMPT = "prompt.txt"
-#: 3: binary data in the workspace (:func:`binary_data`) is listed under ``omitted`` in ``episode.json``, not archived.
+#: The schema of ``episode.json``.
 SCHEMA = 3
 #: The files of a worker directory that hold a key the driver wrote, as folder and name pattern: the episode's judge token
 #: (``write_mcp_config``), and the end of the model key (``approve_api_key``) in Claude Code's configuration and the
@@ -177,7 +177,7 @@ WORKSPACE = "workspace.tar.zst"
 TARS = (LOGS, WORKER, WORKSPACE)
 #: The job script ``runs pack`` submits (it runs ``runs pack`` again inside the job).
 PACK_SCRIPT = "pack.sbatch"
-#: What the job's ``vllm/`` holds that nothing reads: the NCCL debug dumps (15 MB per rank).
+#: What the job's ``vllm/`` holds that nothing reads: the NCCL debug dumps.
 NCCL_LOGS = "nccl.*.log"
 
 #: Leading bytes of a workspace file read to tell text from binary data.
@@ -935,8 +935,8 @@ def move_missing(source: pathlib.Path, dest: pathlib.Path) -> None:
 
 def unpack_episode(directory: pathlib.Path, dest: pathlib.Path) -> pathlib.Path:
     """Restore archive ``directory`` under ``dest`` at driver paths without overwriting existing entries (idempotent);
-    returns the worker directory. Every file is written in ``.<label>.partial`` and renamed into place whole: a cut-off
-    unpack left a truncated log, which the next one took for the episode's own.
+    returns the worker directory. Every file is written in ``.<label>.partial`` and renamed into place whole: the next
+    unpack would take half a file for the episode's own.
     """
     dest.mkdir(parents=True, exist_ok=True)
     staging = dest / f".{directory.name}.partial"
