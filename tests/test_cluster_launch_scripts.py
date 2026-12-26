@@ -446,35 +446,14 @@ def test_a_fused_pool_grows_on_free_nodes_while_its_setups_have_unstarted_episod
     assert list((pool / "servers").iterdir()) == []
 
 
-def test_a_launcher_started_as_a_step_hands_its_runs_the_jobs_cpus_not_the_steps(tmp_path: pathlib.Path) -> None:
-    """A launcher run as a one-CPU step (srun --overlap -c1) must not pass that step's CPU count or CPU binding to
-    its runs: a role srun without its own --cpu-bind applies the inherited SLURM_CPU_BIND."""
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    (bin_dir / "scontrol").write_text("#!/bin/bash\nprintf 'n%s\\n' 1 2\n")
-    (bin_dir / "squeue").write_text('#!/bin/bash\n[[ "$*" == *%C* ]] && echo "384 2" || echo 2100-01-01T00:00:00\n')
-    for tool in ("scontrol", "squeue"):
-        (bin_dir / tool).chmod(0o755)
-    show = tmp_path / "show.sh"
-    show.write_text('echo "cpus=$SLURM_CPUS_ON_NODE bind=${SLURM_CPU_BIND-unset} list=${SLURM_CPU_BIND_LIST-unset}"\n')
+def test_a_launcher_started_as_a_step_is_refused(tmp_path: pathlib.Path) -> None:
+    """A role srun without its own --cpu-bind would apply the step's binding (docs/serving/known-issues.md, 10)."""
     instances = tmp_path / "instances.txt"
-    instances.write_text(f"a 2 {tmp_path} KIND=command -- bash {show}\n")
-    done = run_launcher(
-        instances,
-        {
-            "PATH": f"{bin_dir}:/usr/bin:/bin",
-            "SCRATCH": str(tmp_path),
-            "SLURM_JOB_ID": "9",
-            "SLURM_JOB_NODELIST": "n[1-2]",
-            "SLURM_STEP_ID": "7",
-            "SLURM_CPUS_ON_NODE": "2",
-            "SLURM_CPU_BIND": "quiet,mask_cpu:1000000000000000000000001",
-            "SLURM_CPU_BIND_LIST": "1000000000000000000000001",
-            "HPCAGENT_BENCH_EXPERIMENTS_DIR": str(paths.EXPERIMENTS_DIR),
-        },
-    )
-    assert done.returncode == 0, done.stderr
-    assert (tmp_path / "logs" / "901-a.out").read_text() == "cpus=192 bind=unset list=unset\n"
+    instances.write_text(f"a 1 {tmp_path} KIND=command -- true\n")
+    done = run_launcher(instances, {**fused_stubs(tmp_path), "SLURM_STEP_ID": "7"})
+    assert done.returncode == 2
+    assert "started as a job step" in done.stderr
+    assert starts_of(done) == []
 
 
 @pytest.mark.parametrize(
@@ -1070,18 +1049,16 @@ def test_the_end_of_an_older_run_does_not_decide_the_job(tmp_path: pathlib.Path,
 
 
 def test_launchers_of_one_job_never_get_the_same_run_id(tmp_path: pathlib.Path) -> None:
-    """They claim ids under $SCRATCH, whatever folder their lines are in; without one a launcher refuses to start. A second launcher's state and events live under their own names."""
+    """They claim ids under $SCRATCH, whatever folder their lines are in; without one a
+    launcher refuses to start."""
     instances = tmp_path / "instances.txt"
     instances.write_text(f"a 1 {tmp_path} KIND=command -- true\nb 1 {tmp_path} KIND=command -- true\n")
     env = fused_stubs(tmp_path)
     first = run_launcher(instances, env)
     second = run_launcher(instances, env)
-    third = run_launcher(instances, {**env, "FUSED_FIRST_INDEX": "3"})
-    assert all(done.returncode == 0 for done in (first, second, third)), first.stderr + second.stderr + third.stderr
+    assert all(done.returncode == 0 for done in (first, second)), first.stderr + second.stderr
     ids = sorted(path.name.split("-")[0] for path in (tmp_path / "logs").glob("*.out"))
-    assert len(ids) == 6 and len(set(ids)) == 6, ids
-    assert (tmp_path / "logs" / "state.first3.json").is_file()
-    assert (tmp_path / "logs" / "events.first3.jsonl").is_file()
+    assert len(ids) == 4 and len(set(ids)) == 4, ids
     refused = run_launcher(instances, {name: value for name, value in env.items() if name != "SCRATCH"})
     assert refused.returncode != 0 and "no folder to claim run ids in" in refused.stderr
 

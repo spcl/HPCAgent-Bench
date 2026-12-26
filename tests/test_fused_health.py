@@ -102,16 +102,11 @@ def test_an_idle_node_while_lines_wait_is_one_warning(tmp_path: pathlib.Path) ->
     events.append(end("10:00:30", "b", "902", 0, nodes="n2"))
     now = fused_health.stamp("2026-12-08T10:45:00+01:00")
     running = (fused_health.Running("a", ("n1",), now, False),)
-    state = fused_health.State((("state.json", now),), ("n2", "n3"), ("big",), running)
+    state = fused_health.State(now, ("n2", "n3"), ("big",), running)
     limits = fused_health.Limits(idle_minutes=30)
     problems = fused_health.idle_problems(events, state, now, limits)
     assert [p.text.split(":")[0] for p in problems] == ["n2", "n3"], problems
-    assert (
-        fused_health.idle_problems(
-            events, fused_health.State((("state.json", now),), ("n2",), (), running), now, limits
-        )
-        == []
-    )
+    assert fused_health.idle_problems(events, fused_health.State(now, ("n2",), (), running), now, limits) == []
 
 
 def test_a_stuck_child_is_one_warning() -> None:
@@ -135,7 +130,7 @@ def test_a_stuck_child_is_one_warning() -> None:
         fused_health.Running("srv-1", ("n5",), now - 5400, True),
     )
     loads = {"n1": 1.0, "n2": 60.0, "n3": 1.0, "n4": 0.5, "n5": 0.1}
-    state = fused_health.State((("state.json", now),), (), (), running)
+    state = fused_health.State(now, (), (), running)
     problems = fused_health.stuck_problems(state, runs, loads, now, fused_health.Limits(stuck_minutes=60))
     assert [p.text for p in problems] == ["render: running 90 min at load n1 1.0"]
 
@@ -213,8 +208,7 @@ def test_an_added_server_never_starts_on_fewer_nodes_than_its_line_names(
     monkeypatch.setenv("SLURM_JOB_ID", "9")
     monkeypatch.setenv("SLURM_JOB_NODELIST", "n[1-2]")
     monkeypatch.setenv("SCRATCH", str(tmp_path))
-    for name in ("SLURM_STEP_ID", "FUSED_NODES", "FUSED_FIRST_INDEX"):
-        monkeypatch.delenv(name, raising=False)
+    monkeypatch.delenv("SLURM_STEP_ID", raising=False)
     monkeypatch.setattr(slurm, "hostnames", lambda nodelist: ["n1", "n2"])
     monkeypatch.setattr(slurm, "job_end_epoch", lambda job: 4102444800)
     monkeypatch.setattr(slurm, "job_nodes", lambda job: ["n1", "n2"])
@@ -248,7 +242,6 @@ def test_stale_state_with_work_is_a_failure(tmp_path: pathlib.Path) -> None:
     """A launcher killed at its time limit left running work in a state.json nobody rewrites: that is a
     FAIL, not an idle/stuck check quietly skipped and a clean exit."""
     now = fused_health.stamp("2026-12-08T10:00:00Z")
-    running = (fused_health.Running("a", ("n1",), now - 1200, False),)
     write_log(
         tmp_path,
         [start("09:40:00", "a", "901")],
@@ -257,7 +250,7 @@ def test_stale_state_with_work_is_a_failure(tmp_path: pathlib.Path) -> None:
     problems, summary = fused_health.report(tmp_path, [], [], now=now)
     assert [p.level for p in problems if p.level == "FAIL"] == ["FAIL"], problems
     assert "launcher died" in next(p for p in problems if p.level == "FAIL").text
-    assert len(running) == 1 and "free nodes" not in summary
+    assert not any("free nodes" in line for line in summary)
 
 
 def test_queued_lines_with_no_running_line_are_a_warning(tmp_path: pathlib.Path) -> None:
@@ -302,34 +295,8 @@ def test_corrupt_json_records_are_reported_not_raised(tmp_path: pathlib.Path) ->
     assert "gueued" in fused_health.read_state_with_problems(tmp_path)[1][0].text
 
 
-def test_a_second_launchers_records_are_read_too(tmp_path: pathlib.Path) -> None:
-    """A launcher on freed nodes writes its own state/events: a health check that read only the main files
-    would miss its failed line."""
-    write_log(tmp_path, [event("10:00:00", "dropped", name="second-line", reason="too-wide")])
-    (tmp_path / "events.second.jsonl").write_text(
-        json.dumps(event("10:01:00", "dropped", name="second-line", reason="too-wide")) + "\n"
-    )
-    (tmp_path / "state.second.json").write_text(json.dumps(state_record(1)))
-    problems, _ = fused_health.report(tmp_path, [], [])
-    assert any(p.level == "FAIL" and "second-line" in p.text for p in problems), problems
-
-
-@pytest.mark.parametrize("dead", ["state.json", "state.second.json"])
-def test_a_launcher_that_writes_does_not_hide_a_dead_one(tmp_path: pathlib.Path, dead: str) -> None:
-    """Only the main launcher's age was looked at: a second one could die with lines running and `health` said nothing."""
-    write_log(tmp_path, [])
-    now = 10_000
-    for name in ("state.json", "state.second.json"):
-        written = now - 1200 if name == dead else now
-        (tmp_path / name).write_text(json.dumps(state_record(written, running=(name,))))
-    problems, unused_summary = fused_health.report(tmp_path, [], [], now=now)
-    assert [p.text.split()[0] for p in problems if p.level == "FAIL"] == [dead]
-
-
 def test_a_launcher_that_finished_its_lines_is_not_dead(tmp_path: pathlib.Path) -> None:
-    write_log(tmp_path, [])
-    (tmp_path / "state.json").write_text(json.dumps(state_record(10_000, running=("a",))))
-    (tmp_path / "state.second.json").write_text(json.dumps(state_record(1)))
+    write_log(tmp_path, [], state_record(1))
     problems, unused_summary = fused_health.report(tmp_path, [], [], now=10_000)
     assert [p for p in problems if p.level == "FAIL"] == []
 
@@ -338,17 +305,6 @@ def test_stamps_honour_the_timezone_offset() -> None:
     """date -Is writes an offset-bearing stamp while state.json uses epoch: parsing it as local time shifts
     every duration by the launcher's timezone."""
     assert fused_health.stamp("2026-12-08T10:00:00+01:00") == fused_health.stamp("2026-12-08T09:00:00Z")
-
-
-def test_the_missing_input_warnings_name_the_flags() -> None:
-    """The health CLI says that --runs-root and --db are required for the checks that read those sources."""
-    import inspect
-
-    from hpcagent_bench.cluster import fused_health as module
-
-    source = inspect.getsource(module.main)
-    assert "--runs-root" in source and "required for the key-log" in source
-    assert "--db" in source and "required for canon" in source
 
 
 @pytest.mark.parametrize(

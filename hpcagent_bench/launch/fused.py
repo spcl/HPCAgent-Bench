@@ -6,8 +6,7 @@
 
 Each line of ``<instances>`` gets a node slice as its own job would, and ended runs free nodes for queued lines. The
 settings are the :class:`~hpcagent_bench.launch.model.FusedConfig` in ``fused.json`` beside the instances file
-(``fused_plan`` writes it). ``FUSED_NODES`` and ``FUSED_FIRST_INDEX`` are operator transport for a second launcher
-inside the same allocation. Lines (``#`` comments) start in file order as nodes free::
+(``fused_plan`` writes it). Launchers that run at the same time need separate folders. Lines (``#`` comments) start in file order as nodes free::
 
     <name> <nodes> <checkout> [KEY=VALUE ...] KIND=setup <env file>    one setup (services.sbatch)
     <name> <nodes> <checkout> [KEY=VALUE ...] KIND=command -- <cmd>    a command run in <checkout>
@@ -183,22 +182,19 @@ class Launcher:
         self.job = env.get("SLURM_JOB_ID", "")
         if not self.job:
             raise slurm.SlurmError("SLURM_JOB_ID is unset: not inside an allocation")
+        if env.get("SLURM_STEP_ID"):
+            raise slurm.SlurmError("started as a job step: every run would inherit the step's CPU count and binding")
         self.logs = instances.parent / "logs"
         self.logs.mkdir(parents=True, exist_ok=True)
-        # A second launcher in the same job (a step on freed nodes) keeps its own state and events: one launcher
-        # must never overwrite the other's record of what is running.
-        step = env.get("SLURM_STEP_ID", "")
-        first = env.get("FUSED_FIRST_INDEX", "")
-        tag = f".{step or f'first{first}'}" if step or first else ""
-        self.events = self.logs / f"events{tag}.jsonl"
-        self.state = self.logs / f"state{tag}.json"
+        self.events = self.logs / "events.jsonl"
+        self.state = self.logs / "state.json"
         #: Whether the last write of the state file failed.
         self.state_failed = False
         #: Every event of this launcher, and how many of them its log holds.
         self.recorded: list[dict[str, str]] = []
         self.logged = 0
-        # A step launcher on FUSED_NODES does not own or release its nodes.
-        self.auto_free = not env.get("FUSED_NODES")
+        #: Whether free nodes go back to Slurm: an @hold line keeps them.
+        self.auto_free = True
         self.batch_host = env.get("SLURMD_NODENAME") or socket.gethostname().split(".")[0]
         # Setup envs resolve PROBLEMS_FILE relative to the site directory, as submit does.
         self.experiments = env.get("HPCAGENT_BENCH_EXPERIMENTS_DIR", "")
@@ -211,21 +207,13 @@ class Launcher:
             #: The job's nodes in Slurm's order, which every slice keeps: srun ranks a step's nodes in that order, and
             #: a run takes rank 0 for the first node of its list.
             self.allocation = slurm.hostnames(nodelist)
-            own = slurm.hostnames(env.get("FUSED_NODES") or nodelist)
         except slurm.SlurmError as exc:
             self.event("warn", source="scontrol", reason="unavailable")
             raise slurm.SlurmError(f"scontrol cannot list {nodelist}; refusing to start: {exc}") from exc
-        self.free = [node for node in self.allocation if node in own]
+        self.free = list(self.allocation)
         self.total_nodes = len(self.free)
         #: The environment every run starts from.
         self.env = dict(env)
-        if step:
-            # Inside a step (srun --overlap), SLURM_CPUS_ON_NODE is the step's CPU count: expose the job's per-node
-            # count, and do not hand the step's CPU binding to the role sruns.
-            cpus, nodes = slurm.run(["squeue", "-h", "-j", self.job, "-o", "%C %D"]).split()
-            self.env["SLURM_CPUS_ON_NODE"] = str(int(cpus) // int(nodes))
-            for name in ("", "_LIST", "_TYPE", "_VERBOSE"):
-                self.env.pop(f"SLURM_CPU_BIND{name}", None)
         #: The lines that never started.
         self.dropped: list[str] = []
         #: The @serve templates (pool -> line), started by fill and reassign, never queued.
@@ -252,7 +240,7 @@ class Launcher:
             (self.config.inbox / "taken").mkdir(parents=True, exist_ok=True)
         # Every launcher claims its run ids under a shared directory: without one, two launchers of the same job
         # would hand two lines the same run id (and write into the same run directory).
-        self.index = int(first or 1) - 1
+        self.index = 0
         scratch = env.get("SCRATCH") or env.get("HPCAGENT_BENCH_SCRATCH")
         if not scratch:
             raise slurm.SlurmError("SCRATCH and HPCAGENT_BENCH_SCRATCH are unset: no folder to claim run ids in")

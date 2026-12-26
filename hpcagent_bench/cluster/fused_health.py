@@ -97,10 +97,10 @@ class Running:
 
 @dataclasses.dataclass(frozen=True, slots=True)
 class State:
-    """The state of a job's launchers: their free nodes, queued line names and running runs, and for each launcher that
-    lists work its file and when it was written."""
+    """The state of a job's launcher: when it was written (None when it lists no work), its free nodes, queued line names
+    and running runs."""
 
-    written: tuple[tuple[str, float], ...] = ()
+    written: float | None = None
     free: tuple[str, ...] = ()
     queued: tuple[str, ...] = ()
     running: tuple[Running, ...] = ()
@@ -125,32 +125,16 @@ def split_nodes(text: str) -> tuple[str, ...]:
 
 def read_state_with_problems(log_dir: pathlib.Path) -> tuple[State, list[Problem]]:
     """``log_dir``'s state.json and any problem with the file: a corrupt record is reported, never raised."""
-    # A second launcher in one job writes its own state.*.json: report the union, never just the main one.
-    paths = [log_dir / "state.json", *sorted(log_dir.glob("state.*.json"))]
-    paths = [path for path in paths if path.is_file()]
-    if not paths:
+    path = log_dir / "state.json"
+    if not path.is_file():
         return State(), []
-    states: list[State] = []
-    problems: list[Problem] = []
-    for path in paths:
-        try:
-            record = StateRecord.model_validate_json(path.read_bytes())
-        except (OSError, ValidationError) as exc:
-            problems.append(Problem("FAIL", f"{path}: unreadable state record ({exc})"))
-            continue
-        entries = tuple(Running(run.name, split_nodes(run.nodes), run.since, run.server) for run in record.running)
-        written = ((path.name, record.t),) if entries or record.queued else ()
-        states.append(State(written, split_nodes(record.free), record.queued, entries))
-    free: list[str] = []
-    queued: list[str] = []
-    running: list[Running] = []
-    for state in states:
-        free.extend(node for node in state.free if node not in free)
-        queued.extend(name for name in state.queued if name not in queued)
-        running.extend(entry for entry in state.running if entry not in running)
-    # One age per launcher: one that still writes must not hide that another died.
-    ages = tuple(entry for state in states for entry in state.written)
-    return State(ages, tuple(free), tuple(queued), tuple(running)), problems
+    try:
+        record = StateRecord.model_validate_json(path.read_bytes())
+    except (OSError, ValidationError) as exc:
+        return State(), [Problem("FAIL", f"{path}: unreadable state record ({exc})")]
+    running = tuple(Running(run.name, split_nodes(run.nodes), run.since, run.server) for run in record.running)
+    written = record.t if running or record.queued else None
+    return State(written, split_nodes(record.free), record.queued, running), []
 
 
 def stamp(text: str) -> float:
@@ -162,24 +146,22 @@ def stamp(text: str) -> float:
 def read_events_with_problems(log_dir: pathlib.Path) -> tuple[list[dict[str, str]], list[Problem]]:
     """The launcher's events, in order. A torn last line (the launcher writing), a corrupt record or an event
     outside the shared vocabulary is reported as a FAIL, never raised: it may hide one."""
-    # The main launcher and a second one (state/events suffixed by its first index or step) share the log dir.
-    paths = [log_dir / "events.jsonl", *sorted(log_dir.glob("events.*.jsonl"))]
+    path = log_dir / "events.jsonl"
+    if not path.is_file():
+        return [], [Problem("FAIL", f"{log_dir}: no events.jsonl, so no launcher wrote here")]
     events: list[dict[str, str]] = []
     problems: list[Problem] = []
-    for path in (path for path in paths if path.is_file()):
-        text = path.read_text(encoding="utf-8")
-        lines = text.splitlines()
-        whole = lines if text.endswith("\n") else lines[:-1]
-        for number, line in enumerate(whole, start=1):
-            if not line:
-                continue
-            try:
-                events.append(Event.model_validate_json(line).fields())
-            except ValidationError as exc:
-                why = "; ".join(
-                    f"{'.'.join(map(str, error['loc'])) or 'line'}: {error['msg']}" for error in exc.errors()
-                )
-                problems.append(Problem("FAIL", f"{path}:{number}: unreadable event ({why})"))
+    text = path.read_text(encoding="utf-8")
+    lines = text.splitlines()
+    whole = lines if text.endswith("\n") else lines[:-1]
+    for number, line in enumerate(whole, start=1):
+        if not line:
+            continue
+        try:
+            events.append(Event.model_validate_json(line).fields())
+        except ValidationError as exc:
+            why = "; ".join(f"{'.'.join(map(str, error['loc'])) or 'line'}: {error['msg']}" for error in exc.errors())
+            problems.append(Problem("FAIL", f"{path}:{number}: unreadable event ({why})"))
     return events, problems
 
 
@@ -384,18 +366,15 @@ def report(
     runs = attempts(events)
     newest = latest(runs)
     problems = line_problems(events) + event_problems + state_problems
-    if not any(log_dir.glob("events*.jsonl")):
-        problems.append(Problem("FAIL", f"{log_dir}: no events.jsonl, so no launcher wrote here"))
     # A launcher rewrites its state file every round (30 s by default). Stale state with work still listed means
     # the launcher died and left its last running list behind: that is a FAIL, not "no checks to run".
-    active = bool(state.written)
-    dead = [(name, now - t) for name, t in state.written if now - t >= STALE_SECONDS]
-    live = bool(state.running) and not dead
-    problems += [
-        Problem("FAIL", f"{name} is {age:.0f}s old and lists running or queued lines: the launcher died")
-        for name, age in dead
-    ]
-    if active and not dead:
+    age = 0.0 if state.written is None else now - state.written
+    dead = age >= STALE_SECONDS
+    if dead:
+        problems.append(
+            Problem("FAIL", f"state.json is {age:.0f}s old and lists running or queued lines: the launcher died")
+        )
+    else:
         if state.queued and not state.running:
             problems.append(
                 Problem(
@@ -424,7 +403,7 @@ def report(
         f"lines: {', '.join(f'{count} {name}' for name, count in sorted(states.items())) or 'none started'}"
         + (f", {len(state.queued)} queued" if state.queued else ""),
     ]
-    if live:
+    if state.running and not dead:
         summary.append(f"free nodes: {','.join(state.free) or 'none'}")
     return problems, summary
 

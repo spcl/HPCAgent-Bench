@@ -251,11 +251,8 @@ while other lines run. With an inbox they first wait `fused_release_grace_second
 lines. An `@hold`
 line in the instances file keeps them until the job ends, for a job script that runs more work on the same nodes
 after the launcher. Lines carry an explicit `KIND=setup|command|server`: a command that happens to invoke
-`services.sbatch` is still a command. A second launcher can run as a step on nodes the first one freed:
-`FUSED_NODES=<nodes> FUSED_FIRST_INDEX=<k> srun --overlap -c1 -N1 bash hpcagent_bench/cluster/launch_fused.sbatch
-<instances>`, with `FUSED_FIRST_INDEX` past the first launcher's last run so that no run id repeats; it releases no
-node. The first launcher still counts those nodes as its own, so it must not start anything on them: give it an
-`@hold` line, no pool, and nothing left queued.
+`services.sbatch` is still a command. Launchers that run at the
+same time in one job need separate instances folders.
 
 What fails around a run stays with that run:
 
