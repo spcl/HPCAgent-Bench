@@ -155,7 +155,8 @@ def test_an_agent_step_that_outlives_its_term_is_force_stopped_after_the_grace(t
         "( trap '' TERM; exec sleep 30 ) >/dev/null 2>&1 & task_pid=$!\n"
         '( trap "kill -KILL ${task_pid}; exit 143" TERM; while :; do sleep 0.2; done ) & agent_step_pid=$!\n'
         'step_pids=("${service_pid}" "${agent_step_pid}")\n'
-        'export FAKE_SCANCEL_PIDS="${task_pid}" STEP_STOP_GRACE_SECONDS=2',
+        'export FAKE_SCANCEL_PIDS="${task_pid}"\n'
+        "sleep() { command sleep 0.02; }",  # the grace counts one-second sleeps
         tail,
         run_dir,
         bin_dir,

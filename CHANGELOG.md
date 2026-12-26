@@ -44,8 +44,13 @@
     (`agent.workers`).
   - A search endpoint outside the job needs `WEBSEARCH_LLM_API_KEY`. The job's own key goes only to the job's
     endpoint.
+  - CUDA code on a host without a GPU needs `HPCAGENT_BENCH_SM` (`sm_90`), as HIP code needs `HPCAGENT_BENCH_GFX`. It was
+    built for `sm_80` when `nvidia-smi` failed. The agents' `build_check` reads the GPU of its node, or these variables.
+    It assumed `sm_90` and `gfx942`.
+  - `hpcagent-bench agent openai` and `vllm` need `HPCAGENT_BENCH_OPENAI_MODEL`. They sent the model name `default`.
   - An unknown `--comparison` part or bundle manifest key, and a user plugin folder that is missing at launch, are
     refused.
+- The variable `HPCAGENT_BENCH_CPU`, which nothing set, is no longer read.
 
 ### Results databases
 
