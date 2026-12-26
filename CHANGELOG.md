@@ -238,6 +238,7 @@ Runs at float64, the default, are unchanged unless a line says so.
 - `grade-under worklist` no longer lists a submission that an anti-cheat gate rejected.
 - **A default `collect copy` keeps Claude Code's session files, which hold the raw text of tool results.** Look through a
   copy before you publish it. The stream logs still need `--full-transcripts`.
+- `results migrate` skips a socket or a dangling link in a run folder. It stopped there.
 - **`collect` keeps packed runs whole.** A copy of a job packed by `runs pack --remove-loose` held an empty transcript
   extract and no episode archive, and `collect archive --remove-sources` then deleted the only logs. A copy now holds
   every episode archive, checked against its index. Copies of packed jobs made by an earlier release fail

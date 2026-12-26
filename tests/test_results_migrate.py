@@ -6,6 +6,7 @@ copy, once; every reader accepts only the current schema and names the command w
 import contextlib
 import csv
 import json
+import os
 import pathlib
 import sqlite3
 import stat
@@ -359,13 +360,16 @@ def test_the_command_writes_each_kind_to_the_out_directory_prints_sha256_and_nam
     old_file(tree / "results.db", 30)
     (tree / ".env.s").write_text("SETUP=s\nAGENT_EFFORT=high\n")
     (tree / "notes.txt").write_text("not data")
+    # An agent's relay leaves its socket in the run folder, and a link can outlive its target: both stopped the command.
+    os.mkfifo(tree / "1.sock")
+    (tree / "gone").symlink_to(tmp_path / "removed")
     out = tmp_path / "out"
 
     assert migrate.main(["migrate", str(tree), "--out", str(out)]) == 0
 
     printed = capsys.readouterr().out
     assert f"{file_sha256(out / 'data' / 'results.db')}  results  {out / 'data' / 'results.db'}" in printed
-    assert f"skipped {tree / 'notes.txt'}" in printed
+    assert all(f"skipped {tree / name}" in printed for name in ("notes.txt", "1.sock", "gone"))
     assert version_of(out / "data" / "results.db") == results_schema.SCHEMA_VERSION
     assert "HPCAGENT_BENCH_AGENT_EFFORT=high" in (out / "data" / ".env.s").read_text()
     assert not (out / "data" / "notes.txt").exists()

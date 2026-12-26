@@ -681,6 +681,8 @@ def kind_of(path: pathlib.Path) -> str:
     ``skipped``."""
     if path.is_dir():
         return "archive" if (path / EPISODE_JSON).is_file() else "skipped"
+    if not path.is_file():
+        return "skipped"  # a socket, or a link to nothing
     if ENV_FILE.fullmatch(path.name):
         return "env"
     if path.suffix == ".csv":
@@ -697,8 +699,8 @@ def kind_of(path: pathlib.Path) -> str:
 
 
 def units(root: pathlib.Path) -> Iterator[pathlib.Path]:
-    """The files under ``root`` and its episode folders, each folder as one unit, in name order."""
-    if root.is_file() or (root / EPISODE_JSON).is_file():
+    """The files under ``root``, a socket among them, and its episode folders, each folder as one unit, in name order."""
+    if not root.is_dir() or (root / EPISODE_JSON).is_file():
         yield root
         return
     for child in sorted(root.iterdir()):
