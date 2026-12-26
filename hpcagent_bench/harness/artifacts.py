@@ -13,7 +13,6 @@ import argparse
 import contextlib
 import dataclasses
 import enum
-import hashlib
 import json
 import os
 import pathlib
@@ -41,7 +40,7 @@ from hpcagent_bench.harness.record_identity import LABEL, setup_of
 from hpcagent_bench.problem_file import read_lines
 from hpcagent_bench.results import collect, data_guard, inventory, run_identity, transcripts
 from hpcagent_bench.support.ordered import OrderedSet
-from hpcagent_bench.support.zst import ZstdError, zst_tar
+from hpcagent_bench.support.zst import Print, ZstdError, file_print, tar_print, tar_prints, zst_tar
 
 __all__ = [
     "EPISODE_JSON",
@@ -182,8 +181,6 @@ WHOLE_DIRS = frozenset({".git"})
 
 #: A file of an episode: on disk, or a header of the job's workspaces.tar.
 type Source = pathlib.Path | tarfile.TarInfo
-#: A regular file's size and sha256, or a link's target.
-type Print = tuple[int, str]
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -363,29 +360,6 @@ def writable(info: tarfile.TarInfo) -> tarfile.TarInfo:
     return info
 
 
-def tar_print(info: tarfile.TarInfo, data: object) -> Print | None:
-    """The :data:`Print` of one tar member (``data`` its reader); None for a folder."""
-    if info.issym():
-        return (0, f"->{info.linkname}")
-    if not info.isreg():
-        return None
-    digest = hashlib.sha256()
-    while block := data.read(1 << 20):  # type: ignore[attr-defined]
-        digest.update(block)
-    return (info.size, digest.hexdigest())
-
-
-def tar_prints(path: pathlib.Path) -> dict[str, Print]:
-    """Every file and link of the zstd tar ``path`` with its :data:`Print`, read through to the end (a truncated
-    stream raises)."""
-    found: dict[str, Print] = {}
-    with zst_tar(path, "r") as tar:
-        for member in tar:
-            if (fingerprint := tar_print(member, tar.extractfile(member) if member.isreg() else None)) is not None:
-                found[member.name] = fingerprint
-    return found
-
-
 def source_prints(sources: Iterable[tuple[str, Source]], workspaces: tarfile.TarFile | None) -> dict[str, Print]:
     """The :data:`Print` of each file and link among ``sources``, as it is on disk or in ``workspaces``."""
     found: dict[str, Print] = {}
@@ -394,12 +368,8 @@ def source_prints(sources: Iterable[tuple[str, Source]], workspaces: tarfile.Tar
             if workspaces is None:
                 raise ValueError(f"workspace member {name!r} needs the workspace archive")
             fingerprint = tar_print(source, workspaces.extractfile(source) if source.isreg() else None)
-        elif source.is_symlink():
-            fingerprint = (0, f"->{os.readlink(source)}")
-        elif source.is_file():
-            fingerprint = (source.stat().st_size, file_sha256(source))
         else:
-            fingerprint = None
+            fingerprint = None if source.is_dir() and not source.is_symlink() else file_print(source)
         if fingerprint is not None:
             found[name] = fingerprint
     return found
@@ -452,11 +422,16 @@ def libraries_of(folders: Iterable[str], links: Mapping[str, str]) -> Libraries:
     return Libraries(tuple(roots), frozenset(files))
 
 
+def kept_whole(name: str, libraries: Libraries) -> bool:
+    """Whether the workspace archive keeps the file ``name`` whatever it holds: one of the episode's ``libraries``, or
+    in a folder of :data:`WHOLE_DIRS`."""
+    return not WHOLE_DIRS.isdisjoint(pathlib.PurePosixPath(name).parts[:-1]) or libraries.holds(name)
+
+
 def omitted_data(name: str, head: bytes, libraries: Libraries) -> bool:
     """Whether the workspace file ``name`` starting with ``head`` goes in no tar: binary data (:func:`binary_data`)
-    outside the folders kept whole (:data:`WHOLE_DIRS`) and the episode's ``libraries``."""
-    whole = not WHOLE_DIRS.isdisjoint(pathlib.PurePosixPath(name).parts[:-1]) or libraries.holds(name)
-    return binary_data(head) and not whole
+    that is not :func:`kept_whole`."""
+    return binary_data(head) and not kept_whole(name, libraries)
 
 
 def as_file(member: tarfile.TarInfo, workspaces: tarfile.TarFile) -> tarfile.TarInfo:

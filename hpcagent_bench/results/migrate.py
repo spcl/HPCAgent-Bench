@@ -40,7 +40,6 @@ import argparse
 import contextlib
 import csv
 import dataclasses
-import hashlib
 import io
 import pathlib
 import re
@@ -49,7 +48,6 @@ import sqlite3
 import stat
 import sys
 from collections.abc import Iterable, Iterator, Mapping, Sequence
-from typing import IO
 
 import pydantic
 import yaml
@@ -68,15 +66,14 @@ from hpcagent_bench.harness.artifacts import (
     MemberPrint,
     OmitReason,
     Omitted,
-    Print,
     SchemaStamp,
+    kept_whole,
     libraries_of,
     omitted_data,
-    tar_prints,
 )
 from hpcagent_bench.harness.results_schema import SCHEMA_NAME, SCHEMA_VERSION, TABLES, SchemaVersionError
 from hpcagent_bench.results import assignment_ledger, assignments, policy_outcomes
-from hpcagent_bench.support.zst import zst_tar
+from hpcagent_bench.support.zst import tar_prints, zst_tar
 
 __all__ = [
     "ADDED",
@@ -570,64 +567,43 @@ def drop_retired(conn: sqlite3.Connection, version: int, where: str) -> None:
         conn.execute(f"DROP TABLE {table}")
 
 
-class Rejoined(io.RawIOBase):
-    """A member's stream with its first bytes, already read to sniff it, put back in front."""
-
-    def __init__(self, head: bytes, rest: IO[bytes]) -> None:
-        super().__init__()
-        self.head = head
-        self.rest = rest
-
-    def readable(self) -> bool:
-        """Whether the stream can be read (always)."""
-        return True
-
-    def read(self, size: int = -1) -> bytes:
-        """Up to ``size`` bytes (all with -1), full reads across the seam: tarfile takes a short read for the end."""
-        taken = self.head if size < 0 else self.head[:size]
-        self.head = self.head[len(taken) :]
-        if size < 0:
-            return taken + self.rest.read()
-        return taken + (self.rest.read(size - len(taken)) if len(taken) < size else b"")
-
-
 def slim_episode(directory: pathlib.Path, threads: int = 0) -> bool:
     """Rewrite a schema-2 episode folder's workspace tar without its binary data (:func:`binary_data`), as a pack
-    writes it now: the omitted files go to ``episode.json``'s ``omitted``. The new tar must hold every other file
-    with its bytes before it replaces the old one. False when the folder is already schema 3."""
+    writes it now: the omitted files go to ``episode.json``'s ``omitted``. A hard link the archive keeps keeps its target, and
+    one to an omitted file is omitted with it. The new tar must hold every other file with its bytes before it replaces the old one. False when the folder is already schema 3."""
     text = (directory / EPISODE_JSON).read_text(encoding="utf-8")
     if SchemaStamp.model_validate_json(text).version >= SCHEMA:
         return False
     manifest = ArchiveManifest.model_validate_json(text)
     omitted: dict[str, Omitted] = {}
-    kept_prints: dict[str, Print] = {}
     old = directory / WORKSPACE
     if old.is_file():
         new = directory / f".{WORKSPACE}.slim"
+        prints = tar_prints(old)
+        links: dict[str, str] = {}
+        hard: dict[str, str] = {}
         with zst_tar(old, "r") as source:
-            links = {member.name: member.linkname for member in source if member.issym()}
+            for member in source:
+                if member.issym() or member.islnk():
+                    (links if member.issym() else hard)[member.name] = member.linkname
         libraries = libraries_of(manifest.folders, links)
+        #: What a kept hard link leads to: the tar holds its bytes under that name alone.
+        needed = {target for name, target in hard.items() if kept_whole(name, libraries)}
         with zst_tar(old, "r") as source, zst_tar(new, "w", threads) as target:
             for member in source:
                 data = source.extractfile(member) if member.isreg() else None
-                head = data.read(SNIFF_BYTES) if data is not None else b""
-                if data is not None and omitted_data(member.name, head, libraries):
-                    digest = hashlib.sha256(head)
-                    while block := data.read(1 << 20):
-                        digest.update(block)
-                    omitted[member.name] = Omitted(
-                        reason=OmitReason.BINARY, bytes=member.size, sha256=digest.hexdigest()
+                if isinstance(data, io.BufferedReader):
+                    left_out = member.name not in needed and omitted_data(
+                        member.name, data.peek(SNIFF_BYTES)[:SNIFF_BYTES], libraries
                     )
-                    continue
-                if data is not None:
-                    hashed = Hashed(Rejoined(head, data))
-                    target.addfile(member, hashed)
-                    kept_prints[member.name] = (member.size, hashed.digest.hexdigest())
                 else:
-                    target.addfile(member)
-                    if member.issym():
-                        kept_prints[member.name] = (0, f"->{member.linkname}")
-        if tar_prints(new) != kept_prints:
+                    left_out = member.linkname in omitted and member.islnk()
+                if left_out:
+                    size, digest = prints[member.name]
+                    omitted[member.name] = Omitted(reason=OmitReason.BINARY, bytes=size, sha256=digest)
+                else:
+                    target.addfile(member, data)
+        if tar_prints(new) != {name: one for name, one in prints.items() if name not in omitted}:
             new.unlink()
             raise SystemExit(f"artifacts: the slimmed {old} does not read back equal; left as it was")
         new.replace(old)
@@ -645,25 +621,6 @@ def slim_episode(directory: pathlib.Path, threads: int = 0) -> bool:
     )
     (directory / EPISODE_JSON).write_text(migrated.text(), encoding="utf-8")
     return True
-
-
-class Hashed(io.RawIOBase):
-    """A reader that hashes (sha256) every byte read through it."""
-
-    def __init__(self, inner: io.RawIOBase) -> None:
-        super().__init__()
-        self.inner = inner
-        self.digest = hashlib.sha256()
-
-    def readable(self) -> bool:
-        """Whether the stream can be read (always)."""
-        return True
-
-    def read(self, size: int = -1) -> bytes:
-        """Read up to ``size`` bytes and add them to the digest."""
-        block = self.inner.read(size)
-        self.digest.update(block)
-        return block
 
 
 @dataclasses.dataclass(frozen=True, slots=True)

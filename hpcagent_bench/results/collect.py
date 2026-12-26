@@ -28,7 +28,6 @@ import contextlib
 import dataclasses
 import enum
 import fnmatch
-import hashlib
 import multiprocessing
 import os
 import pathlib
@@ -67,7 +66,7 @@ from hpcagent_bench.run_layout import (
     WORKSPACES_ARCHIVE,
     run_path,
 )
-from hpcagent_bench.support.zst import ZstdError, zst_tar
+from hpcagent_bench.support.zst import ZstdError, file_print, tar_prints, zst_tar
 
 __all__ = [
     "DB_SUFFIXES",
@@ -900,25 +899,14 @@ def archive(out: pathlib.Path) -> pathlib.Path:
 def archive_problems(out: pathlib.Path, target: pathlib.Path) -> list[str]:
     """Why the zstd tar ``target`` is not a whole copy of ``out``: a file of ``out`` it does not hold, a file whose
     bytes differ; a tar that cannot be read is one problem."""
-    held: set[str] = set()
     try:
-        with zst_tar(target, "r") as tar:
-            for member in tar:
-                held.add(member.name)
-                packed = tar.extractfile(member) if member.isreg() else None
-                if packed is None:
-                    continue
-                digest = hashlib.sha256()
-                while block := packed.read(1 << 20):
-                    digest.update(block)
-                if digest.hexdigest() != file_sha256(out.parent / member.name):
-                    return [f"{target} differs from {out} at {member.name}"]
+        held = tar_prints(target)
     except (OSError, EOFError, tarfile.TarError, ZstdError) as exc:
         return [f"{target} does not match {out}: {exc}"]
-    return [
-        f"{target} lacks {rel}"
-        for p in data_guard.listed(out).files
-        if (rel := f"{out.name}/{p.relative_to(out).as_posix()}") not in held
+    files = {f"{out.name}/{path.relative_to(out).as_posix()}": path for path in data_guard.listed(out).files}
+    differs = [name for name, path in files.items() if name in held and held[name] != file_print(path)]
+    return [f"{target} differs from {out} at {name}" for name in differs] + [
+        f"{target} lacks {name}" for name in files if name not in held
     ]
 
 

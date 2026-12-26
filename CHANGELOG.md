@@ -294,6 +294,8 @@ Runs at float64, the default, are unchanged unless a line says so.
   folder behind a link. They passed over it, and the removal of the loose files then lost it.
 - `runs pack --remove-loose` removes `workspaces.tar` no more when that tar is damaged, or when an archive of an earlier
   release left out an installed library that only the tar holds. The refusal names the way out.
+- `results migrate` keeps the file behind an installed library that a schema 2 archive holds as a hard link. The migrated
+  copy lacked it: migrate such an archive again.
 - `runs unpack` puts every file in place whole. A cut-off unpack left a truncated log that the next one kept. Run
   `runs verify` and compare a job whose unpack was cut off under an earlier release before you remove its archive.
 - `collect archive` gives the tar its name only after it read back equal.
