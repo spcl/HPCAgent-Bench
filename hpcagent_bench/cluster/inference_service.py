@@ -23,6 +23,7 @@ from hpcagent_agent.driver import harnesses
 from hpcagent_agent.driver.driver_problems import PoolServer
 
 from hpcagent_bench import config
+from hpcagent_bench.cache_files import write_atomic
 
 __all__ = [
     "CLAUDE_KEY_VARIABLE",
@@ -511,12 +512,8 @@ def write_pool_server(pool: pathlib.Path, environ: Mapping[str, str]) -> pathlib
         ce_env=required_value(environ, "INFERENCE_CE_ENV"),
         run_id=run_id,
     )
-    servers = pool / "servers"
-    servers.mkdir(parents=True, exist_ok=True)
-    path = servers / f"{run_id}.json"
-    staged = servers / f".{run_id}.{os.getpid()}"
-    staged.write_text(server.model_dump_json() + "\n", encoding="utf-8")
-    staged.replace(path)
+    path = pool / "servers" / f"{run_id}.json"
+    write_atomic(path, (server.model_dump_json() + "\n").encode())
     return path
 
 

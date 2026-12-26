@@ -4,36 +4,28 @@
 #
 # The judge and agent images' ENTRYPOINT: put this node's launch venv in front of the image python, then exec "$@".
 #
-# The image carries the toolchains and only the Python packages it builds from source against them (numpy and
-# scipy on OpenBLAS, mpi4py on MPICH, cupy for ROCm). Everything else uv.lock pins -- torch, jax, triton, dace,
-# the judge proxy, ... -- changes too often to bake, so it is installed here, at launch, by `uv sync` from the
-# uv.lock beside the job's pyproject.toml (/opt/hpcagent-bench: the judge's mounted checkout, the agent's bound
-# lock) with the image's own sync arguments (/opt/launch/sync.args, written by the Dockerfile). The venv sees the
-# image's site-packages through a .pth listed after its own, so the image's source builds are used and a wheel
-# never shadows them; every wheel's bundled libgomp is then linked to the image's (one_openmp.sh --link-only).
+# The image carries the toolchains and only the Python packages built from source against them (numpy and scipy on
+# OpenBLAS, mpi4py on MPICH, cupy for ROCm). `uv sync` installs everything else here, at launch, from the uv.lock beside
+# the job's pyproject.toml (/opt/hpcagent-bench) with the image's sync arguments (/opt/launch/sync.args), because it
+# changes too often to bake. The image's site-packages come through a .pth after the venv's own, and every wheel's
+# bundled libgomp is linked to the image's (one_openmp.sh --link-only).
 #
-# The venv lives in the node's /dev/shm, which every container step of a node shares (a step's /tmp is its own), so
-# one venv per (uv.lock, sync arguments) serves every step and every later job on the node; building it is locked,
-# and venvs of other pins idle for a day are removed. HPCAGENT_BENCH_IMAGE_PYTHON then names the venv's python,
-# which is what every job script in hpcagent_bench/cluster/ runs. With /opt/launch/tilelang/uv.lock present, TileLang gets a
-# venv of its own layered over this one, on PATH as `tilelang-python`.
+# The venv lives in the node's /dev/shm, which every container step of a node shares: one venv per (uv.lock, sync
+# arguments), built under a lock, and venvs of other pins idle for a day are removed. HPCAGENT_BENCH_IMAGE_PYTHON names
+# its python for the job scripts. With /opt/launch/tilelang/uv.lock present, TileLang gets a venv of its own layered over
+# this one, on PATH as `tilelang-python`.
 #
-# The CE mounts the container's /dev/shm noexec, so no shared library loads from it: the EDFs bind the host's
-# /dev/shm at /opt/node-shm, which keeps exec, and the venv goes to /opt/node-shm/hpcagent-bench-launch-<judge|agent>
-# (under /tmp where nothing is bound there, e.g. docker). uv's cache sits beside the venvs, per image: a wheel built from
-# source here links that image's libraries, so no other image may reuse it, and a key change on this node downloads
-# nothing twice. Sharing the venv's filesystem is what lets venvs hard-link it, at no second copy of the RAM, so the
-# path is not configurable: the CE hands an EDF's [env] to this hook, and a UV_CACHE_DIR left in one is ignored. An
-# agent's sealed tool calls never see the cache: only its venv is kept under /opt/node-shm (seal_worker.py PRIVATE_DIRS),
-# which matters because the cache holds what the prune below takes out of that venv.
+# The CE mounts the container's /dev/shm noexec, so the EDFs bind the host's at /opt/node-shm and the venv goes to
+# /opt/node-shm/hpcagent-bench-launch-<judge|agent> (under /tmp where nothing is bound there, e.g. docker). uv's cache
+# sits beside the venvs so they can hard-link it, per image because a wheel built here links that image's libraries. The
+# path is not configurable: a UV_CACHE_DIR in an EDF's [env] is ignored. An agent's sealed tool calls see only its venv
+# under /opt/node-shm (seal_worker.py PRIVATE_DIRS).
 #
 # An agent step also installs the harnesses inside its venv, from the checkout's agent/harness pins and uv.lock groups:
-# ${venv}/harness/<name> for each Python runner and ${venv}/harness/node for the claude CLI (on PATH through ${venv}/bin),
-# and ${venv}/harness/<name> for each harness a plugin ships, from the plugin's own install argv.
-# They share the venv's key, lock and sweep, and the seal's keep of the venv reaches them. uv and node stay in the image;
-# this build fails, before any agent starts, on a uv, node or CLI that is not the pinned version or a harness that does
-# not import. A judge fails here on a checkout without the KernelBench submodule, which it would otherwise score as a
-# harness fault per kernel.
+# ${venv}/harness/<name> for each Python runner and each harness a plugin ships, ${venv}/harness/node for the claude CLI
+# (on PATH through ${venv}/bin). This build fails, before any agent starts, on a uv, node or CLI that is not the pinned
+# version or a harness that does not import. A judge fails here on a checkout without the KernelBench submodule, which it
+# would otherwise score as a harness fault per kernel.
 # HPCAGENT_BENCH_LAUNCH_ROOT names a build gate's root, whose UV_CACHE_DIR stays the image build's own cache;
 # HPCAGENT_BENCH_LAUNCH_VENV=0 skips the venv (the image python alone, for a step that runs no Python).
 set -eu

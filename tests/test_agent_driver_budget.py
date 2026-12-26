@@ -335,6 +335,20 @@ def test_a_killed_agent_records_its_transcript_turns_and_the_drivers_wall_clock(
     assert "transcript_turns" not in record
 
 
+def test_an_unreadable_token_record_names_the_path_and_the_error_and_never_fails_the_run(
+    driver: ModuleType, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def broken(log: pathlib.Path) -> dict[str, float | str]:
+        raise KeyError("usage")
+
+    monkeypatch.setattr(driver_records.token_cost, "episode_cost", broken)
+    log = tmp_path / "claude.log"
+    assert driver_records.cost_breakdown(log) == {}
+    (line,) = capsys.readouterr().err.splitlines()
+    assert str(log) in line
+    assert "KeyError('usage')" in line
+
+
 # the watcher, against a real process
 
 #: A stand-in agent: writes its transcript to stdout the way claude does, then refuses to exit.

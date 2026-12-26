@@ -17,9 +17,7 @@ __all__ = [
     "arg_entry",
     "emit_binding",
     "emit_pluto_binding",
-    "ptr_kind_",
     "read_binding",
-    "scalar_kind_",
 ]
 
 
@@ -57,16 +55,6 @@ def write_binding(binding: BindingFile, out_path: pathlib.Path) -> None:
     write_atomic(out_path, binding.model_dump_json(indent=2, exclude_none=True).encode())
 
 
-def ptr_kind_(dtype: str) -> str:
-    """binding pointer ``kind`` for ``dtype`` from the single dtype registry."""
-    return dtypes.ptr_kind(dtype)
-
-
-def scalar_kind_(dtype: str) -> str:
-    """binding scalar ``kind`` for ``dtype`` from the single dtype registry."""
-    return dtypes.scalar_kind(dtype)
-
-
 def arg_entry(
     name: str,
     sym_by_name: dict[str, SymbolDesc],
@@ -75,11 +63,11 @@ def arg_entry(
 ) -> BindingArg:
     """One binding entry, classified from the IR."""
     if name in sym_by_name:
-        return BindingArg(name=name, kind=scalar_kind_("int"))  # int64 (canonical)
+        return BindingArg(name=name, kind=dtypes.scalar_kind("int"))  # int64 (canonical)
     if name in arr_by_name:
         arr = arr_by_name[name]
-        return BindingArg(name=name, kind=ptr_kind_(arr.dtype), shape=[str(extent) for extent in arr.shape])
-    return BindingArg(name=name, kind=scalar_kind_(sca_by_name[name].dtype))
+        return BindingArg(name=name, kind=dtypes.ptr_kind(arr.dtype), shape=[str(extent) for extent in arr.shape])
+    return BindingArg(name=name, kind=dtypes.scalar_kind(sca_by_name[name].dtype))
 
 
 def emit_binding(

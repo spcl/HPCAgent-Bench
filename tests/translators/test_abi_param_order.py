@@ -17,12 +17,6 @@ def kir_(short: str) -> KernelIR:
     return kir_for(short, do_lower=True)
 
 
-def abi_expected(kir: KernelIR) -> list[str]:
-    refs = sorted(a.name for a in kir.arrays)
-    scalars = sorted([s.name for s in kir.symbols] + [s.name for s in kir.scalars])
-    return refs + scalars
-
-
 def test_signature_and_binding_agree_with_param_order() -> None:
     # The emitted C signature, the binding JSON, and param_order must all be the same ABI order (else the positional
     # ctypes call is permuted).

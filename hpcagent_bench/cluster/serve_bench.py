@@ -22,11 +22,12 @@ from collections.abc import Sequence
 from typing import Any
 
 import httpx
+import pydantic
 
 from hpcagent_bench import paths
 from hpcagent_bench.cluster import env_spec, serve_guard
 
-__all__ = ["MAX_JOBS", "main", "report_name", "summarize"]
+__all__ = ["MAX_JOBS", "FailedTurn", "Report", "Turn", "main", "report_name", "summarize"]
 
 #: Configurations one ``serve-bench submit`` call submits (no sbatch spam).
 MAX_JOBS = 3
@@ -113,7 +114,81 @@ TURN_TOKENS = 1500
 OUTPUT_TOKENS = 400
 #: Agents of one pipeline start over this many seconds, as the agents of a job do not send their first prompt together.
 STAGGER_SECONDS = 60.0
-type Record = dict[str, Any]
+
+
+class Turn(pydantic.BaseModel):
+    """One answered turn; times in seconds, ``start`` on the monotonic clock."""
+
+    model_config = pydantic.ConfigDict(frozen=True)
+
+    agent: int
+    turn: int
+    start: float
+    ttft: float
+    latency: float
+    prompt: int
+    cached: int
+    output: int
+    finished_in_phase: int
+
+
+class FailedTurn(pydantic.BaseModel):
+    """One turn the server failed, and why."""
+
+    model_config = pydantic.ConfigDict(frozen=True)
+
+    agent: int
+    turn: int
+    start: float
+    error: int = 1
+    what: str
+
+
+class Summary(pydantic.BaseModel):
+    """One phase's figures."""
+
+    model_config = pydantic.ConfigDict(frozen=True)
+
+    concurrency: int
+    seconds: float
+    requests: int
+    errors: int
+    output_tok_s: float
+    per_agent_output_tok_s: float
+    decode_tok_s_median: float
+    ttft_p50: float
+    ttft_p90: float
+    cache_hit: float
+    mean_prompt_tokens: int
+
+
+class Phase(pydantic.BaseModel):
+    """The load at one concurrency."""
+
+    summary: Summary
+    records: list[Turn | FailedTurn]
+
+
+class Load(pydantic.BaseModel):
+    """The shape of the load."""
+
+    prefix_tokens: int
+    turn_tokens: int
+    output_tokens: int
+    seconds: int | float
+
+
+class Report(pydantic.BaseModel):
+    """``bench-<name>.json``."""
+
+    config: str
+    server_args: str
+    api_up_s: int
+    kv_pool_tokens: int | None
+    kv_floor_tokens: int | None
+    kv_guard: str
+    load: Load
+    phases: list[Phase] = []
 
 
 def report_name(name: str) -> str:
@@ -127,7 +202,7 @@ def text(rng: random.Random, tokens: int) -> str:
 
 
 async def conversation(
-    client: httpx.AsyncClient, args: argparse.Namespace, agent: int, stop_at: float, records: list[Record]
+    client: httpx.AsyncClient, args: argparse.Namespace, agent: int, stop_at: float, records: list[Turn | FailedTurn]
 ) -> None:
     """Run one synthetic agent's multi-turn conversation until ``stop_at``, appending a record per turn."""
     rng = random.Random(1000 * args.seed_base + agent)
@@ -146,7 +221,7 @@ async def conversation(
         }
         start = time.monotonic()
         first = 0.0
-        usage: Record = {}
+        usage: dict[str, Any] = {}
         pieces: list[str] = []
         try:
             async with client.stream("POST", f"{args.base}/v1/chat/completions", json=body) as reply:
@@ -163,23 +238,23 @@ async def conversation(
                             first = time.monotonic()
                         pieces.append(piece)
         except (httpx.HTTPError, json.JSONDecodeError) as exc:
-            records.append({"agent": agent, "turn": turn, "start": start, "error": 1, "what": repr(exc)[:200]})
+            records.append(FailedTurn(agent=agent, turn=turn, start=start, what=repr(exc)[:200]))
             await asyncio.sleep(5)
             continue
         end = time.monotonic()
         details = usage.get("prompt_tokens_details") or {}
         records.append(
-            {
-                "agent": agent,
-                "turn": turn,
-                "start": start,
-                "ttft": (first or end) - start,
-                "latency": end - start,
-                "prompt": usage.get("prompt_tokens", 0),
-                "cached": details.get("cached_tokens", 0),
-                "output": usage.get("completion_tokens", 0),
-                "finished_in_phase": int(end <= stop_at),
-            }
+            Turn(
+                agent=agent,
+                turn=turn,
+                start=start,
+                ttft=(first or end) - start,
+                latency=end - start,
+                prompt=usage.get("prompt_tokens", 0),
+                cached=details.get("cached_tokens", 0),
+                output=usage.get("completion_tokens", 0),
+                finished_in_phase=int(end <= stop_at),
+            )
         )
         messages.append({"role": "assistant", "content": "".join(pieces)[: OUTPUT_TOKENS * 4]})
         turn += 1
@@ -190,31 +265,31 @@ def percentile(values: list[float], q: float) -> float:
     return values[min(len(values) - 1, int(q * len(values)))] if values else 0.0
 
 
-def summarize(records: list[Record], seconds: float, concurrency: int) -> dict[str, float]:
+def summarize(records: Sequence[Turn | FailedTurn], seconds: float, concurrency: int) -> Summary:
     """One phase's figures: throughput in total and per agent, decode speed, time to first token, cache hit rate."""
-    ok = [r for r in records if not r.get("error")]
-    out = sum(r["output"] for r in ok)
-    decode = [r["output"] / (r["latency"] - r["ttft"]) for r in ok if r["latency"] > r["ttft"] and r["output"]]
-    ttft = sorted(r["ttft"] for r in ok)
-    prompt = sum(r["prompt"] for r in ok)
-    return {
-        "concurrency": concurrency,
-        "seconds": round(seconds, 1),
-        "requests": len(ok),
-        "errors": len(records) - len(ok),
-        "output_tok_s": round(out / seconds, 1),
-        "per_agent_output_tok_s": round(out / seconds / concurrency, 2),
-        "decode_tok_s_median": round(statistics.median(decode), 2) if decode else 0.0,
-        "ttft_p50": round(percentile(ttft, 0.5), 2),
-        "ttft_p90": round(percentile(ttft, 0.9), 2),
-        "cache_hit": round(sum(r["cached"] for r in ok) / prompt, 3) if prompt else 0.0,
-        "mean_prompt_tokens": round(prompt / len(ok)) if ok else 0,
-    }
+    ok = [r for r in records if isinstance(r, Turn)]
+    out = sum(r.output for r in ok)
+    decode = [r.output / (r.latency - r.ttft) for r in ok if r.latency > r.ttft and r.output]
+    ttft = sorted(r.ttft for r in ok)
+    prompt = sum(r.prompt for r in ok)
+    return Summary(
+        concurrency=concurrency,
+        seconds=round(seconds, 1),
+        requests=len(ok),
+        errors=len(records) - len(ok),
+        output_tok_s=round(out / seconds, 1),
+        per_agent_output_tok_s=round(out / seconds / concurrency, 2),
+        decode_tok_s_median=round(statistics.median(decode), 2) if decode else 0.0,
+        ttft_p50=round(percentile(ttft, 0.5), 2),
+        ttft_p90=round(percentile(ttft, 0.9), 2),
+        cache_hit=round(sum(r.cached for r in ok) / prompt, 3) if prompt else 0.0,
+        mean_prompt_tokens=round(prompt / len(ok)) if ok else 0,
+    )
 
 
-async def phase(args: argparse.Namespace, concurrency: int) -> dict[str, Any]:
+async def phase(args: argparse.Namespace, concurrency: int) -> Phase:
     """Run ``concurrency`` conversations for the phase's duration and summarize them."""
-    records: list[Record] = []
+    records: list[Turn | FailedTurn] = []
     limits = httpx.Limits(max_connections=concurrency + 8, max_keepalive_connections=concurrency + 8)
     async with httpx.AsyncClient(timeout=httpx.Timeout(3600, connect=30), limits=limits) as client:
         begin = time.monotonic()
@@ -226,7 +301,7 @@ async def phase(args: argparse.Namespace, concurrency: int) -> dict[str, Any]:
 
         await asyncio.gather(*(delayed(agent) for agent in range(concurrency)))
         elapsed = time.monotonic() - begin
-    return {"summary": summarize(records, elapsed, concurrency), "records": records}
+    return Phase(summary=summarize(records, elapsed, concurrency), records=records)
 
 
 def run(args: argparse.Namespace) -> int:
@@ -235,30 +310,29 @@ def run(args: argparse.Namespace) -> int:
     env = env_spec.assignments(args.run_dir / "serve.env")
     logs = sorted(args.run_dir.glob("server-*.log"))
     guard = serve_guard.check(env, logs, args.run_dir)
-    report: dict[str, Any] = {
-        "config": args.name,
-        "server_args": env.get("SGLANG_EXTRA_ARGS", ""),
-        "api_up_s": args.api_up_s,
-        "kv_pool_tokens": guard.pool,
-        "kv_floor_tokens": guard.floor,
-        "kv_guard": guard.message,
-        "load": {
-            "prefix_tokens": args.prefix_tokens,
-            "turn_tokens": TURN_TOKENS,
-            "output_tokens": OUTPUT_TOKENS,
-            "seconds": args.seconds,
-        },
-        "phases": [],
-    }
+    report = Report(
+        config=args.name,
+        server_args=env.get("SGLANG_EXTRA_ARGS", ""),
+        api_up_s=args.api_up_s,
+        kv_pool_tokens=guard.pool,
+        kv_floor_tokens=guard.floor,
+        kv_guard=guard.message,
+        load=Load(
+            prefix_tokens=args.prefix_tokens,
+            turn_tokens=TURN_TOKENS,
+            output_tokens=OUTPUT_TOKENS,
+            seconds=args.seconds,
+        ),
+    )
     target = args.run_dir / report_name(args.name)
     for concurrency in args.concurrency:
         args.seed_base = concurrency
         result = asyncio.run(phase(args, concurrency))
-        print(json.dumps(result["summary"]), flush=True)
-        report["phases"].append(result)
-        target.write_text(json.dumps(report), encoding="utf-8")
-    if not report["phases"]:
-        target.write_text(json.dumps(report), encoding="utf-8")
+        print(json.dumps(result.summary.model_dump()), flush=True)
+        report.phases.append(result)
+        target.write_text(json.dumps(report.model_dump()), encoding="utf-8")
+    if not report.phases:
+        target.write_text(json.dumps(report.model_dump()), encoding="utf-8")
     return 0
 
 
@@ -269,13 +343,13 @@ def table(reports: Sequence[pathlib.Path]) -> str:
         "|---|---|---|---|---|---|---|---|---|",
     ]
     for path in reports:
-        report = json.loads(path.read_text(encoding="utf-8"))
-        for phase_ in report["phases"]:
-            s = phase_["summary"]
+        report = Report.model_validate_json(path.read_bytes())
+        for loaded in report.phases:
+            s = loaded.summary
             rows.append(
-                f"| {report['config']} | {report['kv_pool_tokens']} | {report['api_up_s']} | {s['concurrency']} | "
-                f"{s['per_agent_output_tok_s']} | {s['output_tok_s']} | {s['cache_hit']:.0%} | "
-                f"{s['ttft_p50']}/{s['ttft_p90']} s | {s['errors']} |"
+                f"| {report.config} | {report.kv_pool_tokens} | {report.api_up_s} | {s.concurrency} | "
+                f"{s.per_agent_output_tok_s} | {s.output_tok_s} | {s.cache_hit:.0%} | "
+                f"{s.ttft_p50}/{s.ttft_p90} s | {s.errors} |"
             )
     return "\n".join(rows)
 

@@ -15,7 +15,6 @@ umbrella instance, whose run id is no Slurm job id) from its own nodes' monitor 
 import collections
 import csv
 import datetime
-import os
 import pathlib
 import re
 import statistics
@@ -26,6 +25,7 @@ from typing import NamedTuple
 from pydantic import BaseModel, ConfigDict, TypeAdapter
 
 from hpcagent_bench import run_layout
+from hpcagent_bench.cache_files import write_atomic
 from hpcagent_bench.cluster import monitor_report
 from hpcagent_bench.cluster.inference_service import (
     EndpointProvenance,
@@ -128,11 +128,11 @@ def launch_stamp(run_dir: pathlib.Path) -> LaunchStamp | None:
 
 
 def write_launch_stamp(run_dir: pathlib.Path, stamp: LaunchStamp) -> None:
-    """Write ``stamp`` as the launch stamp of ``run_dir``, whole then renamed, so a reader never sees half of it."""
-    path = run_dir / run_layout.LAUNCH_STAMP_NAME
-    partial = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-    partial.write_text(stamp.model_dump_json() + "\n", encoding="utf-8")
-    partial.replace(path)
+    """Write ``stamp`` as the launch stamp of ``run_dir``, whole then renamed, so a reader never sees half of it.
+    ``run_dir`` must exist."""
+    if not run_dir.is_dir():
+        raise FileNotFoundError(f"no run folder {run_dir}")
+    write_atomic(run_dir / run_layout.LAUNCH_STAMP_NAME, (stamp.model_dump_json() + "\n").encode())
 
 
 class NodeHours(NamedTuple):
