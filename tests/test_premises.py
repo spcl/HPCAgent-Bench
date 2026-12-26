@@ -783,9 +783,19 @@ def test_a_rerun_grades_judge_faults_again(tmp_path: pathlib.Path) -> None:
     """Reproducer: a judge-faulted verdict (the baseline lost its references) counted as done, so a rerun never
     graded that answer."""
     out = tmp_path / "v.jsonl"
-    rows = [{"db": "r.db", "grade_id": 1, "status": "graded"}, {"db": "r.db", "grade_id": 2, "status": "error"}]
+    rows = [
+        {
+            "db": "r.db", "grade_id": grade_id, "episode_id": "e", "setup": "s", "kernel": "k", "premise_given": "",
+            "premises": "violated", "status": status, "build_ok": 1, "correct": 0, "reason": None, "detail": None,
+            "speedup": 0.0,
+        }
+        for grade_id, status in ((1, "graded"), (2, "error"))
+    ]  # fmt: skip
     out.write_text("".join(json.dumps(row) + "\n" for row in rows))
     assert premise_regrade.read_done(out) == {("r.db", 1)}
+    # A line is written with the keys, their order and the values earlier files have.
+    assert [premise_regrade.Verdict.model_validate(row).model_dump() for row in rows] == rows
+    assert list(premise_regrade.Verdict.model_validate(rows[0]).model_dump()) == list(rows[0])
 
 
 def test_the_cli_forwards_regrade_premises(monkeypatch: pytest.MonkeyPatch) -> None:

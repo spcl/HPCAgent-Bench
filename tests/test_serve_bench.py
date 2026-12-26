@@ -15,15 +15,19 @@ import pytest
 from hpcagent_bench.cluster import env_spec, serve_bench
 
 
-def record(ttft: float, latency: float, output: int, prompt: int, cached: int, **extra: int) -> dict[str, float]:
-    return {"ttft": ttft, "latency": latency, "output": output, "prompt": prompt, "cached": cached} | extra  # type: ignore[return-value]
+def record(ttft: float, latency: float, output: int, prompt: int, cached: int) -> serve_bench.Turn:
+    return serve_bench.Turn(
+        agent=0, turn=0, start=0.0, ttft=ttft, latency=latency, output=output, prompt=prompt, cached=cached,
+        finished_in_phase=1,
+    )  # fmt: skip
 
 
 def test_summarize_reports_throughput_decode_ttft_and_cache_hit() -> None:
-    records = [record(1.0, 11.0, 100, 1000, 900), record(3.0, 13.0, 100, 1000, 700), {"error": 1}]  # type: ignore[list-item]
+    failed = serve_bench.FailedTurn(agent=0, turn=1, start=0.0, what="refused")
+    records = [record(1.0, 11.0, 100, 1000, 900), record(3.0, 13.0, 100, 1000, 700), failed]
     s = serve_bench.summarize(records, seconds=10.0, concurrency=2)
-    assert (s["requests"], s["errors"], s["output_tok_s"], s["per_agent_output_tok_s"]) == (2, 1, 20.0, 10.0)
-    assert (s["decode_tok_s_median"], s["ttft_p50"], s["cache_hit"], s["mean_prompt_tokens"]) == (10.0, 3.0, 0.8, 1000)
+    assert (s.requests, s.errors, s.output_tok_s, s.per_agent_output_tok_s) == (2, 1, 20.0, 10.0)
+    assert (s.decode_tok_s_median, s.ttft_p50, s.cache_hit, s.mean_prompt_tokens) == (10.0, 3.0, 0.8, 1000)
 
 
 class Stub(http.server.BaseHTTPRequestHandler):
@@ -63,6 +67,28 @@ def test_run_writes_a_report_with_the_phases_the_pool_and_the_guards_verdict(tmp
     assert phase["summary"]["concurrency"] == 2 and phase["summary"]["requests"] >= 1
     assert phase["summary"]["cache_hit"] == 0.9
     assert "| cfg | 211200 | 12 | 2 |" in serve_bench.table([tmp_path / serve_bench.report_name("cfg")])
+
+
+def test_a_report_keeps_the_layout_earlier_reports_have() -> None:
+    summary = {
+        "concurrency": 2, "seconds": 10.0, "requests": 1, "errors": 1, "output_tok_s": 20.0,
+        "per_agent_output_tok_s": 10.0, "decode_tok_s_median": 10.0, "ttft_p50": 3.0, "ttft_p90": 3.0,
+        "cache_hit": 0.8, "mean_prompt_tokens": 1000,
+    }  # fmt: skip
+    answered = {
+        "agent": 0, "turn": 0, "start": 1.5, "ttft": 0.5, "latency": 2.5, "prompt": 100, "cached": 90, "output": 4,
+        "finished_in_phase": 1,
+    }  # fmt: skip
+    failed = {"agent": 1, "turn": 0, "start": 1.5, "error": 1, "what": "ConnectError('refused')"}
+    earlier = json.dumps(
+        {
+            "config": "cfg", "server_args": "", "api_up_s": 12, "kv_pool_tokens": None, "kv_floor_tokens": None,
+            "kv_guard": "no guard",
+            "load": {"prefix_tokens": 50, "turn_tokens": 1500, "output_tokens": 400, "seconds": 900},
+            "phases": [{"summary": summary, "records": [answered, failed]}],
+        }
+    )  # fmt: skip
+    assert json.dumps(serve_bench.Report.model_validate_json(earlier).model_dump()) == earlier
 
 
 def test_submit_takes_one_to_three_configs(monkeypatch: pytest.MonkeyPatch) -> None:
