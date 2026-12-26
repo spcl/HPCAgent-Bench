@@ -403,16 +403,19 @@ def single_node_place_refusal(
         and task.residency is not Residency.DEVICE
     ):
         return f"{task.kernel} is graded {task.residency.text}: place on device needs a device-resident grade"
+    # A name the kernel's signature lacks is one an earlier zip or unzip made.
+    own = {arg.name for arg in binding_from_spec(spec).pointers}
+    if made := sorted({op.array for op in requests.operations if isinstance(op, Place)} - own):
+        return (
+            f"place of {made}, which the request makes by a zip or an unzip, is not implemented: place a kernel array"
+        )
     if not host or task.residency is not Residency.DEVICE:
         return None
     sparse = sorted(host & {group.logical for group in binding_from_spec(spec).packed})
     if sparse:
         return f"place of the sparse arrays {sparse} on one node is not implemented: a sparse array stays on the device"
-    # A name the kernel's signature lacks is one an earlier zip or unzip made.
-    made = host - {arg.name for arg in binding_from_spec(spec).pointers}
     converted = sorted(
-        made
-        | host
+        host
         & {
             name
             for op in operations

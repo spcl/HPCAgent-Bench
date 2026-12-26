@@ -136,7 +136,7 @@ def test_the_migrated_copy_takes_a_triton_gpu_grade_and_keeps_its_rows_and_index
 
 def test_a_migrated_v1_2_0_file_takes_the_complex_request_kinds(tmp_path: pathlib.Path) -> None:
     """The release's ``grade_requests`` CHECK lists neither kind, and a copy that kept it could record no such grade."""
-    ((table, old, new),) = migrate.WIDENED[46]
+    ((table, old, new),) = migrate.WIDENED[47]
     source = old_file(tmp_path / "old.db", 43)
     insert = "INSERT INTO grade_requests (grade_id, position, kind) SELECT id, ?, ? FROM grades"
     with contextlib.closing(sqlite3.connect(source)) as conn:

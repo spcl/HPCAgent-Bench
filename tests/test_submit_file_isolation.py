@@ -178,7 +178,7 @@ def run_submit_setup_job_probe(
     call's argv, and return (the agent job's argv, submit_setup_job's own stdout line for it, the argv of every
     other sbatch call)."""
     env_file = tmp_path / ".env.some-setup"
-    env_file.write_text("INFERENCE_NODES=2\nAGENT_NODES=1\nJUDGE_NODES=1\n" + env_text)
+    env_file.write_text("INFERENCE_NODES=2\nAGENT_NODES=1\nAGENTS_PER_NODE=40\nJUDGE_NODES=1\n" + env_text)
     calls = tmp_path / "sbatch-calls"
     calls.mkdir()
     bash_stub(
@@ -270,7 +270,7 @@ def test_the_fused_job_runs_every_setup_on_one_allocation_and_packs_its_runs(tmp
     as long as the longer, after the prep jobs; each line waits for its own whole wall clock."""
     for name, nodes in (("a", 1), ("b", 2)):
         (tmp_path / f".env.{name}").write_text(
-            f"INFERENCE_NODES={nodes}\nAGENT_NODES=1\nJUDGE_NODES=1\nRUN_ROOT=${{SCRATCH:?}}/runs/exp\n"
+            f"INFERENCE_NODES={nodes}\nAGENT_NODES=1\nAGENTS_PER_NODE=40\nJUDGE_NODES=1\nRUN_ROOT=${{SCRATCH:?}}/runs/exp\n"
         )
     calls = tmp_path / "sbatch-calls"
     calls.mkdir()
@@ -329,7 +329,7 @@ def plan_probe(tmp_path: pathlib.Path, body: str) -> subprocess.CompletedProcess
     """Two staged setups, and a plan_fused call in a sourced submit_common.sh."""
     for name, nodes in (("a", 1), ("b", 2)):
         (tmp_path / f".env.{name}").write_text(
-            f"INFERENCE_NODES={nodes}\nAGENT_NODES=1\nJUDGE_NODES=1\nRUN_ROOT=${{SCRATCH:?}}/runs/exp\n"
+            f"INFERENCE_NODES={nodes}\nAGENT_NODES=1\nAGENTS_PER_NODE=40\nJUDGE_NODES=1\nRUN_ROOT=${{SCRATCH:?}}/runs/exp\n"
         )
     probe = tmp_path / "plan-probe.sh"
     probe.write_text(

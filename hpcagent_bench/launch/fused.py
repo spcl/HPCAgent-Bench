@@ -33,7 +33,7 @@ import subprocess
 import sys
 import time
 
-from hpcagent_bench.cluster.fused_schema import INTENDED_NOTES
+from hpcagent_bench.cluster import fused_health
 from hpcagent_bench.launch import model, procs, slurm
 
 __all__ = ["CONFIG_NAME", "Launcher", "QueuedLine", "main", "parse_line"]
@@ -136,7 +136,7 @@ class Launcher:
         "env",
         "event_failed",
         "events",
-        "failures",
+        "recorded",
         "free",
         "hold_nodes",
         "idle_since",
@@ -172,6 +172,8 @@ class Launcher:
         self.events = self.logs / f"events{tag}.jsonl"
         self.state = self.logs / f"state{tag}.json"
         self.event_failed = False
+        #: Every event of this launcher, as written to its log.
+        self.recorded: list[dict[str, str]] = []
         # A step launcher on FUSED_NODES does not own or release its nodes.
         self.auto_free = not env.get("FUSED_NODES")
         self.batch_host = env.get("SLURMD_NODENAME") or socket.gethostname().split(".")[0]
@@ -195,8 +197,6 @@ class Launcher:
                 self.env.pop(f"SLURM_CPU_BIND{name}", None)
         #: The lines that never started.
         self.dropped: list[str] = []
-        #: The lines whose latest run failed: a later run of the name, or one that supersedes it, clears it.
-        self.failures: set[str] = set()
         #: The @serve templates (pool -> line), started by fill and reassign, never queued.
         self.templates: dict[str, QueuedLine] = {}
         self.serve_count: dict[str, int] = {}
@@ -224,6 +224,7 @@ class Launcher:
 
     def event(self, what: str, /, **fields: str) -> None:
         record = {"t": stamp(), "job": os.environ.get("SLURM_JOB_ID", ""), "event": what, **fields}
+        self.recorded.append(record)
         try:
             with self.events.open("a", encoding="utf-8") as handle:
                 handle.write(json.dumps(record) + "\n")
@@ -514,7 +515,9 @@ class Launcher:
             return
         pending, self.queue = self.queue, []
         for position, line in enumerate(pending):
-            if lost := [name for name in line.names("FUSED_AFTER") if name in self.dropped and name not in self.ended]:
+            # A dropped line may be queued again under its name: its dependents wait for that one.
+            alive = {run.name for run in self.runs} | {one.name for one in (*pending[position + 1 :], *self.queue)}
+            if lost := sorted(set(line.names("FUSED_AFTER")) & set(self.dropped) - self.ended - alive):
                 self.drop_line(line.name, "after-dropped", f"it waits for {','.join(lost)}, which never started")
                 continue
             floor = line.exports.get("FUSED_LINE_MIN_LEFT", "")
@@ -614,10 +617,6 @@ class Launcher:
                 note = "stopped"
             self.event("end", name=run.name, run_id=run.run_id, status=str(status), note=note, nodes=nodes)
             self.ended.add(run.name)
-            if status and not run.retired and note not in INTENDED_NOTES:
-                self.failures.add(run.name)
-            else:
-                self.failures -= {run.name, *run.line.names("FUSED_SUPERSEDES")}
             # Remove a killed server's pool file so no setup stripes onto it.
             if run.server_pool:
                 pathlib.Path(run.server_pool, "servers", f"{run.run_id}.json").unlink(missing_ok=True)
@@ -649,7 +648,11 @@ class Launcher:
             complain(f"{len(self.dropped)} line(s) never started")
         if self.event_failed:
             complain("an event or state write failed")
-        return int(bool(self.failures or self.dropped or self.event_failed))
+        # The one rule of ``hpcagent-bench health``: a line's latest run counts, and a run that replaced it clears it.
+        problems = fused_health.line_problems(self.recorded)
+        for problem in problems:
+            complain(problem.text)
+        return int(bool(problems or self.event_failed))
 
 
 def pool_demand(report: pathlib.Path) -> int:

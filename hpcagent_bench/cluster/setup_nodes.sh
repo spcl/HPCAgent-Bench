@@ -47,7 +47,7 @@ setup_nodes() {
     source="$(env_grep "${env_file}" '^INFERENCE_SOURCE=\K\S+')" || return 2
     [[ "${source}" =~ ^(node)?$ ]] || per_pipeline=""
     per_node="$(env_number "${env_file}" AGENTS_PER_NODE)"
-    [[ -z "${per_pipeline}" || -n "${per_node}" ]] || { echo "setup_nodes: ${env_file##*/}: AGENTS_PER_NODE is unset: set agent.workers" >&2; return 2; }
+    [[ "${agent:-1}" == 0 || -n "${per_node}" ]] || { echo "setup_nodes: ${env_file##*/}: AGENTS_PER_NODE is unset: set agent.workers" >&2; return 2; }
     if [[ -n "${per_pipeline}" ]] && (( ${agent:-1} * per_node > ${replicas:-1} * per_pipeline )); then
         echo "setup_nodes: ${env_file##*/}: AGENT_NODES=${agent:-1} x AGENTS_PER_NODE=${per_node} agents need" \
             "$(( (${agent:-1} * per_node + per_pipeline - 1) / per_pipeline )) pipelines of ${per_pipeline}:" \

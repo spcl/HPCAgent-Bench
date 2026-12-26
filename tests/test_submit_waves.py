@@ -128,7 +128,7 @@ def submit_three_setups(tmp_path: pathlib.Path, **env: str) -> subprocess.Comple
     """submit_waves over three 4-node setups ``s1 s2 s3`` under MAX_NODES=8 after job 77, with the chain stub."""
     bash_stub(tmp_path / "bin", "sbatch", CHAIN_SBATCH)
     for name in ("s1", "s2", "s3"):
-        (tmp_path / f".env.{name}").write_text("INFERENCE_NODES=2\nAGENT_NODES=1\nJUDGE_NODES=1\n")
+        (tmp_path / f".env.{name}").write_text("INFERENCE_NODES=2\nAGENT_NODES=1\nAGENTS_PER_NODE=40\nJUDGE_NODES=1\n")
     return run_bash(
         tmp_path,
         "WAVE_ENVS=(.env.s1 .env.s2 .env.s3) WAVE_SETUPS=(s1 s2 s3) WAVE_WALLTIMES=(01:00:00 01:00:00 01:00:00)\n"

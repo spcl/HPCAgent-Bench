@@ -702,9 +702,9 @@ def test_every_pipeline_serves_from_its_first_node(nodes: str, replicas: str, mo
 @pytest.mark.parametrize(
     ("env", "nodes"),
     [
-        ("INFERENCE_NODES=8\nINFERENCE_REPLICAS=2\nAGENT_NODES=1\nJUDGE_NODES=1\n", "10"),
-        ("INFERENCE_NODES=4\nAGENT_NODES=1\nJUDGE_NODES=1\n", "6"),
-        ("INFERENCE_NODES=8\nINFERENCE_REPLICAS=3\nAGENT_NODES=1\nJUDGE_NODES=1\n", ""),
+        ("INFERENCE_NODES=8\nINFERENCE_REPLICAS=2\nAGENT_NODES=1\nAGENTS_PER_NODE=40\nJUDGE_NODES=1\n", "10"),
+        ("INFERENCE_NODES=4\nAGENT_NODES=1\nAGENTS_PER_NODE=40\nJUDGE_NODES=1\n", "6"),
+        ("INFERENCE_NODES=8\nINFERENCE_REPLICAS=3\nAGENT_NODES=1\nAGENTS_PER_NODE=40\nJUDGE_NODES=1\n", ""),
         ("INFERENCE_NODES=2\nINFERENCE_MODE=replicas\nINFERENCE_REPLICAS=2\n", ""),
     ],
 )
@@ -741,7 +741,7 @@ def test_staging_counts_a_repeated_key_as_the_job_sourcing_the_env_does(tmp_path
     """services.sbatch sources the env, so the LAST assignment of a key is the job's: a staged node count read from
     an earlier one would allocate a job that refuses to start."""
     staged = tmp_path / ".env.some-setup"
-    staged.write_text("INFERENCE_NODES=2\nAGENT_NODES=3\nJUDGE_NODES=1\nAGENT_NODES=1\n")
+    staged.write_text("INFERENCE_NODES=2\nAGENT_NODES=3\nAGENTS_PER_NODE=40\nJUDGE_NODES=1\nAGENT_NODES=1\n")
     done = bash(f"set -euo pipefail\n. {CLUSTER / 'setup_nodes.sh'}\nsetup_nodes {staged}")
     assert (done.returncode, done.stdout.strip()) == (0, "4"), done.stderr
 
@@ -999,6 +999,41 @@ def test_a_line_waiting_for_a_dropped_one_is_dropped_too(tmp_path: pathlib.Path)
     events = fused_health.read_events(tmp_path / "logs")
     dropped = {event["name"]: event["reason"] for event in events if event["event"] == "dropped"}
     assert dropped == {"a": "bad-line-min-left", "b": "after-dropped"}
+
+
+def test_a_line_waits_for_a_dropped_one_that_is_queued_again(tmp_path: pathlib.Path) -> None:
+    instances = tmp_path / "instances.txt"
+    instances.write_text(
+        f"a 1 {tmp_path} KIND=command FUSED_LINE_MIN_LEFT=soon -- true\n"
+        f"a 1 {tmp_path} KIND=command -- sleep 1\n"
+        f"b 1 {tmp_path} KIND=command FUSED_AFTER=a -- true\n"
+    )
+    done = run_launcher(instances, fused_stubs(tmp_path))
+    assert done.returncode == 0, done.stdout + done.stderr
+    ends = [event["name"] for event in fused_health.read_events(tmp_path / "logs") if event["event"] == "end"]
+    assert ends == ["a", "b"]
+
+
+@pytest.mark.parametrize(
+    ("second", "status"),
+    [("old 1 {at} KIND=command -- false", 1), ("new 1 {at} KIND=command FUSED_SUPERSEDES=old -- true", 0)],
+    ids=["its-newer-run-failed", "replaced-while-it-ran"],
+)
+def test_the_end_of_an_older_run_does_not_decide_the_job(tmp_path: pathlib.Path, second: str, status: int) -> None:
+    """The older run of ``old`` ends last: it hides no failure of the newer one, and its own end counts no more once a
+    line that replaced it has succeeded."""
+    script = tmp_path / "older.sh"
+    script.write_text(f"sleep 3\n{'true' if status else 'false'}\n")
+    instances = tmp_path / "instances.txt"
+    instances.write_text(
+        f"old 1 {tmp_path} KIND=command -- bash {script}\nwait 1 {tmp_path} KIND=command -- sleep 1.2\n"
+        + second.format(at=tmp_path).replace("KIND=command", "KIND=command FUSED_AFTER=wait")
+        + "\n"
+    )
+    done = run_launcher(instances, fused_stubs(tmp_path))
+    ends = [event["name"] for event in fused_health.read_events(tmp_path / "logs") if event["event"] == "end"]
+    assert ends[-1] == "old", ends
+    assert done.returncode == status, done.stdout + done.stderr
 
 
 def test_launchers_of_one_job_never_get_the_same_run_id(tmp_path: pathlib.Path) -> None:
