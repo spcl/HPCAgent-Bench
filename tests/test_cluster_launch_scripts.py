@@ -480,7 +480,7 @@ def test_a_fused_runs_helper_steps_stay_on_its_own_nodes(
 @pytest.mark.parametrize(("left_s", "stopped"), [(600, True), (7200, False)])
 def test_the_job_stops_its_agents_a_reserve_before_its_end(left_s: int, stopped: bool) -> None:
     """The time limit kills every step KillWait after its TERM, before the records, grading and merge; the job's own
-    watch reads its end from squeue and, once it is within JOB_END_RESERVE_SECONDS, stops the agent step."""
+    watch reads its end from squeue and, once it is within half an hour, stops the agent step."""
     watch = lines_between(CLUSTER / "run_cluster.sh", "job_end_watch() {", "}")
     stubs = (
         f'squeue() {{ date -d "@$(( $(date +%s) + {left_s} ))" "+%Y-%m-%dT%H:%M:%S"; }}\n'
@@ -704,7 +704,7 @@ def test_every_pipeline_serves_from_its_first_node(nodes: str, replicas: str, mo
         ("INFERENCE_NODES=8\nINFERENCE_REPLICAS=2\nAGENT_NODES=1\nAGENTS_PER_NODE=40\nJUDGE_NODES=1\n", "10"),
         ("INFERENCE_NODES=4\nAGENT_NODES=1\nAGENTS_PER_NODE=40\nJUDGE_NODES=1\n", "6"),
         ("INFERENCE_NODES=8\nINFERENCE_REPLICAS=3\nAGENT_NODES=1\nAGENTS_PER_NODE=40\nJUDGE_NODES=1\n", ""),
-        ("INFERENCE_NODES=2\nINFERENCE_MODE=replicas\nINFERENCE_REPLICAS=2\n", ""),
+        ("INFERENCE_NODES=2\nINFERENCE_MODE=replicas\nINFERENCE_REPLICAS=2\nAGENT_NODES=1\nJUDGE_NODES=1\n", ""),
     ],
 )
 def test_staging_refuses_pipeline_replicas_that_do_not_divide_the_inference_nodes(
@@ -730,10 +730,33 @@ def test_staging_refuses_pipeline_replicas_that_do_not_divide_the_inference_node
 def test_staging_refuses_more_agents_than_the_pipelines_serve(tmp_path: pathlib.Path, env: str, nodes: str) -> None:
     """A pp model's AGENTS_PER_PIPELINE caps a setup's agents at INFERENCE_REPLICAS pipelines' worth (issue #193)."""
     staged = tmp_path / ".env.some-setup"
-    staged.write_text(env)
+    staged.write_text(f"{env}JUDGE_NODES=1\n")
     done = bash(f"set -euo pipefail\n. {CLUSTER / 'setup_nodes.sh'}\nsetup_nodes {staged}")
     assert (done.returncode, done.stdout.strip()) == ((0, nodes) if nodes else (2, ""))
     assert ("pipelines of 20" in done.stderr) is not bool(nodes)
+
+
+@pytest.mark.parametrize("missing", ["INFERENCE_NODES", "AGENT_NODES", "JUDGE_NODES"])
+def test_staging_refuses_an_env_without_a_node_count(tmp_path: pathlib.Path, missing: str) -> None:
+    staged = tmp_path / ".env.some-setup"
+    counts = [f"{key}=1" for key in ("INFERENCE_NODES", "AGENT_NODES", "JUDGE_NODES") if key != missing]
+    staged.write_text("\n".join([*counts, "AGENTS_PER_NODE=1"]) + "\n")
+    done = bash(f"set -euo pipefail\n. {CLUSTER / 'setup_nodes.sh'}\nsetup_nodes {staged}")
+    assert (done.returncode, done.stdout) == (2, "")
+    assert missing in done.stderr
+
+
+def test_the_agents_step_is_never_taken_for_the_batch_step() -> None:
+    """With one agent node and no inference node the batch step runs on the agents' node. Taken for the agents' step,
+    it was the batch shell that got the stop, and the run ended without grading or merging."""
+    text = (CLUSTER / "run_cluster.sh").read_text()
+    resolve = "resolve_step_id() {" + text.split("\nresolve_step_id() {", 1)[1].split("\n}\n", 1)[0] + "\n}\n"
+    stubs = (
+        'scontrol() { tr "," "\\n" <<<"$3"; }\n'
+        "squeue() { printf '%s\\n' '77.batch|n1' '77.extern|n1' '77.0|n2' '77.1|n1'; }\n"
+    )
+    done = bash(f"{stubs}{resolve}resolve_step_id n1", env={"SLURM_JOB_ID": "77"})
+    assert done.stdout.strip() == "77.1", done.stderr
 
 
 def test_staging_counts_a_repeated_key_as_the_job_sourcing_the_env_does(tmp_path: pathlib.Path) -> None:
@@ -1097,3 +1120,11 @@ def test_lang_device_marks_offload_setups_and_gpu_languages() -> None:
     assert bash(f"{source} cuda").stdout.strip() == "gpu"
     assert bash(f"{source} triton-device").stdout.strip() == "gpu"
     assert bash(f"{source} c", env={"OFFLOAD": "openmp"}).stdout.strip() == "gpu"
+
+
+def test_a_warning_beside_the_jobs_end_does_not_reach_its_arithmetic() -> None:
+    text = (CLUSTER / "run_cluster.sh").read_text()
+    read = "read_job_end() {" + text.split("\nread_job_end() {", 1)[1].split("\n}\n", 1)[0] + "\n}\n"
+    stub = "hpcagent_bench_site() { echo 'a warning' >&2; echo 4102444800; }\n"
+    done = bash(f"set -euo pipefail\n{stub}{read}read_job_end")
+    assert (done.returncode, done.stdout.strip()) == (0, "4102444800"), done.stderr

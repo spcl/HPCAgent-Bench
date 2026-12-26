@@ -265,7 +265,7 @@ What fails around a run stays with that run:
 - **The file system or the controller.** A round that hits an error is tried again at the next poll. With nothing
   running, the launcher gives up after 20 such rounds in a row.
 - **The job itself.** On SIGTERM the launcher starts nothing more, passes the signal to the runs and stays until they
-  have ended or Slurm kills the job. Each run stops its agents `JOB_END_RESERVE_SECONDS` (1800) before the time limit,
+  have ended or Slurm kills the job. Each run stops its agents 1800 s before the time limit,
   so it has merged by then.
 
 #### Job health

@@ -149,7 +149,7 @@ def seed_aiter(cache: pathlib.Path, arch: str) -> None:
 
 def short_shards(snapshot: pathlib.Path) -> list[str]:
     """The safetensors files whose size is not 8 + header + the last tensor's end: bytes still in flight or a
-    truncated download (job 807005: SGLang read shards snapshot_download had returned, "file not fully covered")."""
+    truncated download. ``snapshot_download`` returns such shards."""
     short = []
     for shard in sorted(snapshot.glob("*.safetensors")):
         with shard.open("rb") as stream:
