@@ -34,7 +34,7 @@ from hpcagent_agent.driver.token_cost import ATTEMPTS_NAME, attempt_ledger
 from hpcagent_agent.records import ArchiveWorker
 
 from hpcagent_bench import paths, run_layout
-from hpcagent_bench.cache_files import append_line, file_sha256
+from hpcagent_bench.cache_files import append_line, file_sha256, sync
 from hpcagent_bench.harness import episodes, results_db, sandbox, spent_ledger
 from hpcagent_bench.harness.episode_archives import EPISODE_JSON, LOGS, WORKER, IndexEntry, index
 from hpcagent_bench.harness.record_identity import LABEL, setup_of
@@ -660,8 +660,10 @@ def packed(
             (partial / transcripts.EXTRACT_NAME).write_bytes(extract)
         manifest = manifest_of(run_dir, episode, partial, planned)
         (partial / EPISODE_JSON).write_text(manifest.text(), encoding="utf-8")
+        settle(run_dir, partial)
         proven(run_dir, episode, partial, planned, removal=False)
         partial.rename(directory)
+        sync(directory.parent)
     elif index(run_dir).get(episode.label) is None:
         proven(run_dir, episode, directory, planned, removal=False)
     manifest = read_manifest(directory)
@@ -681,11 +683,24 @@ def packed(
     if remove_loose:
         # For every episode: once all are packed, the job's workspaces.tar goes too.
         refuse_conflicts(run_dir, episode, members)
+        # An archive of an earlier pack may never have reached the disk.
+        settle(run_dir, directory)
         held = proven(run_dir, episode, directory, planned, removal=True)
         # Without a record the job's end cut the episode off: owed finds and times it by its loose prompt and transcript.
         if (run_dir / episode.worker / run_layout.TOKENS_NAME).is_file():
             remove_worker_files(run_dir, episode, held)
     return directory
+
+
+def settle(run_dir: pathlib.Path, directory: pathlib.Path) -> None:
+    """Flush the archive ``directory``, its files and every folder above it up to ``run_dir`` to disk (:func:`sync`): a
+    node that dies after the loose files went leaves the archive whole."""
+    for path in (*directory.iterdir(), directory):
+        sync(path)
+    for folder in directory.parents:
+        sync(folder)
+        if folder == run_dir:
+            break
 
 
 def proven(

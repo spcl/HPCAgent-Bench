@@ -20,6 +20,7 @@ from collections.abc import Iterable, Iterator
 from typing import NamedTuple
 
 from hpcagent_bench import run_layout
+from hpcagent_bench.cache_files import sync
 
 __all__ = [
     "ARCHIVE_KEEP",
@@ -278,6 +279,8 @@ def archive(run_dir: pathlib.Path, *, dry_run: bool = False) -> int:
     partial = run_dir / f".{run_layout.WORKSPACES_ARCHIVE}.partial"
     with unsealed(run_dir):
         for command in (["--create", f"--file={partial}"], ["--compare", f"--file={partial}"]):
+            if partial.exists():
+                sync(partial)
             # -C precedes the names it resolves.
             tar = ["tar", *command, "--format=posix", "-C", str(run_dir), "--no-recursion", "--null", "--files-from=-"]
             done = subprocess.run(tar, input=names.encode(), capture_output=True, check=False)
@@ -285,6 +288,7 @@ def archive(run_dir: pathlib.Path, *, dry_run: bool = False) -> int:
                 partial.unlink(missing_ok=True)
                 raise SystemExit(f"data_guard archive: {' '.join(tar[:2])} exited {done.returncode}: {done.stderr!r}")
         partial.rename(target)
+        sync(run_dir)
         for entry in (*entries.files, *entries.empty):
             entry.parent.chmod(entry.parent.stat().st_mode | stat.S_IWUSR)
             entry.unlink()

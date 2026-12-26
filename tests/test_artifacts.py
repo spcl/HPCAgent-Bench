@@ -17,7 +17,7 @@ import tarfile
 import pytest
 from hpcagent_agent.driver.driver_env import MCP_SERVER_NAME
 
-from hpcagent_bench import run_layout
+from hpcagent_bench import cache_files, run_layout
 from hpcagent_bench.harness import artifacts, results_schema, sandbox
 from hpcagent_bench.results import data_guard, migrate, owed
 from tests.bash_stub import bash_stub
@@ -862,5 +862,37 @@ def test_a_file_that_comes_after_the_last_check_stops_the_removal(
     monkeypatch.setattr(artifacts, "proven", then_a_late_file)
     before = tree(run)
     with pytest.raises(artifacts.PackFailed, match=f"first {WORKER}/late.txt; nothing removed"):
+        artifacts.pack_run(run, remove_loose=True)
+    assert before.items() <= tree(run).items()
+
+
+def test_the_archive_is_on_disk_before_a_loose_file_goes(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """# Reproducer: nothing was flushed, so a node that died after the removal could leave short tars and no files. Also
+    for an archive that an earlier pack wrote."""
+    run = ended_run(tmp_path)
+    (directory,) = artifacts.pack_run(run)
+    synced: dict[pathlib.Path, bool] = {}
+
+    def recorded(path: pathlib.Path) -> None:
+        cache_files.sync(path)
+        synced[path] = (run / WORKER / "claude.log").is_file()
+
+    monkeypatch.setattr(artifacts, "sync", recorded)
+    artifacts.pack_run(run, remove_loose=True)
+    archive = {*directory.iterdir(), directory, directory.parent, run / "episodes", run}
+    assert archive <= synced.keys() and all(synced[path] for path in archive)
+
+
+def test_a_flush_that_fails_keeps_every_loose_file(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    run = ended_run(tmp_path)
+    before = tree(run)
+
+    def full(path: pathlib.Path) -> None:
+        raise OSError(errno.EDQUOT, os.strerror(errno.EDQUOT), str(path))
+
+    monkeypatch.setattr(artifacts, "sync", full)
+    with pytest.raises(artifacts.PackFailed, match="quota"):
         artifacts.pack_run(run, remove_loose=True)
     assert before.items() <= tree(run).items()
