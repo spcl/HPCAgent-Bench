@@ -5,7 +5,7 @@
 Precedence per field: CLI flag; Slurm input variable (``SBATCH_*``); job script's ``#SBATCH`` line
 (``job submit`` only); other environment variable (:data:`FIELDS`); system entry in ``systems.yaml``.
 Each pair of :data:`PAIRS` says one thing two ways, so the highest source setting either wins whole.
-system's ``--ntasks-per-node``. A job names the fields it cannot run without (:data:`JOB_REQUIRED`); a missing one
+A job names the fields it cannot run without (:data:`JOB_REQUIRED`); a missing one
 is an error that names its flag and its environment variable. More values resolve the same way and are not
 ``sbatch`` options (:data:`EXTRAS`): the hardware, which names the GPU generation whose images and serving layers an
 experiment uses, the partition's longest time limit, which caps a scaled experiment's wall clock, four resource

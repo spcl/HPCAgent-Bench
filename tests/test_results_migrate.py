@@ -5,17 +5,20 @@ copy, once; every reader accepts only the current schema and names the command w
 
 import contextlib
 import csv
+import hashlib
+import io
 import json
 import os
 import pathlib
 import sqlite3
 import stat
+import tarfile
 
 import pytest
 
 from hpcagent_bench.cache_files import file_sha256
 from hpcagent_bench.harness import results_db, results_merge, results_rewrite, results_schema
-from hpcagent_bench.harness.artifacts import EPISODE_JSON, SCHEMA, WORKSPACE
+from hpcagent_bench.harness.artifacts import EPISODE_JSON, SCHEMA, WORKSPACE, unpack_episode
 from hpcagent_bench.results import migrate
 from hpcagent_bench.support.zst import zst_tar
 from tests import results_seed
@@ -430,3 +433,44 @@ def test_a_sealed_schema_2_episode_folder_is_slimmed_into_a_writable_copy_and_st
         assert stat.S_IMODE(episode.stat().st_mode) == 0o555
     finally:
         episode.chmod(0o755)
+
+
+def test_slimming_keeps_the_target_of_a_kept_hard_link_and_names_the_links_it_omits(tmp_path: pathlib.Path) -> None:
+    """# Reproducer: ``lib/libz.a``, a hard link to ``build/libz.a``, was kept and its target omitted, so the library
+    restored to nothing and no list named it."""
+    episode, folder = tmp_path / "episode", "shared/agent-5"
+    episode.mkdir()
+    library, dump = b"!<arch>\n\0\1" * 40, b"\0\1\2" * 40
+    with zst_tar(episode / WORKSPACE, "w") as tar:
+        for name, data, target in (
+            ("build/libz.a", library, ""),
+            ("lib/libz.a", b"", "build/libz.a"),
+            ("work/a.bin", dump, ""),
+            ("work/b.bin", b"", "work/a.bin"),
+        ):
+            info = tarfile.TarInfo(f"{folder}/{name}")
+            info.size = len(data)
+            if target:
+                info.type, info.linkname = tarfile.LNKTYPE, f"{folder}/{target}"
+            tar.addfile(info, io.BytesIO(data))
+    stated = {"label": "s.n0.p0.w0", "setup": "s", "worker": "w0", "folders": [folder], "harness": "claude"}
+    empty = {"record": None, "attempts": [], "files": {WORKSPACE: 4}, "members": {}}
+    (episode / EPISODE_JSON).write_text(json.dumps({"schema": 2, **stated, **empty}))
+
+    migrate.migrate([episode], tmp_path / "out")
+
+    slimmed = tmp_path / "out" / "episode"
+    unpack_episode(slimmed, tmp_path / "restored")
+    assert (tmp_path / "restored" / folder / "lib" / "libz.a").read_bytes() == library
+    omitted = json.loads((slimmed / EPISODE_JSON).read_text())["omitted"]
+    assert set(omitted) == {f"{folder}/work/a.bin", f"{folder}/work/b.bin"}
+    assert {one["sha256"] for one in omitted.values()} == {hashlib.sha256(dump).hexdigest()}
+
+
+def test_the_copy_of_a_private_env_file_is_private(tmp_path: pathlib.Path) -> None:
+    """# Reproducer: an env file of mode 0600, which can hold a key, was copied readable by everyone."""
+    env = tmp_path / ".env.setup"
+    env.write_text("SETUP=s\n")
+    env.chmod(0o400)
+    (done,) = migrate.migrate([env], tmp_path / "out")
+    assert done.target is not None and stat.S_IMODE(done.target.stat().st_mode) == 0o600

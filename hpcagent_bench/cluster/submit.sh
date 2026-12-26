@@ -32,7 +32,8 @@ RUN_KEYS=(AGENTS_PER_NODE AGENT_MEMORY_CAP_GB AGENT_NODES BASE BEGIN CE_IMAGE_FL
     HPCAGENT_BENCH_LOGIN_HOST HPCAGENT_BENCH_MAX_TIME_HOURS HPCAGENT_BENCH_NICE HPCAGENT_BENCH_SSH_JUMP
     HPCAGENT_BENCH_SYSTEM JOINT_NAME JUDGE_NODES KERNELS_FILE LANGUAGES LAUNCH LIBRARIES_OF LIMITS_CEILING
     MAX_NODES MODELS NICE OFFLOAD OFFLOAD_RESIDENCY PACKETS PACK_AFTER PLUGINS PREPARE PREPARE_MIN_TIME
-    PREPARE_TIME RECORD_STUDY REPEAT SBATCH_PARTITION SETUP_SUFFIX STAMP TAG TEMPERATURES TIME_LIMIT)
+    PREPARE_TIME RECORD_STUDY REPEAT SBATCH_PARTITION SETUP_SUFFIX SPLIT_PIPELINES
+    STAGING_HOURS STAMP TAG TEMPERATURES TIME_LIMIT)
 unset "${RUN_KEYS[@]}" HPCAGENT_BENCH_USER_PLUGIN_DIRS
 CLUSTER_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 # The checkout this script belongs to. OPT is the code root
@@ -77,6 +78,8 @@ if [[ -n "${KERNELS_FILE}" ]]; then
     fi
     [[ -s "${KERNELS_FILE}" ]] || { echo "KERNELS_FILE ${KERNELS_FILE} is missing or empty" >&2; exit 2; }
 fi
+# The generated-source cache every setup job reads (pin_live_data_roots), and the prep jobs fill.
+GENERATED_CACHE="${HPCAGENT_BENCH_GENERATED_CACHE_HOST:-${HPCAGENT_BENCH_REPO}/.cache/generated}"
 # The kernels identity a prep job's comment carries (submit_prepare/submit_goldens): the tag, or the kernels
 # file's basename -- never the compiled snapshot's private path, which each compile renames, so a queued job's
 # comment could never match a second submit's lookup and the job would be queued again instead of reused.
@@ -368,11 +371,11 @@ HPCAGENT_BENCH_CPF_CACHE=$(printf '%q' "${HPCAGENT_BENCH_CPF_CACHE:-}")" || retu
     finalize_staged_env "${staged}" "${ENV}" "${file_kvs[@]}" "${user_kvs[@]}" || return 2
     [[ -z "${ENV_ONLY}" ]] || return 0
     # A pp model serves AGENTS_PER_PIPELINE agents per pipeline (pipelines.py): the setup is one job per pipeline's
-    # agents, dealt over by KernelBench level, under the one setup name; SPLIT_PIPELINES=0 keeps one job. A model with no
-    # pipeline size, or a setup of one pipeline's problems, is the one env it was.
+    # agents, dealt over by KernelBench level, under the one setup name; scheduler.split_pipelines: false keeps one job.
+    # A model with no pipeline size, or a setup of one pipeline's problems, is the one env it was.
     local parts part part_problems
     PART_ENVS=("${ENV}") PART_WALLTIMES=()
-    if [[ "${SPLIT_PIPELINES:-1}" != 0 ]]; then
+    if [[ "${SPLIT_PIPELINES}" == 1 ]]; then
         for part in "${ENV}".p*; do
             [[ -e "${part}" ]] || continue
             refuse_if_queue_references "${PWD}/${part}" "${PWD}/${problems%.jsonl}.${part##*.}.jsonl" || return 2
@@ -403,9 +406,11 @@ setup_renders() {
 
 # prep_job_shape -- what the prepare and golden jobs share, resolved once: PREP_OPTIONS, the job's sbatch options
 # (submit_options) with the system's helper-job layout, one step per task (prepare.sbatch's run_job_shards), not the
-# experiment job's; and PREP_EDF, the judge EDF the first staged setup names (container edf-file).
+# experiment job's; PREP_EDF, the judge EDF the first staged setup names (container edf-file); PREP_TREE, the frozen
+# code tree the setups run too, empty for an unpacked release; PREP_RUN, the run file of the experiment's configuration
+# without a packet's, named by its content (PREP_CONFIG).
 prep_job_shape() {
-    local judge tasks cpus
+    local judge tasks cpus flat staged
     [[ -z "${PREP_EDF:-}" ]] || return 0
     judge=$(env_value "${WAVE_ENVS[0]}" JUDGE_CE_ENV)
     [[ -n "${judge}" ]] || { echo "submit.sh: ${WAVE_ENVS[0]} names no JUDGE_CE_ENV" >&2; return 2; }
@@ -413,21 +418,51 @@ prep_job_shape() {
     tasks=$(job_options --print ntasks_per_node) || return 2
     cpus=$(job_options --print cpus_per_task) || return 2
     PREP_OPTIONS=("${SUBMIT_OPTIONS[@]}" ${tasks:+"--ntasks-per-node=${tasks}"} ${cpus:+"--cpus-per-task=${cpus}"})
+    mkdir -p -- "${HPCAGENT_BENCH_SCRATCH}/logs" "${GENERATED_CACHE}" "${PWD}/.rendered" || return 2
+    flat=$(render_env "${BASE}:${MODELS%% *}") || return 2
+    staged="$(mktemp -u "${PWD}/.rendered/prep-XXXXXX")" || return 2
+    setup_run_file "${staged}" "$(grep -E '^HPCAGENT_BENCH_[A-Z0-9_]+=' <<<"${flat}")
+${COMPILED_SETTINGS}
+HPCAGENT_BENCH_REFERENCES_GENERATED_CACHE_DIR=$(printf '%q' "${GENERATED_CACHE}")" || return 2
+    PREP_CONFIG=$(sha256sum <"${staged}" | cut -c1-12) || return 2
+    PREP_RUN="${PWD}/.rendered/prep-${PREP_CONFIG}.run.json"
+    mv -f -- "${staged}" "${PREP_RUN}" || return 2
+    PREP_TREE=$(job_code_tree "${HPCAGENT_BENCH_REPO:?the checkout to submit from}" "${WAVE_ENVS[0]}") || return 2
     # shellcheck source=../../helpers/scripts/site_env.sh
     [[ -n "${EDF_PATH:-}" ]] || . "${OPT}/helpers/scripts/site_env.sh"
     PREP_EDF=$("${HPCAGENT_BENCH_HOST_PYTHON}" -m hpcagent_bench.launch container edf-file "${judge}" \
         --search="${EDF_PATH}") || return 2
 }
 
-# submit_prepare <renders...> -- one prepare job over the tag rendering <renders> (plus RENDERS) into the caches the
+# submit_prep_job <name> <comment> <log prefix> <nodes> <time> <least time> <after-job or ""> <prepare args...> -- one
+# prepare.sbatch job of prep_job_shape's shape and code tree; prints the job id. Its values ride sbatch's environment
+# (its default --export=ALL), never --export: Slurm cancels such a job. It resumes from its caches, so a shorter job is
+# useful: it is trimmed to end before the next reservation.
+submit_prep_job() {
+    local name="$1" comment="$2" log="$3" nodes="$4" time="$5" least="$6" after="$7"
+    shift 7
+    fit_walltime "${time}" "${least}" "${BEGIN}" || return 2
+    (
+        script="${CLUSTER_DIR}/prepare.sbatch"
+        if [[ -n "${PREP_TREE}" ]]; then
+            pin_live_data_roots "${HPCAGENT_BENCH_REPO}" "${PREP_TREE}"
+            script="${PREP_TREE}/hpcagent_bench/cluster/prepare.sbatch"
+        fi
+        export HPCAGENT_BENCH_REPO JUDGE_EDF="${PREP_EDF}" HPCAGENT_BENCH_RUN="${PREP_RUN}" HPCAGENT_BENCH_USER_PLUGIN_DIRS=
+        sbatch_retry --parsable --no-requeue --nodes="${nodes}" --job-name="${name}" --comment="${comment}" \
+            --time="${FIT_WALLTIME}" ${FIT_BEGIN:+--begin="${FIT_BEGIN}"} \
+            --output="${HPCAGENT_BENCH_SCRATCH}/logs/${log}-%j.out" --nice="${NICE}" \
+            ${after:+--dependency="afterany:${after}"} "${PREP_OPTIONS[@]}" "${script}" "$@"
+    )
+}
+
+# submit_prepare <renders...> -- one prepare job over the tag rendering <renders> into the caches the
 # setups' judges read, in the judge image the first staged setup names; sets PREPARE_JOB_ID (on a dry run its name).
 submit_prepare() {
-    local renders judge cache jid commit
+    local renders judge jid commit comment
     local -a args
-    # shellcheck disable=SC2086  # RENDERS is a word list
-    renders=$(printf '%s\n' "$@" ${RENDERS:-} | awk 'NF && !seen[$0]++' | paste -sd,)
+    renders=$(printf '%s\n' "$@" | awk 'NF && !seen[$0]++' | paste -sd,)
     judge=$(env_value "${WAVE_ENVS[0]}" JUDGE_CE_ENV)
-    cache=${HPCAGENT_BENCH_GENERATED_CACHE_HOST:-${OPT}/.cache/generated}
     if [[ -n "${KERNELS_FILE}" ]]; then args=(--kernels-file "${KERNELS_FILE}"); else args=(--tag "${TAG}"); fi
     if [[ "${SUBMITTING:-0}" != 1 ]]; then
         echo "prepare: renders ${renders} over ${TAG}${KERNELS_FILE} in ${judge} -- not submitted"
@@ -436,25 +471,14 @@ submit_prepare() {
     fi
     prep_job_shape || return 2
     commit=$(prep_commit) || return 2
-    PREPARE_JOB_ID=$(queued_job "prepare-${EXPERIMENT}" "renders=${renders};kernels=${PREP_KERNELS_ID};commit=${commit}") || return 2
+    comment="renders=${renders};kernels=${PREP_KERNELS_ID};commit=${commit};config=${PREP_CONFIG}"
+    PREPARE_JOB_ID=$(queued_job "prepare-${EXPERIMENT}" "${comment}") || return 2
     if [[ -n "${PREPARE_JOB_ID}" ]]; then
         echo "queued prepare-${EXPERIMENT} -> ${PREPARE_JOB_ID}: renders ${renders} (reused)"
         return 0
     fi
-    mkdir -p -- "${cache}" "${HPCAGENT_BENCH_SCRATCH}/logs"
-    # the job's values ride sbatch's environment (its default --export=ALL), never --export: Slurm cancels such a job
-    # prepare resumes from its caches: a shorter job is useful, so it is trimmed to end before the next reservation
-    fit_walltime "${PREPARE_TIME}" "${PREPARE_MIN_TIME}" "${BEGIN}" || return 2
-    # The generated-source cache reaches the job through its run file, the one config channel.
-    local prep_run
-    prep_run=$("${HPCAGENT_BENCH_HOST_PYTHON}" -m hpcagent_bench.run_file derive --out "${cache}.run.json" \
-        ${HPCAGENT_BENCH_RUN:+--base "${HPCAGENT_BENCH_RUN}"} "references.generated_cache_dir=${cache}") || return 2
-    jid=$(HPCAGENT_BENCH_REPO="${OPT}" JUDGE_EDF="${PREP_EDF}" HPCAGENT_BENCH_RUN="${prep_run}" HPCAGENT_BENCH_USER_PLUGIN_DIRS= \
-        sbatch_retry --parsable --no-requeue --nodes=1 --job-name="prepare-${EXPERIMENT}" --comment="renders=${renders};kernels=${PREP_KERNELS_ID};commit=${commit}" \
-        --time="${FIT_WALLTIME}" ${FIT_BEGIN:+--begin="${FIT_BEGIN}"} \
-        --output="${HPCAGENT_BENCH_SCRATCH}/logs/prepare-%j.out" --nice="${NICE}" \
-        "${PREP_OPTIONS[@]}" \
-        "${CLUSTER_DIR}/prepare.sbatch" "${args[@]}" --renders "${renders}") || return 2
+    jid=$(submit_prep_job "prepare-${EXPERIMENT}" "${comment}" prepare 1 "${PREPARE_TIME}" "${PREPARE_MIN_TIME}" "" \
+        "${args[@]}" --renders "${renders}") || return 2
     PREPARE_JOB_ID="${jid%%;*}"
     echo "submitted prepare-${EXPERIMENT} -> ${jid}: renders ${renders}"
 }
@@ -487,7 +511,7 @@ queued_job() {
 # render failed on fails its grade here too, loudly, and the others still fill. Appends to GOLDEN_JOB_IDS (on a dry
 # run its name).
 submit_goldens() {
-    local after="$1" lang jid graded device commit
+    local after="$1" lang jid graded device commit comment
     local -a args
     shift
     if [[ -n "${KERNELS_FILE}" ]]; then args=(--kernels-file "${KERNELS_FILE}"); else args=(--tag "${TAG}"); fi
@@ -497,8 +521,10 @@ submit_goldens() {
             GOLDEN_JOB_IDS+=("goldens-${EXPERIMENT}-${lang}")
             continue
         fi
+        prep_job_shape || return 2
         commit=$(prep_commit) || return 2
-        jid=$(queued_job "goldens-${EXPERIMENT}-${lang}" "goldens;kernels=${PREP_KERNELS_ID};commit=${commit}") || return 2
+        comment="goldens;kernels=${PREP_KERNELS_ID};commit=${commit};config=${PREP_CONFIG}"
+        jid=$(queued_job "goldens-${EXPERIMENT}-${lang}" "${comment}") || return 2
         if [[ -n "${jid}" ]]; then
             GOLDEN_JOB_IDS+=("${jid}")
             echo "queued goldens-${EXPERIMENT}-${lang} -> ${jid} (reused)"
@@ -511,14 +537,9 @@ submit_goldens() {
             triton-device) graded=python device=1 ;;
             *) graded=${lang} device= ;;
         esac
-        prep_job_shape || return 2
-        fit_walltime "${GOLDENS_TIME}" "${GOLDENS_MIN_TIME}" "${BEGIN}" || return 2
-        jid=$(HPCAGENT_BENCH_REPO="${OPT}" JUDGE_EDF="${PREP_EDF}" HPCAGENT_BENCH_USER_PLUGIN_DIRS= HPCAGENT_BENCH_PYTHON_DEVICE="${device}" \
-            sbatch_retry --parsable --no-requeue --nodes="${GOLDEN_NODES}" --job-name="goldens-${EXPERIMENT}-${lang}" --comment="goldens;kernels=${PREP_KERNELS_ID};commit=${commit}" \
-            --time="${FIT_WALLTIME}" ${FIT_BEGIN:+--begin="${FIT_BEGIN}"} \
-            --output="${HPCAGENT_BENCH_SCRATCH}/logs/goldens-%j.out" --nice="${NICE}" \
-            ${after:+--dependency="afterany:${after}"} "${PREP_OPTIONS[@]}" \
-            "${CLUSTER_DIR}/prepare.sbatch" "${args[@]}" --language "${graded}" --steps grade) || return 2
+        jid=$(HPCAGENT_BENCH_PYTHON_DEVICE="${device}" submit_prep_job "goldens-${EXPERIMENT}-${lang}" "${comment}" goldens \
+            "${GOLDEN_NODES}" "${GOLDENS_TIME}" "${GOLDENS_MIN_TIME}" "${after}" \
+            "${args[@]}" --language "${graded}" --steps grade) || return 2
         GOLDEN_JOB_IDS+=("${jid%%;*}")
         echo "submitted goldens-${EXPERIMENT}-${lang} -> ${jid}"
     done

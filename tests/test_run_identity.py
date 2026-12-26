@@ -9,7 +9,9 @@ import pathlib
 import shutil
 import sqlite3
 import tarfile
+import threading
 
+import filelock
 import pydantic
 import pytest
 
@@ -33,6 +35,13 @@ def uids(db: pathlib.Path, table: str) -> list[str]:
     """``run_uid`` of every row of ``table`` in ``db``."""
     with contextlib.closing(sqlite3.connect(db)) as conn:
         return [str(row[0]) for row in conn.execute(f"SELECT run_uid FROM {table}")]
+
+
+def test_a_mistyped_run_folder_is_refused_and_not_created(tmp_path: pathlib.Path) -> None:
+    missing = tmp_path / "experiment" / "7657O0"
+    with pytest.raises(FileNotFoundError, match="7657O0"):
+        run_identity.ensure(missing, {})
+    assert not missing.parent.exists()
 
 
 def test_ensure_writes_one_record_and_a_second_job_in_the_folder_keeps_it(tmp_path: pathlib.Path) -> None:
@@ -189,3 +198,21 @@ def test_a_packed_run_is_found_through_the_index_beside_its_tar(tmp_path: pathli
     assert run_identity.locate_archived(adopted.run_uid, roots=[tmp_path]) == (packed, adopted.member)
     assert run_identity.index_archive(packed) == entries
     assert len(run_identity.read_index(packed.parent)) == 2
+
+
+# Reproducer (never remove): two `collect archive` runs with outputs in one folder each read the index, then replaced it
+def test_an_archive_indexed_while_another_writes_the_index_keeps_the_others_line(tmp_path: pathlib.Path) -> None:
+    folder = run_folder(tmp_path / "runs", "exp", "1")
+    run_identity.ensure(folder, {})
+    packed = tmp_path / "mine.tar"
+    with tarfile.open(packed, "w") as tar:
+        tar.add(folder.parent, arcname="exp")
+    index = tmp_path / run_identity.ARCHIVE_INDEX
+    other = run_identity.ArchivedRun(run_uid="other", archive="theirs.tar", member="exp/2")
+    with filelock.FileLock(tmp_path / f"{index.name}.lock"):
+        indexing = threading.Thread(target=run_identity.index_archive, args=(packed,))
+        indexing.start()
+        indexing.join(timeout=1.0)
+        index.write_text(other.model_dump_json() + "\n", encoding="utf-8")
+    indexing.join()
+    assert [entry.archive for entry in run_identity.read_index(tmp_path)] == ["theirs.tar", "mine.tar"]

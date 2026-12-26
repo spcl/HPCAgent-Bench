@@ -51,7 +51,6 @@ __all__ = [
     "expand_skill_token",
     "expand_token",
     "fill_placeholder",
-    "has_part",
     "label",
     "lead",
     "leaves",
@@ -405,11 +404,6 @@ def canonical(spec: str) -> str:
         if (definition.skills or definition.packets) and leaves(key, definitions) == wanted:
             return key
     return "+".join(sorted(parts))
-
-
-def has_part(spec: str, part: str) -> bool:
-    """Whether ``spec``'s canonical parts include ``part`` (either spelling; composites decompose)."""
-    return canonical(part) in spec_parts(spec)
 
 
 def label(spec: str) -> str:

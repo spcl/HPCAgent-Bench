@@ -3,13 +3,19 @@
 """A run fails exactly when every agent of some setup failed, and is incomplete when the job's end cut any agent off,
 over all agent nodes (``agent_ends``)."""
 
+import json
+import os
 import pathlib
+import sys
 import threading
+import time
 from collections.abc import Callable
 
 import pytest
 from hpcagent_agent import agent_ends
 from hpcagent_agent.driver import agent_driver, driver_records
+
+from hpcagent_bench.config_schema import yaml_defaults
 
 PROBLEMS = [
     {"id": 0, "kernel": "gemm", "task": "t", "env_file": "a"},
@@ -119,3 +125,49 @@ def test_an_episode_still_in_the_queue_when_the_job_stops_the_agents_never_start
     agents = run_nodes(monkeypatch, tmp_path, 1, stopped)
     assert len(started) <= 2, "one per worker"
     assert sum(ends.cut for ends in agent_ends.setup_ends(agents, 1).values()) == len(PROBLEMS)
+
+
+#: The child driver of a fused job, its episode replaced by one that runs until its own process hears of the stop.
+FUSED_CHILD = """#!{python}
+import pathlib, sys
+from hpcagent_agent.driver import agent_driver, driver_records
+
+def episode(*args, **kwargs):
+    pathlib.Path({started!r}).touch()
+    return driver_records.RC_JOB_STOPPED if driver_records.JOB_CANCELLED.wait(60) else 1
+
+agent_driver.run_agent = episode
+agent_driver.load_problems = lambda: [{{"id": 0, "kernel": "gemm", "env_file": "a"}}]
+agent_driver.judge_urls = lambda: ["http://judge:8080"]
+sys.exit(agent_driver.fused_problem_main(sys.argv[4:]))
+"""
+
+
+# Reproducer: a child started just after Slurm signalled the step ran its whole episode
+def test_the_driver_of_a_fused_job_passes_the_jobs_stop_to_its_children(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+) -> None:
+    started = tmp_path / "started"
+    child = tmp_path / "child"
+    child.write_text(FUSED_CHILD.format(python=sys.executable, started=str(started)), encoding="utf-8")
+    child.chmod(0o755)
+    stop = threading.Event()
+    monkeypatch.setattr(agent_driver, "JOB_CANCELLED", stop)
+    monkeypatch.setattr(driver_records, "JOB_CANCELLED", stop)
+    monkeypatch.setattr(agent_driver, "TOKEN_POLL_SECONDS", 0.05)
+    monkeypatch.setattr(agent_driver, "read_setup_overlay", lambda setup: {})
+    monkeypatch.setattr(agent_driver, "setup_run_file", lambda setup: tmp_path / "run.json")
+    monkeypatch.setattr(agent_driver.sys, "executable", str(child))
+    monkeypatch.setenv("RUN_DIR", str(tmp_path))
+    monkeypatch.setenv("PYTHONPATH", os.pathsep.join(sys.path))
+    (tmp_path / "run.json").write_text(json.dumps({"config": yaml_defaults()}), encoding="utf-8")
+
+    def stop_the_parent() -> None:
+        while not started.exists():
+            time.sleep(0.05)
+        stop.set()
+
+    threading.Thread(target=stop_the_parent, daemon=True).start()
+    returncode = agent_driver.run_fused_problem(PROBLEMS[0], 0, 0, 1)
+    assert returncode == driver_records.RC_JOB_STOPPED
+    assert agent_driver.how_ended(returncode) is agent_ends.End.CUT

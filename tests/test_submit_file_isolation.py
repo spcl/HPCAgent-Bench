@@ -297,6 +297,7 @@ def test_the_fused_job_runs_every_setup_on_one_allocation_and_packs_its_runs(tmp
         "SBATCH_ACCOUNT": "project",
         "HPCAGENT_BENCH_JOB_GPUS_PER_NODE": "4",
         "SCRATCH": str(tmp_path),
+        "HPCAGENT_BENCH_SCRATCH": str(tmp_path / "scratch"),
         "EXPERIMENT": "exp",
         "PACK_AFTER": "1",
         "FUSED_MIN_LEFT_SECONDS": "3600",
@@ -322,6 +323,9 @@ def test_the_fused_job_runs_every_setup_on_one_allocation_and_packs_its_runs(tmp
     ]
     assert pack[-5:] == [str(CLUSTER_DIR / "pack.sbatch"), "--remove-loose", "--job", "999000", f"{tmp_path}/runs/exp"]
     assert "--dependency=afterany:999000" in pack
+    # Slurm fails a job whose output folder is missing, and only a prepare job made this one.
+    assert f"--output={tmp_path}/scratch/logs/runs-pack-%j.out" in pack
+    assert (tmp_path / "scratch" / "logs").is_dir()
 
 
 def plan_probe(tmp_path: pathlib.Path, body: str) -> subprocess.CompletedProcess[str]:

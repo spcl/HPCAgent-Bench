@@ -3,6 +3,7 @@
 """data_guard: no output may overlap a source, and a finished job's graded record resists removal."""
 
 import contextlib
+import errno
 import hashlib
 import os
 import pathlib
@@ -250,6 +251,28 @@ def test_unsealed_lifts_the_seal_for_one_write_and_seals_again(finished_job: pat
     assert os.access(finished_job, os.W_OK)
 
 
+def test_a_seal_whose_lifting_was_cut_off_is_lifted_whole_by_the_next_writer(
+    finished_job: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Reproducer: the run directory was made writable first, so the next writer took the run for never sealed.
+    data_guard.seal(finished_job, writable=False)
+    chmod = pathlib.Path.chmod
+    calls: list[pathlib.Path] = []
+
+    def cut_off(path: pathlib.Path, mode: int) -> None:
+        calls.append(path)
+        if len(calls) == 3:
+            raise KeyboardInterrupt
+        chmod(path, mode)
+
+    with monkeypatch.context() as patch, pytest.raises(KeyboardInterrupt):
+        patch.setattr(pathlib.Path, "chmod", cut_off)
+        data_guard.seal(finished_job, writable=True)
+    with data_guard.unsealed(finished_job):
+        (finished_job / "shared" / "agent-0" / "lib" / "new.so").write_bytes(b"")
+    assert not os.access(finished_job, os.W_OK)
+
+
 def test_seal_names_a_db_that_cannot_leave_wal_and_fails_closed(
     finished_job: pathlib.Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -324,6 +347,42 @@ def test_archive_tars_the_workspaces_and_keeps_what_a_regrade_a_merge_and_an_aud
     assert not os.access(run, os.W_OK) and not os.access(run / "workspaces.tar", os.W_OK)
     with pytest.raises(SystemExit, match="exists"):
         data_guard.archive(run)
+
+
+def test_archive_moves_nothing_when_an_entry_cannot_be_read(
+    finished_job: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """# Reproducer: a file whose stat failed was left out of the tar and then removed with the others."""
+    note = finished_job / "shared" / "agent-0" / "note.c"
+    note.write_text("int x;")
+    lstat = os.lstat
+
+    def failing(path: str | os.PathLike[str], **options: int) -> os.stat_result:
+        if pathlib.Path(path) == note:
+            raise OSError(errno.EIO, os.strerror(errno.EIO), str(path))
+        return lstat(path, **options)
+
+    with monkeypatch.context() as patch, pytest.raises(SystemExit, match="Input/output error.*nothing moved"):
+        patch.setattr(pathlib.Path, "lstat", lambda path: failing(path))
+        patch.setattr(pathlib.Path, "is_file", lambda path, **unused: path != note and os.path.isfile(path))
+        data_guard.archive(finished_job)
+    assert note.read_text() == "int x;"
+    data_guard.archive(finished_job)
+    with tarfile.open(finished_job / "workspaces.tar") as tar:
+        assert "shared/agent-0/note.c" in tar.getnames()
+
+
+def test_archive_moves_a_file_whose_name_is_not_utf_8(finished_job: pathlib.Path) -> None:
+    # Reproducer: the names went to tar as strict UTF-8, so one such file failed the end of its job.
+    name = os.fsdecode(b"shared/agent-0/b\xff")
+    try:
+        (finished_job / name).write_text("x")
+    except OSError:
+        pytest.skip("this file system takes UTF-8 names only")
+    data_guard.archive(finished_job)
+    assert not (finished_job / name).exists()
+    with tarfile.open(finished_job / "workspaces.tar") as tar:
+        assert name in tar.getnames()
 
 
 def test_archive_runs_on_the_host_under_the_jobs_container_plugin_dirs(finished_job: pathlib.Path) -> None:

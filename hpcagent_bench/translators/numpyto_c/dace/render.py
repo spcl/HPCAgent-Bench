@@ -158,12 +158,8 @@ def without_valueless_returns(body: Sequence[ast.stmt]) -> list[ast.stmt]:
     """``body``, in TAIL position, with every ``return`` that carries no value structured away.
 
     :func:`numpyto_common.frontend.helper_specialize.rewrite_returns_to_outparam` closes a promoted-return helper
-    with ``hret[:] = expr`` plus a bare ``return``, which is what the C and Fortran legs emit as a
-    ``void`` out-param procedure. dace lowers any ``return`` into a ReturnBlock, and its codegen
-    emits a nested program's blocks INLINE in the caller's function -- so that bare return becomes
-    a C ``return;`` that leaves the CALLER. Every statement after the call site is skipped and the
-    kernel computes a wrong answer in silence, which is how eigh_test, nbody, channel_flow and
-    cp2k_density_matrix_trs4 all stopped agreeing with numpy.
+    with a bare ``return``. dace emits a nested program's blocks INLINE in the caller's function, so that return would
+    leave the CALLER and skip every statement after the call site, a wrong answer in silence.
 
     Two exact rewrites, both of which say what falling off the end already says:
 

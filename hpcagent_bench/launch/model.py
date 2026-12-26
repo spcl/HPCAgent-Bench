@@ -37,7 +37,7 @@ class FusedConfig(Frozen):
 
     min_left_seconds: Positive
     #: Seconds between polls. A float so a test can poll in fractions of a second.
-    poll_seconds: Annotated[StrictFloat, Field(gt=0)]
+    poll_seconds: Annotated[StrictFloat, Field(gt=0, le=60)]
     #: How long free nodes wait for an inbox file before they are released.
     release_grace_seconds: NodeCount
     reassign: StrictBool

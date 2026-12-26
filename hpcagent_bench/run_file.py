@@ -131,6 +131,10 @@ class Scheduler(Strict):
     goldens_min_time: Walltime = "01:00:00"
     #: Nodes of each golden job.
     golden_nodes: Count = 2
+    #: One job per pipeline of a model served by pipelines (``AGENTS_PER_PIPELINE``); false: one job for all of them.
+    split_pipelines: StrictBool = True
+    #: Hours of a computed walltime for image pull, engine start and readiness, before the agents run.
+    staging_hours: Annotated[StrictInt, Field(ge=0)] = 3
     #: Pack the run's episode archives in a job after it.
     pack_after: StrictBool = True
     #: The joint setup's name; empty: joint-<first setup>. No separators or ``..``: it names a folder in .rendered.
@@ -143,7 +147,8 @@ class Scheduler(Strict):
     #: launcher waits for a squeue that fails (``launch.fused.BLIND_ROUNDS``): a line whose floor is its whole walltime
     #: must still start after them.
     fused_start_margin_seconds: Annotated[StrictInt, Field(ge=0)] = 1800
-    fused_poll_seconds: Annotated[StrictInt, Field(ge=1)] = 30
+    #: At most a minute: the launcher counts rounds without squeue, and health calls a ten-minute-old state dead.
+    fused_poll_seconds: Annotated[StrictInt, Field(ge=1, le=60)] = 30
     #: How long free nodes wait for a ``fused_inbox`` file before they go back; without an inbox they go at once.
     fused_release_grace_seconds: Annotated[StrictInt, Field(ge=0)] = 1800
     fused_reassign: StrictBool = False

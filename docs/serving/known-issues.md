@@ -15,7 +15,7 @@ per-model pages and [`knobs.md`](knobs.md) carry the configuration that avoids t
 | 7 | SGLang split groups hang on the RCCL/ROCm build | init hang | avoided: no serving setup enables them (SGLang has no environment switch for them) |
 | 8 | APU out-of-memory kills without a traceback | log stops, exit by signal | fraction rules in [`knobs.md`](knobs.md#the-mi300a-memory-model) |
 | 9 | gpt-oss-120b vLLM EngineCore segfaults minutes after its first requests | `!!!!!!! Segfault encountered !!!!!!!`, then `EngineDeadError` and HTTP 500 on every request; the run ends with no grades | fixed with issue 10: 4 of 4 runs with the inherited binding crashed, 0 of 6 without it |
-| 10 | A fused launcher started as a one-CPU step passed its CPU binding to every run | inference servers and agents of the run pinned to 2 of 192 cores; vLLM `No available shared memory broadcast block found in 60 seconds` | fixed: `launch_fused.sbatch` unsets `SLURM_CPU_BIND*` |
+| 10 | A fused launcher started as a one-CPU step passed its CPU binding to every run | inference servers and agents of the run pinned to 2 of 192 cores; vLLM `No available shared memory broadcast block found in 60 seconds` | fixed: the launcher refuses to start as a step |
 | 11 | LiteLLM 1.106 refuses to start a proxy without a master key | a hosted-service setup's agents never reach the model: `LiteLLM proxy refused to start: no master key is set` in `litellm-k<k>.log` | fixed in hb: the service proxies take a random per-job master key |
 
 ## 1. RCCL `ncclInternalError` on the pipeline send
@@ -206,8 +206,7 @@ script shows `0-191`. Judges and grade-under ranks are not affected, since they 
 **Cause.** Slurm exports the launcher step's binding as `SLURM_CPU_BIND=quiet,mask_cpu:...` (with `_LIST`, `_TYPE`
 and `_VERBOSE`), and every srun that does not name its own `--cpu-bind` applies it to its tasks.
 
-**Fix.** A launcher started as a step unsets `SLURM_CPU_BIND*` before starting its runs, next to its existing
-`SLURM_CPUS_ON_NODE` correction. Test: `tests/test_cluster_launch_scripts.py::test_a_launcher_started_as_a_step_hands_its_runs_the_jobs_cpus_not_the_steps`.
+**Fix.** The fused launcher refuses to start as a step.
 
 ## 11. LiteLLM 1.106 refuses a proxy without a master key
 

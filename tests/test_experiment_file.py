@@ -870,7 +870,9 @@ def test_the_launcher_knobs_are_always_compiled_from_the_scheduler_block(tmp_pat
         "FUSED_START_MARGIN_SECONDS": "1800",
     }
     assert {name: env[name] for name in knobs} == knobs
-    assert "scheduler.fused_poll_seconds" in run_err(tmp_path, {"scheduler": {"fused_poll_seconds": 0}})
+    # Reproducer (never remove): a poll over a minute outlasted the start margin and read as a dead launcher (run_file.py)
+    for poll in (0, 61):
+        assert "scheduler.fused_poll_seconds" in run_err(tmp_path, {"scheduler": {"fused_poll_seconds": poll}})
 
 
 @pytest.mark.parametrize(

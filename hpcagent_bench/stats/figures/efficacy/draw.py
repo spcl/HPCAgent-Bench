@@ -558,12 +558,10 @@ def draw_setup(
         low, high = math.nan, math.nan
     line = IntervalStyle(config.interval_width, config.cost_linestyle if measure is Measure.COST else "-",
                          config.interval_cap_pt)  # fmt: skip
-    # A bar stands on the row's reference: 1x (log2 0) on a ratio row, the interval floor on a token count row.
     count = measure is Measure.COST and config.comparison is distribution.ComparisonMode.ABSOLUTE
-    base = bounds[0] if count and math.isfinite(bounds[0]) else 0.0
     low, high = draw_estimate(
         ax, Estimate(x, value, low, high, samples), palette.Look(colour, shape), filled, selected_body, line,
-        bounds=bounds, size=config.mark_size, width=config.bar_width, base=base, log10=count,
+        bounds=bounds, size=config.mark_size, width=config.bar_width, log10=count,
     )  # fmt: skip
     held = [v for v in (value, low, high) if math.isfinite(v)]
     if selected_body is distribution.Body.VIOLIN:

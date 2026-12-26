@@ -26,6 +26,7 @@ from hpcagent_agent import judge_key
 from hpcagent_agent import plugins as agent_plugins
 
 from hpcagent_bench import config, containers, fused, paths
+from hpcagent_bench.cache_files import write_atomic
 from hpcagent_bench.config_codes import AgentRootfs
 
 __all__ = [
@@ -90,7 +91,8 @@ ALWAYS_FORWARDED = (
 )
 #: The roles that sign or verify episode tokens or call the judge itself (merge-node replays the deferred /submits).
 KEY_ROLES = ("judge", "agent", "tuner", "merge")
-#: The MPI ranks of a gang: the judge's container without its key, since a rank runs the submission unsealed.
+#: The MPI ranks of a gang: the judge's container without its key and its store. A rank runs the submission and needs
+#: neither, so its seal is not all that keeps them from it.
 RANK_ROLE = "judge-rank"
 #: The JIT category subdirs the engine writes. Never the whole JIT_CACHE_ROOT, which also holds .cpf-prerender and
 #: canon.db that a trust_remote_code serving stack must not rewrite.
@@ -194,8 +196,8 @@ def role_mounts(launch: Launch, role: str) -> list[str]:
         mounts.append(cache_dir)
     if not role.startswith("judge"):
         return mounts
-    # Golden files and shared numba sources: secret-seed reference outputs, judge only.
-    if store := judge_store(launch):
+    # Golden files and shared numba sources: secret-seed reference outputs, for the judge and never for a rank.
+    if role != RANK_ROLE and (store := judge_store(launch)):
         mounts.append(store)
     served = [config.current().service.canonical_parallel_form_dir]
     if setups := env.get("HPCAGENT_BENCH_FUSED_SETUPS_DIR", ""):
@@ -443,7 +445,6 @@ def derived_edf(launch: Launch, name: str, role: str) -> pathlib.Path:
     source = edf_file(name, launch.need("EDF_PATH"))
     shared, shared_mount = launch.need("SHARED_HOST_DIR"), launch.need("SHARED_MOUNT")
     edf = pathlib.Path(run_dir) / "edf" / f"{name}.{role}.toml"
-    edf.parent.mkdir(parents=True, exist_ok=True)
     make_dir(shared)
     if generated := launch.env.get("GENERATED_CACHE_HOST", ""):
         make_dir(generated)
@@ -460,20 +461,39 @@ def derived_edf(launch: Launch, name: str, role: str) -> pathlib.Path:
     # Refuse without the mount: the judge would see no submitted file.
     if f"{shared}:{shared_mount}" not in text:
         raise ContainerError(f"EDF {source} has no multi-line 'mounts = [' block to add {shared_mount} to")
-    fd, tmp = tempfile.mkstemp(prefix=f"{edf.name}.", suffix=".tmp", dir=edf.parent)
-    with os.fdopen(fd, "w") as handle:
-        handle.write(text)
-    os.chmod(tmp, 0o644)
-    os.replace(tmp, edf)
+    write_atomic(edf, text.encode(), mode=0o644)
     return edf
 
 
+#: A path mounted read-write at its own place, as an EDF's mounts block spells it.
+OWN_PLACE = re.compile(r'"(/[^":]*):\1"')
+
+
+def unmounted(text: str, binds: Sequence[str]) -> list[str]:
+    """The ``binds`` no read-write mount of the EDF ``text`` holds yet, once each. A mount more than needed counts:
+    pyxis refuses an EDF of about 20."""
+    held = [pathlib.PurePosixPath(found[1]) for found in OWN_PLACE.finditer(text)]
+    missing = []
+    for bind in map(pathlib.PurePosixPath, binds):
+        if not any(bind.is_relative_to(path) for path in held):
+            held.append(bind)
+            missing.append(str(bind))
+    return missing
+
+
 def edf_with_checkout(
-    launch: Launch, edf: pathlib.Path, checkout: str, out: pathlib.Path, *, rank: bool = False
+    launch: Launch,
+    edf: pathlib.Path,
+    checkout: str,
+    out: pathlib.Path,
+    *,
+    rank: bool = False,
+    binds: Sequence[str] = (),
 ) -> None:
     """Write ``out``, a copy of the judge EDF ``edf`` whose ``/opt/hpcagent-bench`` mount names ``checkout`` (mounted at
-    its own path too), with the site directory, the judge key (golden prep and grade-under derive the seeds from it, a ``rank`` gets none),
-    the plugins, the launch hook and any missing HPCAGENT_BENCH_DATA_ROOTS."""
+    its own path too), with the site directory, the judge key (golden prep and grade-under derive the seeds from it, a
+    ``rank`` gets none), the plugins, the launch hook, any missing HPCAGENT_BENCH_DATA_ROOTS and the ``binds`` outside
+    all of these."""
     text = edf.read_text()
     package = re.compile(rf'^([ \t]*)"[^"\n]*:{JUDGE_PACKAGE_MOUNT}",?', flags=re.MULTILINE)
     if not re.search(rf'"[^"\n]*:{JUDGE_PACKAGE_MOUNT}"', text):
@@ -486,10 +506,10 @@ def edf_with_checkout(
     # Without a site directory the package reads its example site, which the checkout holds.
     sites = [site_bind(launch)] if launch.env.get(paths.EXPERIMENTS_ENV) else []
     lines = [f"{checkout}:{JUDGE_PACKAGE_MOUNT}", f"{checkout}:{checkout}", *sites, *secrets, *extra]
+    mounted = "\n".join([text, *(f'"{line}"' for line in lines)])
+    lines += [f"{path}:{path}" for path in unmounted(mounted, binds)]
     rendered = package.sub(lambda m: "\n".join(f'{m[1]}"{line}",' for line in lines), text)
-    tmp = pathlib.Path(f"{out}.tmp")
-    tmp.write_text(rendered)
-    tmp.replace(out)
+    write_atomic(out, rendered.encode())
 
 
 def backend_program(programs: Sequence[str], path: str | None) -> str:

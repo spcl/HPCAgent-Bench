@@ -3,11 +3,13 @@
 """The launcher's run files (hpcagent_bench.run_file freeze, derive and shell): the one channel a job, a step and a
 fused setup get their configuration through."""
 
+import concurrent.futures
 import json
 import os
 import pathlib
 import subprocess
 import sys
+import threading
 
 import pytest
 from hpcagent_agent import run_config as agent_run_config
@@ -87,6 +89,26 @@ def test_the_agent_side_derive_sets_only_an_existing_key(tmp_path: pathlib.Path)
         agent_run_config.derive(base, tmp_path / "bad.json", {"agent.no_such_key": "x"})
 
 
+# Reproducer: two agents of a fused setup started at once, one read-only temporary name for both threads: rehearsal job
+# 825312 lost every second agent of a setup without a word
+def test_agents_that_derive_one_setups_run_file_at_once_all_get_it(tmp_path: pathlib.Path) -> None:
+    base = write_run_file({})
+    out = tmp_path / "setups" / "setup.run.json"
+    agents = 16
+    together = threading.Barrier(agents)
+
+    def derive() -> pathlib.Path:
+        together.wait()
+        return agent_run_config.derive(base, out, {"agent.effort": "high"})
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=agents) as pool:
+        written = [future.result() for future in [pool.submit(derive) for unused in range(agents)]]
+
+    assert written == [out] * agents
+    assert [path.name for path in out.parent.iterdir()] == [out.name]
+    assert agent_run_config.value("agent.effort", "", {agent_run_config.RUN_ENV: str(out)}) == "high"
+
+
 def test_shell_declares_every_key_read_only_and_never_exported(tmp_path: pathlib.Path) -> None:
     run = write_run_file({"record.setup": "it's quoted", "limits.cores": 6})
     script = (
@@ -139,7 +161,7 @@ def test_each_fused_setup_resolves_its_own_keys_and_nothing_of_another(
     spec = {setup: {"env": [f"{key}={value}" for key, value in overlay.items()]} for setup, overlay in SETUPS.items()}
     setups_file.write_text(json.dumps({"setups": spec}), encoding="utf-8")
     fused_dir = tmp_path / "setups"
-    assert fused_split.split(job_env, problems, setups_file, fused_dir) == 0
+    fused_split.split(job_env, problems, setups_file, fused_dir)
     assert list(fused_split.SetupsFile.model_validate_json(setups_file.read_text()).setups) == list(SETUPS)
     for setup in SETUPS:
         keys = (fused_dir / f"{setup}.keys").read_text(encoding="utf-8").split()

@@ -424,7 +424,7 @@ def test_the_cost_tables_report_the_void_share_in_place_of_the_crashed_share(
         "control", "k1", FINAL_TOKENS, 0.0
     )
     path = tmp_path / "observations.csv"
-    pd.DataFrame(rows).to_csv(path, index=False)
+    pd.DataFrame(rows).assign(slot=1).to_csv(path, index=False)
     argv = [
         "--observations",
         str(path),
