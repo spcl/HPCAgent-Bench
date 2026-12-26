@@ -128,8 +128,8 @@ for expect in "pyproject.toml:^version = \"${new}\"$" "agent/pyproject.toml:^ver
 done
 uv lock -q ${bumps:+--refresh}
 # The Harbor adapter's committed metadata carries the version (tests/test_harbor_adapter_registry.py).
-# The version comes from the installed packages. `uv run` would sync the whole environment to the default extras for it.
-uv pip install -q --python "${PY}" --no-deps -e . -e agent
+# The version comes from the installed packages. A bare `uv run` would first replace the CPU frameworks by CUDA ones.
+uv sync -q --frozen --inexact --extra cpu --python "${PY}"
 "${PY}" -m hpcagent_bench.export.harbor metadata > adapters/hpcagent_bench/adapter_metadata.json
 if grep -q "^## ${new} (unreleased)$" CHANGELOG.md; then
     sed -i "s/^## ${new} (unreleased)$/## ${new} ($(date +%F))/" CHANGELOG.md
