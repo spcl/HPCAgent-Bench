@@ -4,19 +4,12 @@
 
     hpcagent-bench collect bundle paper.toml --out $SCRATCH/paper-data
 
-The manifest names each source once, with the folder (``phase``) and the tar name (``name``) it gets:
-
-    title = "ICLR 2027: HPCAgent-Bench"
-    [[source]]
-    phase = "camera-ready"
-    name = "cr-llr80-20261209"
-    runs = "$SCRATCH/hpcagent-bench-runs/cr-llr80-20261209"   # a run root, loose or packed
-    remove = true                                              # then removed once its tar verifies
-    note = "LLR80, Kimi-K3.1 + GLM-5.3"
+The manifest names each source once, with the folder (``phase``) and the tar name (``name``) it gets
+(docs/data_collection.md, Paper bundles).
 
 A ``runs`` source is collected by :func:`collect.copy` (DBs, submissions, every episode's transcript extract: reasoning
 and tool calls, and the whole archive of a packed episode) and archived by :func:`collect.archive`; with ``remove`` its
-root goes through :func:`collect.remove_sources` (the one removal of run data). A ``db`` source is a directory of SQLite
+root goes through :func:`collect.remove_sources` once the tar is in the bundle and in its index. A ``db`` source is a directory of SQLite
 DBs, collected the same way. A ``tar`` source, an archive made earlier, is hard-linked (same file system) or copied and compared byte for
 byte; with ``copy = false`` it stays where it is (a tar on the project store) and is only checksummed and indexed. A
 source already in ``INDEX.tsv`` with its tar present is skipped, so a bundle is filled one source at a time and
@@ -26,30 +19,55 @@ end; the others are bundled.
 
 import argparse
 import dataclasses
+import enum
 import os
 import pathlib
 import shutil
+import sqlite3
 import sys
 import tomllib
 from collections.abc import Iterable
 
 import pydantic
+from hpcagent_agent.coded import Coded
 
-from hpcagent_bench.cache_files import file_sha256
-from hpcagent_bench.results import collect, run_identity
+from hpcagent_bench.cache_files import file_sha256, sync, write_atomic
+from hpcagent_bench.harness.artifacts import PACK_ERRORS
+from hpcagent_bench.results import collect, data_guard, run_identity
 from hpcagent_bench.results.collect import DataSource
 
-__all__ = ["INDEX", "KINDS", "README", "STAGING", "SUMS", "Manifest", "Source", "bundle", "load", "main", "read_index"]
+__all__ = [
+    "INDEX",
+    "README",
+    "STAGING",
+    "SUMS",
+    "IndexRow",
+    "Kind",
+    "Manifest",
+    "Source",
+    "bundle",
+    "load",
+    "main",
+    "read_index",
+]
 
-#: One line per bundled source: phase, name, kind, source path, tar (relative to the bundle), bytes, sha256, and where
-#: the tar is: its path in the bundle, or the absolute path of an earlier tar indexed in place (``copy = false``).
+#: One line per bundled source (:class:`IndexRow`).
 INDEX = "INDEX.tsv"
 #: ``sha256sum -c`` file of every tar in the bundle.
 SUMS = "SHA256SUMS"
 README = "README.md"
 #: Where a source is copied and archived before its tar moves into its phase folder.
 STAGING = ".staging"
-KINDS = ("runs", "db", "tar")
+#: What fails one source and leaves the others.
+FAILURES = (*PACK_ERRORS, sqlite3.Error)
+
+
+class Kind(Coded):
+    """What a source is; its spelling is its key in the manifest."""
+
+    RUNS = enum.auto()
+    DB = enum.auto()
+    TAR = enum.auto()
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -58,7 +76,7 @@ class Source:
 
     phase: str
     name: str
-    kind: str
+    kind: Kind
     path: pathlib.Path
     remove: bool
     copy: bool
@@ -67,7 +85,7 @@ class Source:
     @property
     def tar_name(self) -> str:
         """The tar's file name in its phase folder: an existing archive keeps its suffix."""
-        if self.kind != "tar":
+        if self.kind is not Kind.TAR:
             return f"{self.name}.tar.zst"
         suffix = "".join(self.path.suffixes[-2:]) if self.path.name.endswith((".tar.zst", ".tar.xz", ".tar.gz")) else ""
         return self.name + (suffix or self.path.suffix)
@@ -129,14 +147,14 @@ def load(manifest: pathlib.Path) -> Manifest:
         raise SystemExit(f"bundle: {manifest}: {exc}") from None
     sources: list[Source] = []
     for entry in parsed.source:
-        paths = {"runs": entry.runs, "db": entry.db, "tar": entry.tar}
+        paths = {Kind.RUNS: entry.runs, Kind.DB: entry.db, Kind.TAR: entry.tar}
         named = [(kind, path) for kind, path in paths.items() if path is not None]
         if len(named) != 1:
-            raise SystemExit(f"bundle: {manifest}: source {entry.name} needs exactly one of {', '.join(KINDS)}")
+            raise SystemExit(f"bundle: {manifest}: source {entry.name} needs exactly one of {', '.join(Kind.texts())}")
         ((kind, path),) = named
-        if entry.remove and kind == "tar":
+        if entry.remove and kind is Kind.TAR:
             raise SystemExit(f"bundle: {manifest}: source {entry.name}: an existing tar is never removed")
-        if not entry.copy_tar and kind != "tar":
+        if not entry.copy_tar and kind is not Kind.TAR:
             raise SystemExit(f"bundle: {manifest}: source {entry.name}: only an existing tar stays in place")
         sources.append(Source(entry.phase, entry.name, kind, expand(path), entry.remove, entry.copy_tar, entry.note))
     seen: set[str] = set()
@@ -147,36 +165,66 @@ def load(manifest: pathlib.Path) -> Manifest:
     return Manifest(parsed.title or manifest.stem, parsed.description, tuple(sources))
 
 
-def read_index(out: pathlib.Path) -> dict[str, list[str]]:
+class IndexRow(pydantic.BaseModel):
+    """One line of :data:`INDEX`, its columns in this order."""
+
+    model_config = pydantic.ConfigDict(frozen=True, extra="forbid")
+
+    phase: str
+    name: str
+    kind: Kind
+    source: str
+    #: The tar's path in the bundle (:attr:`Source.rel`).
+    tar: str
+    bytes: int
+    sha256: str
+    #: Where the tar is: its path in the bundle, or the absolute path of an earlier tar indexed in place.
+    location: str
+
+
+def read_index(out: pathlib.Path) -> dict[str, IndexRow]:
     """``INDEX.tsv`` by tar path."""
     path = out / INDEX
-    rows = [line.split("\t") for line in path.read_text().splitlines()[1:] if line] if path.is_file() else []
-    return {row[4]: row for row in rows}
+    if not path.is_file():
+        return {}
+    header, *lines = (line.split("\t") for line in path.read_text().splitlines() if line)
+    rows = [IndexRow.model_validate(dict(zip(header, line, strict=True))) for line in lines]
+    return {row.tar: row for row in rows}
 
 
-def write_index(out: pathlib.Path, rows: dict[str, list[str]]) -> None:
+def write_index(out: pathlib.Path, rows: dict[str, IndexRow]) -> None:
     """``INDEX.tsv`` and ``SHA256SUMS`` of the bundled tars, in path order."""
-    header = "phase\tname\tkind\tsource\ttar\tbytes\tsha256\tlocation\n"
     ordered = [rows[rel] for rel in sorted(rows)]
-    (out / INDEX).write_text(header + "".join("\t".join(row) + "\n" for row in ordered))
-    (out / SUMS).write_text("".join(f"{row[6]}  {row[7]}\n" for row in ordered))
+    lines = ["\t".join(IndexRow.model_fields)]
+    lines += ["\t".join(map(str, row.model_dump(mode="json").values())) for row in ordered]
+    write_atomic(out / INDEX, "".join(f"{line}\n" for line in lines).encode())
+    write_atomic(out / SUMS, "".join(f"{row.sha256}  {row.location}\n" for row in ordered).encode())
 
 
 def collect_source(source: Source, staging: pathlib.Path, threads: int) -> pathlib.Path:
-    """Copy and archive a ``runs`` or ``db`` source under ``staging``; the verified tar. With ``remove`` the source
-    root is removed once the tar matches the copy (:func:`collect.remove_sources`)."""
+    """Copy and archive a ``runs`` or ``db`` source under ``staging``; the verified tar. The copy stays beside it."""
     copy_dir = staging / source.name
     if copy_dir.exists():  # a copy left by an interrupted bundle: start it again
         shutil.rmtree(copy_dir)
-    kind = DataSource.RUNS if source.kind == "runs" else DataSource.DB
+    kind = DataSource.RUNS if source.kind is Kind.RUNS else DataSource.DB
     collect.copy([collect.Root(kind=kind, path=source.path)], copy_dir, threads=threads)
     if problems := collect.verify(copy_dir, threads=threads):
         raise SystemExit("\n".join(problems))
-    target = collect.archive(copy_dir)
-    if source.remove:
-        collect.remove_sources(copy_dir, threads=threads)
-    shutil.rmtree(copy_dir)  # the tar holds it whole (archive_problems)
-    return target
+    return collect.archive(copy_dir)
+
+
+def finish(source: Source, row: IndexRow, out: pathlib.Path, threads: int) -> None:
+    """Once the tar of a collected ``source`` is in the index: remove its root when ``remove`` asks for it, with the tar
+    and the index on disk before that, then the copy the tar was made from."""
+    copy_dir = out / STAGING / source.name
+    try:
+        if source.remove:
+            tar = out / row.location
+            for path in (tar, tar.parent, out / INDEX, out):
+                sync(path)
+            collect.remove_sources(copy_dir, threads=threads)
+    finally:
+        shutil.rmtree(copy_dir)  # the tar holds it whole (archive_problems)
 
 
 def copy_tar(source: Source, staging: pathlib.Path) -> pathlib.Path:
@@ -194,35 +242,35 @@ def copy_tar(source: Source, staging: pathlib.Path) -> pathlib.Path:
     return target
 
 
-def bundle_one(source: Source, out: pathlib.Path, threads: int) -> list[str]:
+def bundle_one(source: Source, out: pathlib.Path, threads: int) -> IndexRow:
     """Bundle ``source`` into ``out/<phase>/`` (an earlier tar with ``copy = false`` stays where it is); its index
     row."""
     if not source.path.exists():
         raise SystemExit(f"{source.path} does not exist")
-    if source.kind == "tar" and not source.copy:
+    if source.kind is Kind.TAR and not source.copy:
         final, location = source.path.resolve(), str(source.path.resolve())
     else:
         staging = out / STAGING
         staging.mkdir(parents=True, exist_ok=True)
-        staged = copy_tar(source, staging) if source.kind == "tar" else collect_source(source, staging, threads)
+        staged = copy_tar(source, staging) if source.kind is Kind.TAR else collect_source(source, staging, threads)
         final, location = out / source.rel, source.rel
         final.parent.mkdir(parents=True, exist_ok=True)
         staged.rename(final)
-        if source.kind != "tar":
+        if source.kind is not Kind.TAR:
             run_identity.index_archive(final)  # its runs stay findable by uid (runs locate)
-    return [
-        source.phase,
-        source.name,
-        source.kind,
-        str(source.path),
-        source.rel,
-        str(final.stat().st_size),
-        file_sha256(final),
-        location,
-    ]
+    return IndexRow(
+        phase=source.phase,
+        name=source.name,
+        kind=source.kind,
+        source=str(source.path),
+        tar=source.rel,
+        bytes=final.stat().st_size,
+        sha256=file_sha256(final),
+        location=location,
+    )
 
 
-def readme(manifest: Manifest, rows: dict[str, list[str]]) -> str:
+def readme(manifest: Manifest, rows: dict[str, IndexRow]) -> str:
     """The bundle's README: what each phase folder holds and how to use a tar."""
     lines = [f"# {manifest.title}", ""]
     if manifest.description:
@@ -243,9 +291,9 @@ def readme(manifest: Manifest, rows: dict[str, list[str]]) -> str:
         lines += [f"## {phase}", "", "| tar | kind | GB | note |", "|---|---|---|---|"]
         for source in (s for s in manifest.sources if s.phase == phase):
             row = rows.get(source.rel)
-            size = f"{int(row[5]) / 1e9:.2f}" if row else "not yet"
+            size = f"{row.bytes / 1e9:.2f}" if row else "not yet"
             where = "" if source.copy else f" (in place: `{source.path}`)"
-            lines.append(f"| `{source.tar_name}` | {source.kind} | {size} | {source.note}{where} |")
+            lines.append(f"| `{source.tar_name}` | {source.kind.text} | {size} | {source.note}{where} |")
         lines.append("")
     return "\n".join(lines)
 
@@ -260,17 +308,25 @@ def bundle(manifest: Manifest, out: pathlib.Path, *, only: Iterable[str] = (), t
     for source in manifest.sources:
         if wanted and source.name not in wanted:
             continue
-        if source.rel in rows and (out / rows[source.rel][7]).is_file():
+        if source.rel in rows and (out / rows[source.rel].location).is_file():
+            if source.remove and data_guard.present(source.path):
+                failures.append(
+                    f"{source.rel}: bundled before, and {source.path} is still there: delete its line from {INDEX} to "
+                    "bundle it as it is now and remove it"
+                )
+                continue
             print(f"bundle: {source.rel} already bundled")
             continue
         print(f"bundle: {source.rel} <- {source.path}", flush=True)
         try:
             rows[source.rel] = bundle_one(source, out, threads)
-        except (SystemExit, OSError) as failed:
+            write_index(out, rows)
+            if source.kind is not Kind.TAR:
+                finish(source, rows[source.rel], out, threads)
+        except FAILURES as failed:
             failures.append(f"{source.rel}: {failed}")
             print(f"bundle: {source.rel} FAILED: {failed}", file=sys.stderr, flush=True)
             continue
-        write_index(out, rows)
         (out / README).write_text(readme(manifest, rows))
     (out / README).write_text(readme(manifest, rows))
     with_staging = out / STAGING

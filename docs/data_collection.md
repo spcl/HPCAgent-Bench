@@ -305,7 +305,8 @@ The bundle holds `<phase>/<name>.tar.zst` per source, `INDEX.tsv` (phase, name, 
 location), `SHA256SUMS` (`sha256sum -c` checks every tar, in place ones by their absolute path) and `README.md`
 (every phase with its sources, their size, and how to unpack one). A source already indexed is skipped, so a
 bundle is filled one source at a time and resumed after a failure; a failed source is named at the end and stops
-no other. Runs that are still owed reruns or regrades keep `remove = false` until those are done.
+no other. Runs that are still owed reruns or regrades keep `remove = false` until those are done. Setting it to `true`
+then names the source as bundled before: delete its line from `INDEX.tsv` to bundle the root as it is now and remove it.
 
 ## Hand off to plotting
 

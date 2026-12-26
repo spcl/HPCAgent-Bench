@@ -299,6 +299,8 @@ Runs at float64, the default, are unchanged unless a line says so.
 - `runs pack` finishes a removal that was cut off, refuses a run that another pack or unpack is writing, and seals the run
   again when its job ends at the time limit. `runs verify` fails a path that holds no archive.
 - An episode whose transcript text holds U+2028, U+2029 or U+0085 can be packed with `--remove-loose` and collected.
+- `collect bundle` removes a root (`remove = true`) after its tar is in the bundle and in `INDEX.tsv`. It removed the root
+  first. A malformed file fails its own source alone, and a source bundled before whose root is still there is named.
 - `runs unpack` puts every file in place whole. A cut-off unpack left a truncated log that the next one kept. Run
   `runs verify` and compare a job whose unpack was cut off under an earlier release before you remove its archive.
 - `collect archive` gives the tar its name only after it read back equal.
