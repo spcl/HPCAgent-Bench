@@ -11,6 +11,7 @@ import argparse
 import collections
 import dataclasses
 import datetime
+import enum
 import pathlib
 import re
 import shutil
@@ -22,12 +23,14 @@ from collections.abc import Iterable, Mapping, Sequence
 
 from pydantic import ValidationError
 
-from hpcagent_bench.cluster.fused_schema import INTENDED_NOTES, Event, StateRecord
+from hpcagent_bench.cluster.fused_schema import Event, IntendedNote, StateRecord
 
 __all__ = [
     "Attempt",
+    "Level",
     "Limits",
     "Problem",
+    "RunState",
     "Running",
     "State",
     "attempts",
@@ -52,6 +55,25 @@ AUTH = re.compile(r"raise (?:AuthenticationError|PermissionDeniedError)\(")
 STALE_SECONDS = 600.0
 
 
+class Level(enum.Enum):
+    """How bad a problem is: only a FAIL sets the exit status."""
+
+    FAIL = "FAIL"
+    WARN = "WARN"
+
+
+class RunState(enum.Enum):
+    """How a line's run stands."""
+
+    RUNNING = "running"
+    DONE = "done"
+    FAILED = "failed"
+    CANCELLED = IntendedNote.CANCELLED.value
+    STOPPED = IntendedNote.STOPPED.value
+    #: Failed, and replaced by a line that did not.
+    SUPERSEDED = "superseded"
+
+
 @dataclasses.dataclass(slots=True)
 class Attempt:
     """One start of a line and, once it ended, how."""
@@ -68,20 +90,19 @@ class Attempt:
     note: str = ""
 
     @property
-    def state(self) -> str:
-        """``running``, ``done``, ``failed``, or the note of a run that stopped as intended."""
+    def state(self) -> RunState:
         if self.status is None:
-            return "running"
-        if self.note in INTENDED_NOTES:
-            return self.note
-        return "done" if self.status == 0 else "failed"
+            return RunState.RUNNING
+        if self.note in {note.value for note in IntendedNote}:
+            return RunState(self.note)
+        return RunState.DONE if self.status == 0 else RunState.FAILED
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
 class Problem:
-    """One current problem: ``level`` is FAIL or WARN."""
+    """One current problem."""
 
-    level: str
+    level: Level
     text: str
 
 
@@ -131,15 +152,14 @@ def read_state_with_problems(log_dir: pathlib.Path) -> tuple[State, list[Problem
     try:
         record = StateRecord.model_validate_json(path.read_bytes())
     except (OSError, ValidationError) as exc:
-        return State(), [Problem("FAIL", f"{path}: unreadable state record ({exc})")]
+        return State(), [Problem(Level.FAIL, f"{path}: unreadable state record ({exc})")]
     running = tuple(Running(run.name, split_nodes(run.nodes), run.since, run.server) for run in record.running)
     written = record.t if running or record.queued else None
     return State(written, split_nodes(record.free), record.queued, running), []
 
 
 def stamp(text: str) -> float:
-    """The epoch seconds of an ISO time, honouring its offset: date -Is stamps a launcher in its own TZ while
-    state.json's ``t`` is epoch; a local-time parse shifted every duration by the TZ difference."""
+    """The epoch seconds of an ISO time, honouring its offset."""
     return datetime.datetime.fromisoformat(text).timestamp()
 
 
@@ -148,7 +168,7 @@ def read_events_with_problems(log_dir: pathlib.Path) -> tuple[list[dict[str, str
     outside the shared vocabulary is reported as a FAIL, never raised: it may hide one."""
     path = log_dir / "events.jsonl"
     if not path.is_file():
-        return [], [Problem("FAIL", f"{log_dir}: no events.jsonl, so no launcher wrote here")]
+        return [], [Problem(Level.FAIL, f"{log_dir}: no events.jsonl, so no launcher wrote here")]
     events: list[dict[str, str]] = []
     problems: list[Problem] = []
     text = path.read_text(encoding="utf-8")
@@ -161,7 +181,7 @@ def read_events_with_problems(log_dir: pathlib.Path) -> tuple[list[dict[str, str
             events.append(Event.model_validate_json(line).fields())
         except ValidationError as exc:
             why = "; ".join(f"{'.'.join(map(str, error['loc'])) or 'line'}: {error['msg']}" for error in exc.errors())
-            problems.append(Problem("FAIL", f"{path}:{number}: unreadable event ({why})"))
+            problems.append(Problem(Level.FAIL, f"{path}:{number}: unreadable event ({why})"))
     return events, problems
 
 
@@ -203,7 +223,7 @@ def latest(runs: Sequence[Attempt]) -> dict[str, Attempt]:
 
 def superseded(newest: Mapping[str, Attempt]) -> set[str]:
     """The names a line that did not fail replaces."""
-    return {name for run in newest.values() if run.state != "failed" for name in run.supersedes}
+    return {name for run in newest.values() if run.state is not RunState.FAILED for name in run.supersedes}
 
 
 def line_problems(events: Sequence[Mapping[str, str]]) -> list[Problem]:
@@ -212,18 +232,18 @@ def line_problems(events: Sequence[Mapping[str, str]]) -> list[Problem]:
     replaced = superseded(newest)
     problems = [
         Problem(
-            "FAIL",
+            Level.FAIL,
             f"{run.name}: attempt {run.attempt} (run {run.run_id}) ended with status {run.status} on {run.nodes}",
         )
         for run in newest.values()
-        if run.state == "failed" and run.name not in replaced
+        if run.state is RunState.FAILED and run.name not in replaced
     ]
     for event in events:
         if event["event"] != "dropped":
             continue
         name = event["name"]
         if name not in newest and name not in replaced:
-            problems.append(Problem("FAIL", f"{name}: never started ({event['reason']})"))
+            problems.append(Problem(Level.FAIL, f"{name}: never started ({event['reason']})"))
     return problems
 
 
@@ -241,7 +261,7 @@ def idle_problems(events: Sequence[Mapping[str, str]], state: State, now: float,
     for node in state.free:
         idle = (now - last_use.get(node, first)) / 60
         if idle >= limits.idle_minutes:
-            problems.append(Problem("WARN", f"{node}: idle {idle:.0f} min while {len(state.queued)} line(s) wait"))
+            problems.append(Problem(Level.WARN, f"{node}: idle {idle:.0f} min while {len(state.queued)} line(s) wait"))
     return problems
 
 
@@ -263,16 +283,15 @@ def node_loads(nodes: Iterable[str]) -> dict[str, float]:
 
 
 def node_load_problems(nodes: Iterable[str], loads: Mapping[str, float]) -> list[Problem]:
-    """WARN naming scontrol whenever a stuck check could not read a node's load: silently skipping it made
-    every stuck line look healthy."""
+    """WARN naming scontrol whenever a stuck check could not read a node's load."""
     names = sorted(set(nodes))
     if not names:
         return []
     if shutil.which("scontrol") is None:
-        return [Problem("WARN", f"scontrol unavailable: cannot check the load of {', '.join(names)}")]
+        return [Problem(Level.WARN, f"scontrol unavailable: cannot check the load of {', '.join(names)}")]
     missing = [name for name in names if name not in loads]
     if missing:
-        return [Problem("WARN", f"scontrol gave no CPULoad for {', '.join(missing)}: stuck checks skipped there")]
+        return [Problem(Level.WARN, f"scontrol gave no CPULoad for {', '.join(missing)}: stuck checks skipped there")]
     return []
 
 
@@ -292,7 +311,7 @@ def stuck_problems(
             continue
         if all(loads[node] <= limits.stuck_load for node in nodes):
             shown = ", ".join(f"{node} {loads[node]:.1f}" for node in nodes)
-            problems.append(Problem("WARN", f"{run.name}: running {minutes:.0f} min at load {shown}"))
+            problems.append(Problem(Level.WARN, f"{run.name}: running {minutes:.0f} min at load {shown}"))
     return problems
 
 
@@ -313,7 +332,7 @@ def canon_problems(databases: Iterable[pathlib.Path]) -> list[Problem]:
     problems = []
     for path in databases:
         if not path.is_file():
-            problems.append(Problem("WARN", f"{path}: no such database: canon checks skipped"))
+            problems.append(Problem(Level.WARN, f"{path}: no such database: canon checks skipped"))
             continue
         try:
             with sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=5) as con:
@@ -322,13 +341,13 @@ def canon_problems(databases: Iterable[pathlib.Path]) -> list[Problem]:
                     "where validated = 0 and status = 'ok' group by column"
                 ).fetchall()
         except sqlite3.Error as exc:
-            problems.append(Problem("WARN", f"{path}: unreadable canon table ({exc})"))
+            problems.append(Problem(Level.WARN, f"{path}: unreadable canon table ({exc})"))
             continue
         for column, count, kernels in rows:
             names = sorted(str(kernels).split(","))
             more = f" (+{len(names) - 5})" if len(names) > 5 else ""
             problems.append(
-                Problem("WARN", f"{path}: {count} {column} row(s) failed validation: {', '.join(names[:5])}{more}")
+                Problem(Level.WARN, f"{path}: {count} {column} row(s) failed validation: {', '.join(names[:5])}{more}")
             )
     return problems
 
@@ -346,9 +365,9 @@ def key_problems(dirs: Mapping[str, pathlib.Path]) -> list[Problem]:
             counts[slot][1] += len(AUTH.findall(text))
         for slot, (limited, refused) in sorted(counts.items()):
             if refused:
-                problems.append(Problem("FAIL", f"run {run_id} key slot {slot}: {refused} auth error(s)"))
+                problems.append(Problem(Level.FAIL, f"run {run_id} key slot {slot}: {refused} auth error(s)"))
             if limited:
-                problems.append(Problem("WARN", f"run {run_id} key slot {slot}: {limited} rate-limit error(s)"))
+                problems.append(Problem(Level.WARN, f"run {run_id} key slot {slot}: {limited} rate-limit error(s)"))
     return problems
 
 
@@ -372,13 +391,14 @@ def report(
     dead = age >= STALE_SECONDS
     if dead:
         problems.append(
-            Problem("FAIL", f"state.json is {age:.0f}s old and lists running or queued lines: the launcher died")
+            Problem(Level.FAIL, f"state.json is {age:.0f}s old and lists running or queued lines: the launcher died")
         )
     else:
         if state.queued and not state.running:
             problems.append(
                 Problem(
-                    "WARN", f"state.json: {len(state.queued)} line(s) queued with no running line: the launcher is idle"
+                    Level.WARN,
+                    f"state.json: {len(state.queued)} line(s) queued with no running line: the launcher is idle",
                 )
             )
         if state.running:
@@ -389,15 +409,18 @@ def report(
             problems += node_load_problems(nodes, loads)
     dirs = run_dirs(runs_roots, [run.run_id for run in newest.values()])
     if newest and not runs_roots:
-        problems.append(Problem("WARN", "--runs-root not given: cannot check key logs of the started runs"))
+        problems.append(Problem(Level.WARN, "--runs-root not given: cannot check key logs of the started runs"))
     found = [*databases, *(db for run_dir in dirs.values() for db in sorted(run_dir.glob("*.db")))]
     if not found:
-        problems.append(Problem("WARN", "--db not given and no results database in --runs-root: canon checks skipped"))
+        problems.append(
+            Problem(Level.WARN, "--db not given and no results database in --runs-root: canon checks skipped")
+        )
     problems += canon_problems(found)
     problems += key_problems(dirs)
     replaced = superseded(newest)
     states = collections.Counter(
-        "superseded" if name in replaced and run.state == "failed" else run.state for name, run in newest.items()
+        (RunState.SUPERSEDED if name in replaced and run.state is RunState.FAILED else run.state).value
+        for name, run in newest.items()
     )
     summary = [
         f"lines: {', '.join(f'{count} {name}' for name, count in sorted(states.items())) or 'none started'}"
@@ -434,13 +457,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     limits = Limits(args.idle_minutes, args.stuck_minutes, args.stuck_load)
     problems, summary = report(args.log_dir, args.runs_root, args.db, limits)
     for problem in problems:
-        print(f"{problem.level} {problem.text}")
+        print(f"{problem.level.value} {problem.text}")
     for line in summary:
         print(line)
     if args.history:
         for run in attempts(read_events(args.log_dir)):
-            print(f"  {run.name} attempt {run.attempt} run {run.run_id} {run.state} {run.nodes}")
-    return int(any(problem.level == "FAIL" for problem in problems))
+            print(f"  {run.name} attempt {run.attempt} run {run.run_id} {run.state.value} {run.nodes}")
+    return int(any(problem.level is Level.FAIL for problem in problems))
 
 
 if __name__ == "__main__":

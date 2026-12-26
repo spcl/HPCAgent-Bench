@@ -202,7 +202,7 @@ def vllm_urls() -> list[str]:
 
 def write_pool_demand(node: int, unstarted: int) -> None:
     """``RUN_DIR/pool-demand/node-<node>``: how many of this node's episodes have not started, which the fused
-    launcher reads to choose the model a freed node serves (launch_fused.sbatch FUSED_REASSIGN). A pool setup only."""
+    launcher reads to choose the model a freed node serves (``scheduler.fused_reassign``). A pool setup only."""
     if os.environ.get("INFERENCE_SOURCE", "").strip() != "pool":
         return
     folder = pathlib.Path(os.environ["RUN_DIR"]) / "pool-demand"

@@ -134,4 +134,6 @@ def test_an_unreadable_inbox_file_fails_the_job_and_stops_no_run(tmp_path: pathl
     ).items()
     assert got["status"] == 1
     health, unused = fused_health.report(tmp_path / "logs", [], [])
-    assert any(p.level == "FAIL" and p.text.startswith("more.txt: never started") for p in health), health
+    assert any(p.level is fused_health.Level.FAIL and p.text.startswith("more.txt: never started") for p in health), (
+        health
+    )

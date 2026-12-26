@@ -23,6 +23,7 @@ from collections.abc import Sequence
 
 from pydantic import BaseModel, ConfigDict, PositiveInt, ValidationInfo, field_validator
 
+from hpcagent_bench import cache_files
 from hpcagent_bench.cluster.fused_schema import LineKind
 from hpcagent_bench.cluster.reservations import clock_of, seconds_of
 from hpcagent_bench.launch import fused, model
@@ -191,8 +192,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         reassign=args.reassign == "1",
         inbox=pathlib.Path(args.inbox) if args.inbox else None,
     )
-    (args.instances.parent / fused.CONFIG_NAME).write_text(config.model_dump_json(indent=2) + "\n", encoding="utf-8")
-    args.instances.write_text("".join(line.text() for line in lines), encoding="utf-8")
+    cache_files.write_atomic(
+        args.instances.parent / fused.CONFIG_NAME, f"{config.model_dump_json(indent=2)}\n".encode()
+    )
+    cache_files.write_atomic(args.instances, "".join(line.text() for line in lines).encode())
     sys.stdout.write(f"nodes={nodes}\ntime={clock_of(seconds)}\n")
     return 0
 

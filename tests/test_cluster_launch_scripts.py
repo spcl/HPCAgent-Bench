@@ -313,7 +313,7 @@ def test_a_malformed_fused_line_is_dropped_instead_of_killing_the_launcher(tmp_p
     }
     done = run_launcher(instances, env)
     assert done.returncode == 1, done.stderr  # a dropped line fails the job: its experiment never ran
-    assert "never started (0 nodes, the launcher has 2): bad" in done.stdout
+    assert "never started (malformed): bad" in done.stdout
     assert " end good status=0 " in done.stdout
 
 
@@ -435,7 +435,7 @@ def test_a_pool_whose_servers_never_come_up_is_given_up(tmp_path: pathlib.Path) 
 
 
 def test_a_fused_pool_grows_on_free_nodes_while_its_setups_have_unstarted_episodes(tmp_path: pathlib.Path) -> None:
-    """Under FUSED_REASSIGN=1, nothing queued and a free node: the pool whose setup reports unstarted episodes gets a
+    """With reassign on, nothing queued and a free node: the pool whose setup reports unstarted episodes gets a
     second server, which the setup then sees."""
     instances, pool, env = pool_fixture(tmp_path, demand=5)
     done = run_launcher(instances, env, reassign=True)

@@ -35,6 +35,15 @@ import time
 import types
 
 from hpcagent_bench.cluster import fused_health
+from hpcagent_bench.cluster.fused_schema import (
+    DropReason,
+    EventKind,
+    IntendedNote,
+    LineKind,
+    StateRecord,
+    StateRun,
+    WarnReason,
+)
 from hpcagent_bench.launch import model, procs, slurm
 
 __all__ = ["CONFIG_NAME", "Launcher", "QueuedLine", "main", "parse_line"]
@@ -70,13 +79,13 @@ class QueuedLine:
     env_file: str = ""
 
     @property
-    def kind(self) -> str:
-        """The line's KIND (setup, command, server), "" when it states none: such a line is dropped, not guessed."""
-        return self.exports.get("KIND", "")
+    def kind(self) -> LineKind | None:
+        """The line's KIND, None when it states none: such a line is dropped, not guessed."""
+        return next((kind for kind in LineKind if kind.value == self.exports.get("KIND")), None)
 
     def fits_its_kind(self) -> bool:
         """Whether a setup names an env file, and a command or server a command."""
-        return bool(self.env_file) if self.kind == "setup" else bool(self.argv)
+        return bool(self.env_file) if self.kind is LineKind.SETUP else bool(self.argv)
 
     def names(self, key: str) -> list[str]:
         return [name for name in self.exports.get(key, "").split(",") if name]
@@ -208,7 +217,7 @@ class Launcher:
             #: a run takes rank 0 for the first node of its list.
             self.allocation = slurm.hostnames(nodelist)
         except slurm.SlurmError as exc:
-            self.event("warn", source="scontrol", reason="unavailable")
+            self.event(EventKind.WARN, WarnReason.UNAVAILABLE, source="scontrol")
             raise slurm.SlurmError(f"scontrol cannot list {nodelist}; refusing to start: {exc}") from exc
         self.free = list(self.allocation)
         self.total_nodes = len(self.free)
@@ -247,8 +256,9 @@ class Launcher:
         self.claims = pathlib.Path(scratch) / ".hpcagent-bench-run-ids" / self.job
         self.claims.mkdir(parents=True, exist_ok=True)
 
-    def event(self, what: str, /, **fields: str) -> None:
-        record = {"t": stamp(), "job": os.environ.get("SLURM_JOB_ID", ""), "event": what, **fields}
+    def event(self, what: EventKind, reason: DropReason | WarnReason | None = None, /, **fields: str) -> None:
+        why = {} if reason is None else {"reason": reason.value}
+        record = {"t": stamp(), "job": self.job, "event": what.value, **why, **fields}
         self.recorded.append(record)
         self.write_events()
 
@@ -264,17 +274,17 @@ class Launcher:
             return
         self.logged = len(self.recorded)
 
-    def drop_line(self, name: str, reason: str, detail: str = "") -> None:
+    def drop_line(self, name: str, reason: DropReason, detail: str = "") -> None:
         """A line that will never start fails the job; the event carries the reason."""
-        say(f"never started ({detail or reason}): {name}")
-        self.event("dropped", name=name, reason=reason)
+        say(f"never started ({detail or reason.value}): {name}")
+        self.event(EventKind.DROPPED, reason, name=name)
         self.dropped.append(name)
 
     def drop_wide(self, line: QueuedLine, need: int) -> None:
-        self.drop_line(line.name, "too-wide", f"{need} nodes, the launcher has {self.total_nodes}")
+        self.drop_line(line.name, DropReason.TOO_WIDE, f"{need} nodes, the launcher has {self.total_nodes}")
 
     def take_lines(self, path: pathlib.Path) -> None:
-        """Queue runs and register @serve templates; malformed, duplicated or oversized lines are dropped."""
+        """Queue runs and register @serve templates; a line that can never run is dropped. A name may come again."""
         lines = path.read_text(encoding="utf-8").splitlines()
         raw = [line for line in lines if line.strip() and not line.lstrip().startswith("#")]
         for text in raw:
@@ -286,34 +296,36 @@ class Launcher:
             if text.strip() == "@hold" or text.startswith("@serve "):
                 continue
             line = parse_line(text)
-            if line.nodes and line.kind not in ("setup", "command"):
-                self.drop_line(line.name, "bad-kind")
-            elif line.nodes and not line.fits_its_kind():
-                self.drop_line(line.name, "bad-kind", KIND_SHAPES)
+            if not line.nodes:
+                self.drop_line(line.name, DropReason.MALFORMED)
+            elif line.kind not in (LineKind.SETUP, LineKind.COMMAND):
+                self.drop_line(line.name, DropReason.BAD_KIND)
+            elif not line.fits_its_kind():
+                self.drop_line(line.name, DropReason.BAD_KIND, KIND_SHAPES)
             elif not set(line.names("FUSED_AFTER")) <= self.taken:
-                self.drop_line(line.name, "unknown-after", "FUSED_AFTER names a line no earlier line is")
-            elif 1 <= (need := self.need(line)) <= self.total_nodes:
+                self.drop_line(line.name, DropReason.UNKNOWN_AFTER, "FUSED_AFTER names a line no earlier line is")
+            elif (need := self.need(line)) <= self.total_nodes:
                 self.queue.append(line)
                 self.taken.add(line.name)
-                self.event("queued", name=line.name, nodes=str(need), kind=line.kind)
+                self.event(EventKind.QUEUED, name=line.name, nodes=str(need), kind=line.exports["KIND"])
             else:
                 self.drop_wide(line, need)
 
     def take_server(self, text: str) -> None:
         words = text.split()
         if len(words) < 3 or not words[1].isdecimal():
-            self.drop_line(words[0] if words else "unnamed", "bad-serve")
+            self.drop_line(words[0] if words else "unnamed", DropReason.BAD_SERVE)
             return
         line = parse_line(text)
         pool = line.exports.get("SERVE_POOL", "")
-        if line.exports.get("KIND") != "server":
-            self.drop_line(words[0], "bad-kind")
+        if line.kind is not LineKind.SERVER:
+            self.drop_line(words[0], DropReason.BAD_KIND)
         elif not line.fits_its_kind():
-            self.drop_line(words[0], "bad-kind", KIND_SHAPES)
+            self.drop_line(words[0], DropReason.BAD_KIND, KIND_SHAPES)
         elif not pool:
-            self.drop_line(words[0], "no-pool")
+            self.drop_line(words[0], DropReason.NO_POOL)
         elif pool in self.templates:
-            self.drop_line(words[0], "duplicate-pool")
+            self.drop_line(words[0], DropReason.DUPLICATE_POOL)
         else:
             self.serve_count[pool] = 0
             self.lost_servers[pool] = 0
@@ -351,7 +363,7 @@ class Launcher:
                 self.take_lines(taken)
             except (OSError, UnicodeDecodeError) as exc:
                 # The other runs of the allocation go on, and the job still ends as failed.
-                self.drop_line(path.name, "unreadable", f"{taken}: {exc}")
+                self.drop_line(path.name, DropReason.UNREADABLE, f"{taken}: {exc}")
 
     def line_pool(self, line: QueuedLine) -> str:
         """The pool of an INFERENCE_SOURCE=pool setup line, else ""."""
@@ -374,9 +386,7 @@ class Launcher:
         return pool if pool in self.templates and not self.servers(pool) else ""
 
     def need(self, line: QueuedLine) -> int:
-        """Nodes for the line's own run plus any needed server (0 for a malformed line)."""
-        if not line.nodes:
-            return 0
+        """Nodes for the line's own run plus any needed server."""
         pool = self.needs_server(line)
         return line.nodes + (self.templates[pool].nodes if pool else 0)
 
@@ -396,26 +406,23 @@ class Launcher:
         """Launch ``line`` on the first free nodes it needs; None when it was dropped. An OSError leaves every node
         free: only what precedes the slice raises one."""
         name = name or line.name
-        if line.kind not in ("setup", "command", "server"):
-            self.drop_line(name, "bad-kind")
-            return None
         user_pool = self.line_pool(line)
         run_id = self.claim_run_id()
         if not run_id:
             complain(f"all {LAST_INDEX} run ids of the job are taken under {self.claims}")
-            self.drop_line(name, "claim-exhausted")
+            self.drop_line(name, DropReason.CLAIM_EXHAUSTED)
             return None
         nodes, self.free = self.free[: line.nodes], self.free[line.nodes :]
         slice_nodes = ",".join(nodes)
         self.attempts[name] = self.attempts.get(name, 0) + 1
         say(f"start {name} run_id={run_id} nodes={slice_nodes}")
         self.event(
-            "start",
+            EventKind.START,
             name=name,
             run_id=run_id,
             nodes=slice_nodes,
             attempt=str(self.attempts[name]),
-            kind=line.kind,
+            kind=line.exports["KIND"],
             supersedes=line.exports.get("FUSED_SUPERSEDES", ""),
         )
         run = Run(line, name, run_id, nodes, int(time.time()), None, user_pool=user_pool)
@@ -473,7 +480,7 @@ class Launcher:
             self.lost_servers[pool] = MAX_LOST_SERVERS
             return False
         run.server_pool = pool
-        self.event("server", name=run.name, pool=pool)
+        self.event(EventKind.SERVER, name=run.name, pool=pool)
         return True
 
     def time_left(self) -> int | None:
@@ -486,7 +493,7 @@ class Launcher:
             return None
         if lost := [node for node in self.free if node not in held]:
             say(f"lost {' '.join(lost)}: no longer in the job")
-            self.event("warn", source="squeue", reason="node-lost", nodes=",".join(lost))
+            self.event(EventKind.WARN, WarnReason.NODE_LOST, source="squeue", nodes=",".join(lost))
             self.total_nodes -= len(lost)
             self.free = [node for node in self.free if node in held]
         return left
@@ -497,7 +504,7 @@ class Launcher:
             return
         self.warned_time_unknown = True
         complain("squeue could not tell the time left: starting nothing (no floor stands in for it)")
-        self.event("warn", source="squeue", reason="time-unknown")
+        self.event(EventKind.WARN, WarnReason.TIME_UNKNOWN, source="squeue")
 
     def stop_servers(self, pool: str) -> None:
         """TERM the pool's servers when no running setup uses it."""
@@ -563,7 +570,7 @@ class Launcher:
             if self.queue:
                 say(f"dropping {len(self.queue)} run(s): under {min_left}s left")
             for line in self.queue:
-                self.drop_line(line.name, "min-left")
+                self.drop_line(line.name, DropReason.MIN_LEFT)
             self.queue = []
             return
         # A line leaves the queue only once it started or was dropped: a round that fails midway loses none.
@@ -573,7 +580,7 @@ class Launcher:
             elif set(line.names("FUSED_AFTER")) <= self.ended and self.need(line) <= len(self.free):
                 pool = self.needs_server(line)
                 if pool and not self.start_server(pool):
-                    self.drop_line(line.name, "claim-exhausted", f"no server for {pool}")
+                    self.drop_line(line.name, DropReason.CLAIM_EXHAUSTED, f"no server for {pool}")
                 else:
                     self.start(line)
                 self.queue.remove(line)
@@ -584,14 +591,14 @@ class Launcher:
         # A dropped line may be queued again under its name: its dependents wait for that one.
         alive = {run.name for run in self.runs} | {other.name for other in self.queue if other is not line}
         if lost := sorted(set(line.names("FUSED_AFTER")) & set(self.dropped) - self.ended - alive):
-            self.drop_line(line.name, "after-dropped", f"it waits for {','.join(lost)}, which never started")
+            self.drop_line(line.name, DropReason.AFTER_DROPPED, f"it waits for {','.join(lost)}, which never started")
         elif floor and not floor.isdecimal():
-            self.drop_line(line.name, "bad-line-min-left")
+            self.drop_line(line.name, DropReason.BAD_LINE_MIN_LEFT)
         elif floor and left < int(floor):
             say(f"dropping {line.name}: {left}s left, under FUSED_LINE_MIN_LEFT={floor}")
-            self.drop_line(line.name, "line-min-left")
+            self.drop_line(line.name, DropReason.LINE_MIN_LEFT)
         elif (pool := self.needs_server(line)) and self.lost_servers[pool] >= MAX_LOST_SERVERS:
-            self.drop_line(line.name, "server-lost", f"no server of {pool} stays up")
+            self.drop_line(line.name, DropReason.SERVER_LOST, f"no server of {pool} stays up")
         elif (need := self.need(line)) > self.total_nodes:
             self.drop_wide(line, need)
         else:
@@ -619,34 +626,34 @@ class Launcher:
             complain(f"could not release {' '.join(drop)}, trying again: {exc}")
             return
         say(f"released {' '.join(drop)}")
-        self.event("released", nodes=",".join(drop))
+        self.event(EventKind.RELEASED, nodes=",".join(drop))
         self.total_nodes -= len(drop)
         self.free = [node for node in self.free if node == self.batch_host]
 
     def write_state(self) -> None:
-        """The whole record in a temporary file, then a rename: a reader never sees a half-written state."""
-        record = {
-            "t": int(time.time()),
-            "job": self.job,
-            "hold": not self.auto_free,
-            "free": ",".join(self.free),
-            "queued": [line.name for line in self.queue],
-            "running": [
-                {
-                    "name": run.name,
-                    "run_id": run.run_id,
-                    "nodes": ",".join(run.nodes),
-                    "since": run.since,
-                    "attempt": self.attempts[run.name],
-                    "server": bool(run.server_pool),
-                }
+        """Replace the state file. ``cache_files.write_atomic`` would create a log folder that went missing, and hide it."""
+        record = StateRecord(
+            t=int(time.time()),
+            job=self.job,
+            hold=not self.auto_free,
+            free=",".join(self.free),
+            queued=tuple(line.name for line in self.queue),
+            running=tuple(
+                StateRun(
+                    name=run.name,
+                    run_id=run.run_id,
+                    nodes=",".join(run.nodes),
+                    since=run.since,
+                    attempt=self.attempts[run.name],
+                    server=bool(run.server_pool),
+                )
                 for run in self.runs
-            ],
-        }
+            ),
+        )
         tmp = self.state.with_name(f"{self.state.name}.tmp")
         self.state_failed = False
         try:
-            tmp.write_text(json.dumps(record) + "\n", encoding="utf-8")
+            tmp.write_text(record.model_dump_json() + "\n", encoding="utf-8")
             tmp.replace(self.state)
         except OSError as exc:
             with contextlib.suppress(OSError):
@@ -669,8 +676,8 @@ class Launcher:
             say(f"end {run.name} status={status} nodes={nodes}")
             note = read_note(self.note_path(run))
             if not note and run.retired:
-                note = "stopped"
-            self.event("end", name=run.name, run_id=run.run_id, status=str(status), note=note, nodes=nodes)
+                note = IntendedNote.STOPPED.value
+            self.event(EventKind.END, name=run.name, run_id=run.run_id, status=str(status), note=note, nodes=nodes)
             self.ended.add(run.name)
             self.free = [node for node in self.allocation if node in self.free or node in run.nodes]
             self.runs.remove(run)
@@ -731,7 +738,7 @@ class Launcher:
             self.pause()
             self.round()
         for line in self.queue:
-            self.drop_line(line.name, "launcher-ended")
+            self.drop_line(line.name, DropReason.LAUNCHER_ENDED)
         self.queue = []
         self.write_state()
         if self.dropped:

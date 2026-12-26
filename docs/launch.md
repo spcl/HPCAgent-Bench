@@ -246,7 +246,8 @@ the line queued; it never substitutes the floor for an unknown. A submitted job 
 `scheduler.fused_start_margin_seconds` (1800 by default), so lines whose floor is their whole walltime still have it
 after the launcher's startup and a `squeue` that fails for some minutes. Every launcher setting comes from `scheduler.fused_*` of the experiment file. A set
 `fused_inbox` takes further lines files
-each round (each moved to `<inbox>/taken/` once read); an empty one disables the inbox. Once nothing is queued, free nodes (all but the batch host) go back to Slurm
+each round (each moved to `<inbox>/taken/` once read); an empty one disables the inbox. Give each job its own inbox
+folder: two jobs that share one take each other's files. Once nothing is queued, free nodes (all but the batch host) go back to Slurm
 while other lines run. With an inbox they first wait `fused_release_grace_seconds` (1800 by default) for further
 lines. An `@hold`
 line in the instances file keeps them until the job ends, for a job script that runs more work on the same nodes
@@ -289,8 +290,7 @@ each produce a WARN naming that source.
 
 Only the latest attempt of a line counts: a line queued again under the same name, or replaced by a fixed copy whose
 `FUSED_SUPERSEDES=<name>[,<name>]` word names it, is no longer a failure once its successor succeeds. A run that stops
-as intended says so in its note file (`$FUSED_NOTE_FILE`): `claimed` (another launcher has its
-work), `handed-off` (a guard passed it on), or `cancelled`, which the owner writes before stopping a run on purpose
+as intended says so in its note file (`$FUSED_NOTE_FILE`): `cancelled`, which the owner writes before stopping a run on purpose
 (`echo cancelled > <logs>/<run id>-<name>.note`). A server the launcher stops is noted `stopped`. `--history` lists
 every attempt. The report only stats files, reads logs, opens databases read-only and asks `scontrol` for node
 loads, so it runs on a login node. The idle and stuck checks run only while the launcher is alive (a `state.json`

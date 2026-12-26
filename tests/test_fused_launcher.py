@@ -149,9 +149,7 @@ def test_a_record_that_fails_once_is_written_later(tmp_path: pathlib.Path) -> No
         "blocks 1 {at} KIND=command -- bash {at}/blocks.sh\nquick 1 {at} KIND=command -- sleep 0.3\n",
     )
     logs = tmp_path / "logs"
-    (tmp_path / "blocks.sh").write_text(
-        f"mv {logs} {tmp_path}/away\nsleep 1\nmkdir -p {logs}\nmv {tmp_path}/away/* {logs}\nsleep 0.3\n"
-    )
+    (tmp_path / "blocks.sh").write_text(f"mv {logs} {tmp_path}/away\nsleep 1\nmv {tmp_path}/away {logs}\nsleep 0.3\n")
     done = launch(instances, env)
     assert "could not append to" in done.stderr and "could not write" in done.stderr
     assert done.returncode == 0, done.stdout + done.stderr
