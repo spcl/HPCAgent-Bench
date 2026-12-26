@@ -22,9 +22,7 @@ STARTUP = 30
 def test_a_planned_allocation_still_starts_its_lines_after_the_launchers_startup(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], walltime: str
 ) -> None:
-    rows = "".join(
-        f"{name}\t1\t{walltime}\t{tmp_path}\tKIND=command -- true\t{tmp_path}/{name}.env\n" for name in ("a", "b")
-    )
+    rows = "".join(f"{name}\t1\t{walltime}\t{tmp_path}\t\t{tmp_path}/{name}.env\n" for name in ("a", "b"))
     monkeypatch.setattr(sys, "stdin", io.StringIO(rows))
     instances = tmp_path / "instances.txt"
     fused_plan.main(
@@ -45,6 +43,9 @@ def test_a_planned_allocation_still_starts_its_lines_after_the_launchers_startup
         ]
     )
     booked = seconds_of(capsys.readouterr().out.split("time=")[1].strip())
+    services = tmp_path / "hpcagent_bench" / "cluster" / "services.sbatch"
+    services.parent.mkdir(parents=True)
+    services.write_text("exit 0\n")
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     (bin_dir / "scontrol").write_text("#!/bin/bash\necho n1\necho n2\n")

@@ -176,15 +176,13 @@ def split_fused(setup: Setup, env_file: pathlib.Path, setups_file: pathlib.Path)
     split = sorted(folder.glob("*.env"))
     for path in split:
         owned = path.with_suffix(".keys").read_text(encoding="utf-8").split()
-        unset = path.with_suffix(".unset").read_text(encoding="utf-8").split()
         # A value of the job must not stand in for a key the setup owns.
-        base = {name: value for name, value in {**setup.env, **keys}.items() if name not in (*owned, *unset)}
+        base = {name: value for name, value in {**setup.env, **keys}.items() if name not in owned}
         values = sourced(path, base)
         if broken := [name for name in owned if "\n" in values.get(name, "")]:
             raise PrepareError(f"setup {path.stem}: {broken[0]} resolves to several lines")
         resolved = path.with_suffix(".resolved")
-        lines = [*(f"{name}={values.get(name, '')}" for name in owned), *(f"-{name}" for name in unset)]
-        resolved.write_text("".join(f"{line}\n" for line in lines), encoding="utf-8")
+        resolved.write_text("".join(f"{name}={values.get(name, '')}\n" for name in owned), encoding="utf-8")
         run_file.write_values(resolved, path.with_suffix(".config.json"))
         run_file.freeze(resolved, path.with_suffix(".run.json"), setup.run)
     return split
@@ -196,8 +194,7 @@ def prepare_fused(setup: Setup, env_file: pathlib.Path, check_only: bool) -> int
     shared = setup.env.get("SHARED_HOST_DIR", "")
     for path in split:
         heading(f"fused setup {path.stem}")
-        dropped = ("SETUPS_FILE", *path.with_suffix(".unset").read_text(encoding="utf-8").split())
-        env = {name: value for name, value in setup.env.items() if name not in dropped}
+        env = {name: value for name, value in setup.env.items() if name != "SETUPS_FILE"}
         env[config.RUN_ENV] = str(path.with_suffix(".run.json"))
         if shared:
             env["SHARED_HOST_DIR"] = f"{shared}/setups/{path.stem}"

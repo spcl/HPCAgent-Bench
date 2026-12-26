@@ -21,8 +21,8 @@ def write(directory: pathlib.Path, rows: list[dict[str, object]], setups: dict[s
     return directory / "out"
 
 
-def run(directory: pathlib.Path, out: pathlib.Path) -> int:
-    return fused_split.split(directory / "job.env", directory / "p.jsonl", directory / "s.json", out)
+def run(directory: pathlib.Path, out: pathlib.Path) -> None:
+    fused_split.split(directory / "job.env", directory / "p.jsonl", directory / "s.json", out)
 
 
 def test_problems_are_grouped_by_their_env_file_and_keep_their_recorded_setup(tmp_path: pathlib.Path) -> None:
@@ -32,18 +32,15 @@ def test_problems_are_grouped_by_their_env_file_and_keep_their_recorded_setup(tm
         {"id": 3, "task": "t", "request_actions": {}, "kernel": "k3", "env_file": "a", "setup": "rec-a"},
     ]
     out = write(tmp_path, rows)
-    assert run(tmp_path, out) == 0
+    run(tmp_path, out)
     grouped = {name: [json.loads(line) for line in (out / f"{name}.jsonl").read_text().splitlines()] for name in "ab"}
     assert [row["kernel"] for row in grouped["a"]] == ["k1", "k3"]
     assert [row["kernel"] for row in grouped["b"]] == ["k2"]
     assert all(row["setup"] == "rec-a" for row in grouped["a"])
     env = (out / "b.env").read_text().splitlines()
     assert "KEEP=1" in env
-    # No setup spec can unset a key: a job-level X stays in every split env.
     assert "X=1" in env
     assert "SETUP=rec-b" in env
-    # No production writer emits unset keys: the file stays empty for readers that still expect one.
-    assert (out / "b.unset").read_text() == ""
     assert (out / "a.keys").read_text() == "SETUP\n"
 
 
