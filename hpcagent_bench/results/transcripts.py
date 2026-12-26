@@ -13,7 +13,7 @@ import dataclasses
 import hashlib
 import json
 import pathlib
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 
 import pydantic
 from hpcagent_agent.driver import harnesses, token_cost, token_fold
@@ -40,7 +40,7 @@ from hpcagent_agent.stream_models import (
 
 from hpcagent_bench import canary
 from hpcagent_bench.cache_files import file_sha256
-from hpcagent_bench.run_layout import CLAUDE_LOG, TOKENS_NAME
+from hpcagent_bench.run_layout import CLAUDE_LOG, CLAUDE_SESSIONS, OPENHANDS_STATE, TOKENS_NAME
 from hpcagent_bench.support import zst
 
 __all__ = [
@@ -73,6 +73,7 @@ __all__ = [
     "harness_of",
     "history",
     "logs",
+    "lost",
     "marked",
     "miniswe_records",
     "miniswe_sources",
@@ -91,6 +92,7 @@ __all__ = [
     "restore",
     "session_records",
     "sources",
+    "sources_read",
     "stamped",
     "stream_event_records",
     "stream_logs",
@@ -112,8 +114,6 @@ SCHEMA = 1
 #: zstd compression level.
 ZSTD_LEVEL = 19
 
-#: Claude Code sessions directory in a worker directory.
-CLAUDE_SESSIONS = pathlib.PurePosixPath("home/.claude/projects")
 #: Claude Code session record types holding no turn.
 SESSION_METADATA = frozenset(
     {
@@ -536,7 +536,7 @@ def miniswe_records(worker: pathlib.Path, files: Sequence[pathlib.Path]) -> list
 
 def openhands_sources(worker: pathlib.Path) -> list[pathlib.Path]:
     """OpenHands source files."""
-    state = worker / run_openhands.STATE_DIR
+    state = worker / OPENHANDS_STATE
     persisted = sorted(p for p in state.rglob("*") if p.is_file() and not p.is_symlink()) if state.is_dir() else []
     named = [path for path in (worker / run_openhands.EVENTS, worker / runner_common.CHECKPOINT) if path.is_file()]
     return [*named, *persisted]
@@ -811,6 +811,46 @@ def read(path: pathlib.Path) -> list[Record]:
     if not records or records[0].get("kind") != "extract" or records[0].get("schema") != SCHEMA:
         raise ValueError(f"{path}: not a transcript extract of schema {SCHEMA}")
     return records
+
+
+class SourcePrint(pydantic.BaseModel):
+    """One transcript file as the header of an extract names it."""
+
+    model_config = pydantic.ConfigDict(frozen=True, extra="forbid")
+
+    path: str
+    bytes: int
+    sha256: str
+
+
+class Header(pydantic.BaseModel):
+    """The part of an extract's first line that says which files it was read from."""
+
+    model_config = pydantic.ConfigDict(frozen=True, extra="ignore")
+
+    sources: list[SourcePrint]
+
+
+def sources_read(path: pathlib.Path) -> dict[str, str]:
+    """The sha256 of each transcript file the extract at ``path`` was read from, by its path in the worker directory.
+    Raises ``ValueError`` if ``path`` is no extract."""
+    return {source.path: source.sha256 for source in Header.model_validate(read(path)[0]).sources}
+
+
+def lost(worker: pathlib.Path, harness: str, read_files: Collection[object]) -> bool:
+    """Whether the agent in ``worker`` ran and yet ``read_files``, the transcript files found of it, is empty: its
+    record counts turns or tokens, or an attempt of it ended and the log of its harness is gone (a runner that failed
+    before its first model call leaves that log and no transcript). A tuner keeps no transcript, and the files of a
+    harness without an extractor are not known."""
+    if read_files or harness == harnesses.TUNER or harness not in EXTRACTORS:
+        return False
+    tokens = worker / TOKENS_NAME
+    if tokens.is_file():
+        record = EpisodeRecord.model_validate_json(tokens.read_bytes())
+        if record.turns or record.tokens or record.tokens_billed:
+            return True
+    logged = harness in logs() and (worker / logs()[harness]).is_file()
+    return bool(token_cost.attempt_ledger(worker)) and not logged
 
 
 def stream_logs(records: Sequence[Record]) -> Iterator[tuple[str, list[dict[str, pydantic.JsonValue]]]]:
