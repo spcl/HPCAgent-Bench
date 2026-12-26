@@ -97,9 +97,10 @@ class Running:
 
 @dataclasses.dataclass(frozen=True, slots=True)
 class State:
-    """The launcher's state.json: when it was written, its free nodes, queued line names and running runs."""
+    """The state of a job's launchers: their free nodes, queued line names and running runs, and for each launcher that
+    lists work its file and when it was written."""
 
-    t: float = 0.0
+    written: tuple[tuple[str, float], ...] = ()
     free: tuple[str, ...] = ()
     queued: tuple[str, ...] = ()
     running: tuple[Running, ...] = ()
@@ -138,7 +139,8 @@ def read_state_with_problems(log_dir: pathlib.Path) -> tuple[State, list[Problem
             problems.append(Problem("WARN", f"{path}: unreadable state record ({exc})"))
             continue
         entries = tuple(Running(run.name, split_nodes(run.nodes), run.since, run.server) for run in record.running)
-        states.append(State(record.t, split_nodes(record.free), record.queued, entries))
+        written = ((path.name, record.t),) if entries or record.queued else ()
+        states.append(State(written, split_nodes(record.free), record.queued, entries))
     free: list[str] = []
     queued: list[str] = []
     running: list[Running] = []
@@ -146,8 +148,9 @@ def read_state_with_problems(log_dir: pathlib.Path) -> tuple[State, list[Problem
         free.extend(node for node in state.free if node not in free)
         queued.extend(name for name in state.queued if name not in queued)
         running.extend(entry for entry in state.running if entry not in running)
-    # The age is the main launcher's: a second one that still writes must not hide that it died.
-    return State(states[0].t if states else 0.0, tuple(free), tuple(queued), tuple(running)), problems
+    # One age per launcher: one that still writes must not hide that another died.
+    ages = tuple(entry for state in states for entry in state.written)
+    return State(ages, tuple(free), tuple(queued), tuple(running)), problems
 
 
 def stamp(text: str) -> float:
@@ -387,21 +390,16 @@ def report(
     runs = attempts(events)
     newest = latest(runs)
     problems = line_problems(events) + event_problems + state_problems
-    # A launcher rewrites state.json every round (30 s by default). Stale state with work still listed means
+    # A launcher rewrites its state file every round (30 s by default). Stale state with work still listed means
     # the launcher died and left its last running list behind: that is a FAIL, not "no checks to run".
-    active = bool(state.running or state.queued)
-    age = now - state.t
-    stale = active and age >= STALE_SECONDS
-    live = bool(state.running) and not stale
-    if stale:
-        problems.append(
-            Problem(
-                "FAIL",
-                f"state.json is {age:.0f}s old with {len(state.running)} running and {len(state.queued)} queued line(s): "
-                "the launcher died",
-            )
-        )
-    elif active:
+    active = bool(state.written)
+    dead = [(name, now - t) for name, t in state.written if now - t >= STALE_SECONDS]
+    live = bool(state.running) and not dead
+    problems += [
+        Problem("FAIL", f"{name} is {age:.0f}s old and lists running or queued lines: the launcher died")
+        for name, age in dead
+    ]
+    if active and not dead:
         if state.queued and not state.running:
             problems.append(
                 Problem(

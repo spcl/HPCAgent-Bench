@@ -90,11 +90,16 @@ def test_an_idle_node_while_lines_wait_is_one_warning(tmp_path: pathlib.Path) ->
     events.append(end("10:00:30", "b", "902", 0, nodes="n2"))
     now = fused_health.stamp("2026-12-08T10:45:00+01:00")
     running = (fused_health.Running("a", ("n1",), now, False),)
-    state = fused_health.State(now, ("n2", "n3"), ("big",), running)
+    state = fused_health.State((("state.json", now),), ("n2", "n3"), ("big",), running)
     limits = fused_health.Limits(idle_minutes=30)
     problems = fused_health.idle_problems(events, state, now, limits)
     assert [p.text.split(":")[0] for p in problems] == ["n2", "n3"], problems
-    assert fused_health.idle_problems(events, fused_health.State(now, ("n2",), (), running), now, limits) == []
+    assert (
+        fused_health.idle_problems(
+            events, fused_health.State((("state.json", now),), ("n2",), (), running), now, limits
+        )
+        == []
+    )
 
 
 def test_a_stuck_child_is_one_warning() -> None:
@@ -118,7 +123,7 @@ def test_a_stuck_child_is_one_warning() -> None:
         fused_health.Running("srv-1", ("n5",), now - 5400, True),
     )
     loads = {"n1": 1.0, "n2": 60.0, "n3": 1.0, "n4": 0.5, "n5": 0.1}
-    state = fused_health.State(now, (), (), running)
+    state = fused_health.State((("state.json", now),), (), (), running)
     problems = fused_health.stuck_problems(state, runs, loads, now, fused_health.Limits(stuck_minutes=60))
     assert [p.text for p in problems] == ["render: running 90 min at load n1 1.0"]
 
@@ -298,10 +303,22 @@ def test_a_second_launchers_records_are_read_too(tmp_path: pathlib.Path) -> None
     assert any(p.level == "FAIL" and "second-line" in p.text for p in problems), problems
 
 
-def test_a_second_launcher_that_writes_does_not_hide_a_dead_main_one(tmp_path: pathlib.Path) -> None:
-    (tmp_path / "state.json").write_text(json.dumps(state_record(1)))
-    (tmp_path / "state.second.json").write_text(json.dumps(state_record(1000)))
-    assert fused_health.read_state_with_problems(tmp_path)[0].t == 1
+@pytest.mark.parametrize("dead", ["state.json", "state.second.json"])
+def test_a_launcher_that_writes_does_not_hide_a_dead_one(tmp_path: pathlib.Path, dead: str) -> None:
+    """Only the main launcher's age was looked at: a second one could die with lines running and `health` said nothing."""
+    now = 10_000
+    for name in ("state.json", "state.second.json"):
+        written = now - 1200 if name == dead else now
+        (tmp_path / name).write_text(json.dumps(state_record(written, running=(name,))))
+    problems, unused_summary = fused_health.report(tmp_path, [], [], now=now)
+    assert [p.text.split()[0] for p in problems if p.level == "FAIL"] == [dead]
+
+
+def test_a_launcher_that_finished_its_lines_is_not_dead(tmp_path: pathlib.Path) -> None:
+    (tmp_path / "state.json").write_text(json.dumps(state_record(10_000, running=("a",))))
+    (tmp_path / "state.second.json").write_text(json.dumps(state_record(1)))
+    problems, unused_summary = fused_health.report(tmp_path, [], [], now=10_000)
+    assert [p for p in problems if p.level == "FAIL"] == []
 
 
 def test_stamps_honour_the_timezone_offset() -> None:

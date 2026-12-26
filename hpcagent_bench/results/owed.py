@@ -371,7 +371,7 @@ def cut_episodes(job_dirs: Iterable[pathlib.Path], setup: str = "") -> dict[Run,
                 continue
             if (label := collect.worker_label(worker)) is not None:
                 # Resumed launch line carries spent_seconds; the cut adds to it.
-                ran = math.ceil(log.stat().st_mtime - prompt.stat().st_mtime)
+                ran = max(0, math.ceil(log.stat().st_mtime - prompt.stat().st_mtime))
                 cut[problem_run(problem)] = (job_dir, label, (problem.spent_seconds or 0) + ran)
     return cut
 

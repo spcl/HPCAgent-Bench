@@ -95,7 +95,7 @@ class MemberPrint(pydantic.BaseModel):
     bytes: int
 
 
-class OmitReason(enum.StrEnum):
+class OmitReason(enum.Enum):
     """Why an episode's file is in no tar."""
 
     BINARY = "binary data"

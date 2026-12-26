@@ -385,6 +385,20 @@ def test_an_extension_resumes_the_timed_out_session_in_its_own_folder_and_counts
     assert [json.loads(line)["folder"] for line in folders] == ["agent-5"]
 
 
+def test_a_continued_episode_the_job_kills_leaves_no_record_of_the_earlier_launch(tmp_path: pathlib.Path) -> None:
+    """The restored tokens.json stayed in the worker folder: `owed` took the episode for recorded and never continued it."""
+    restore_timed_out_episode(tmp_path)
+    (tmp_path / "resume" / "7" / "agents" / "node-0" / "problem-3-worker-1" / "tokens.json").write_text("{}")
+
+    def killed(command: list[str], cwd: pathlib.Path, env: dict[str, str], stdout: TextIO, stderr: int) -> object:
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        run_agent(tmp_path, killed, extension_env(tmp_path, "100"), stamps=EXTEND)
+    assert (tmp_path / capture.WORKDIR / "claude.log").is_file()
+    assert not (tmp_path / capture.WORKDIR / "tokens.json").exists()
+
+
 def test_a_continued_episode_states_the_resumes_its_earlier_launches_already_charged(tmp_path: pathlib.Path) -> None:
     """The restored ledger: a launch that resumed once and ended, then one cut off after a resume of its own, which
     no record ever charged."""
