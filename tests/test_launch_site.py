@@ -67,7 +67,7 @@ ACCOUNT = {"SALLOC_ACCOUNT": "a1", "SLURM_ACCOUNT": "a1"}
 REPO_JIT = "/repo dir/.cache/jit"
 
 #: case: (environment, what site_env.sh adds or changes, what cache_env.sh adds or changes, its shell variables,
-#: whether it warns that weights load from $SCRATCH)
+#: whether it warns that weights load from $SCRATCH: in a job only, a submitting shell does not know the system yet)
 CASES = {
     "bare": (
         {"SCRATCH": "/s/u/x", "HOME": "/h/u"},
@@ -77,7 +77,7 @@ CASES = {
             "EDF_PATH": "/h/u/.edf",
         },
         cpf("/s/u/x/.hpcagentbench-cache"),
-        True,
+        False,
     ),
     "every_value_named": (
         PRESET,
@@ -87,7 +87,14 @@ CASES = {
         False,
     ),
     "account_and_empty_values": (
-        {"SCRATCH": "/s", "SBATCH_ACCOUNT": "a1", "HPCAGENT_BENCH_NICE": "", "EDF_PATH": "", "HOME": "/h"},
+        {
+            "SLURM_JOB_ID": "7",
+            "SCRATCH": "/s",
+            "SBATCH_ACCOUNT": "a1",
+            "HPCAGENT_BENCH_NICE": "",
+            "EDF_PATH": "",
+            "HOME": "/h",
+        },
         {**DEFAULTS, **ACCOUNT, "EDF_PATH": "/h/.edf"},
         {**roots("/s", "/s/.hpcagentbench-cache", "/s", "0"), **ACCOUNT, "EDF_PATH": "/h/.edf"},
         cpf("/s/.hpcagentbench-cache"),
@@ -300,3 +307,22 @@ def test_stripe_weights_sets_the_old_layout(tmp_path: pathlib.Path, monkeypatch:
     monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
     assert site.stripe_weights(pathlib.Path("/hub")) == 0
     assert (tmp_path / "argv").read_text() == "setstripe -E 64M -c 1 -E -1 -c -1 -S 16M /hub\n"
+
+
+# Reproducer (never remove): staging said that weights load from $SCRATCH on a system whose fast_scratch is known
+@pytest.mark.parametrize("fast", ["/flash/u", ""])
+def test_a_submitting_shell_names_slow_weights_only_without_a_fast_scratch(tmp_path: pathlib.Path, fast: str) -> None:
+    systems = tmp_path / "systems.yaml"
+    systems.write_text("ours:\n  gpus_per_node: 4\n" + (f"  fast_scratch: {fast}\n" if fast else ""))
+    cluster = paths.ROOT / "hpcagent_bench" / "cluster"
+    code = f'. {cluster}/env.sh; . {cluster}/submit_common.sh; apply_site_facts; echo "$FAST_SCRATCH"'
+    env = {
+        "PATH": "/usr/bin:/bin",
+        "HPCAGENT_BENCH_HOST_PYTHON": sys.executable,
+        "HPCAGENT_BENCH_SYSTEMS_FILE": str(systems),
+        "HPCAGENT_BENCH_SYSTEM": "ours",
+        "SCRATCH": "/s/u",
+    }
+    done = subprocess.run(["bash", "-c", code], env=env, capture_output=True, text=True, check=False)
+    assert done.stdout.strip() == (fast or "/s/u"), done.stderr
+    assert ("weights load from $SCRATCH" in done.stderr) is not bool(fast), done.stderr

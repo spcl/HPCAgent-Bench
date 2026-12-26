@@ -139,8 +139,10 @@ def cache_roots(environ: Mapping[str, str]) -> Exports:
 
 
 def warn_slow_weights(environ: Mapping[str, str]) -> None:
+    """Say so when this job reads its weights from $SCRATCH. Outside a job nothing is known yet: a submitting shell
+    takes the system's ``fast_scratch`` after this (``submit_common.sh apply_site_facts``, which says it then)."""
     scratch = environ.get("SCRATCH")
-    if scratch and not environ.get("FAST_SCRATCH"):
+    if environ.get("SLURM_JOB_ID") and scratch and not environ.get("FAST_SCRATCH"):
         # On a capacity tier every server's start waits for its slowest rank's read.
         print(
             f"cache_env: FAST_SCRATCH unset, model weights load from $SCRATCH ({scratch}); name the site's flash "
