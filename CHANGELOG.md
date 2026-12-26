@@ -8,7 +8,7 @@
 - **DaCe is an extra.** `pip install 'hpcagent-bench[dace-extended]'` installs what `pip install hpcagent-bench` did
   before. The `cpu`, `amdgpu`, `nvgpu`, `dev` and `docs` extras include it. Without DaCe every command stops and names
   the extra.
-- **dace-extended >= 1.2.0 and dace-relayout >= 0.6.0 are required.** hpcagent-bench 1.2.0 does not work with
+- **dace-extended >= 1.2.0 and dace-relayout >= 0.6.1 are required.** hpcagent-bench 1.2.0 does not work with
   dace-extended 1.2.0, although its requirement allows it. Upgrade, or pin `dace-extended==1.1.13` there.
 
 ### Refused keys and settings
