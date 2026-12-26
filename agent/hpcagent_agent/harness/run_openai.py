@@ -142,10 +142,13 @@ async def run_agent(
 
     class Recorder(RunHooks[Any]):
         """Records each call's usage and output to ``log``, and calibrates ``windowed_by`` (its conversation's window)
-        on what that call was sent."""
+        on what that call was sent. ``conversation`` names a subagent run in the usage log."""
 
-        def __init__(self, log: pathlib.Path, windowed_by: runner_common.HistoryWindow | None) -> None:
+        def __init__(
+            self, log: pathlib.Path, windowed_by: runner_common.HistoryWindow | None, conversation: str = ""
+        ) -> None:
             self.log = log
+            self.conversation = conversation
             self.windowed_by = windowed_by
             self.sent: Sequence[Any] = ()
 
@@ -154,7 +157,7 @@ async def run_agent(
 
         async def on_llm_end(self, context: Any, agent: Any, response: Any) -> None:  # noqa: ANN401
             line = agents_usage(response.usage)
-            usage_log.append(line)
+            usage_log.append(line, self.conversation)
             if self.windowed_by is not None:
                 self.windowed_by.calibrate(self.sent, runner_common.line_prompt(line))
             write_line(self.log, {"output": [item.model_dump(mode="json") for item in response.output]})
@@ -228,14 +231,15 @@ async def run_agent(
                 except (pydantic.ValidationError, KeyError) as exc:
                     return f"unusable task call ({exc!r}): send a subagent_type of {sorted(helpers)} and a prompt"
                 runs.append(helper.name)
-                log = transcript.with_name(f"openai.subagent-{len(runs)}-{helper.name}.jsonl")
+                conversation = f"subagent-{len(runs)}-{helper.name}"
+                log = transcript.with_name(f"openai.{conversation}.jsonl")
                 # Its own window: a long subagent job compacts like the episode instead of overflowing the context.
                 own = new_window()
                 result = await Runner.run(
                     helper,
                     prompt,
                     max_turns=max_turns,
-                    hooks=Recorder(log, own),
+                    hooks=Recorder(log, own, conversation),
                     run_config=RunConfig(tracing_disabled=True, call_model_input_filter=windowed_by(own)),
                 )
                 return str(result.final_output)
