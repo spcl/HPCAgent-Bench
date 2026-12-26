@@ -83,11 +83,13 @@ TRANSCRIPTS = {
     f"{WORKER}/.experiments/exp-1.c": "void k(void) {}\n",
     f"{WORKER}/results.tsv": "exp\tspeedup\n",
 }
-#: The transcript files of the fixture's episode (a Claude Code one: no ``tokens.json`` names its harness, its log
-#: does): a default copy holds their extract instead, ``--full-transcripts`` both.
+#: The transcript files of the fixture's episode, which its extract is read from (a Claude Code one: no
+#: ``tokens.json`` names its harness, its log does).
 FULL = (f"{WORKER}/claude.log", f"{WORKER}/home/.claude/projects/p/session.jsonl")
-#: The files of the episode every copy holds whole.
-KEPT = tuple(rel for rel in TRANSCRIPTS if rel not in FULL)
+#: The stream log, which only a ``--full-transcripts`` copy holds: a default one has the extract in its place.
+STREAM = FULL[0]
+#: The files of the episode every copy holds whole, its session among them.
+KEPT = tuple(rel for rel in TRANSCRIPTS if rel != STREAM)
 #: Where a copy holds the fixture's episode's extract, relative to its job.
 EXTRACT = f"{WORKER}/{transcripts.EXTRACT_NAME}"
 #: Files holding a key or a token, by name: never copied.
@@ -155,7 +157,7 @@ def test_copy_collects_every_kind_and_leaves_sources_untouched(sources: pathlib.
         "TRANSCRIPTS",
     }
     assert not any("900/home/" in c or c.endswith("worklist.jsonl") for c in copied)
-    assert not any(c.endswith(tuple(FULL)) for c in copied)
+    assert not any(c.endswith(STREAM) for c in copied)
     assert n == 3 + len(KEPT)
     with connect(out / "runs/runs/camp-1/900/judge/rank-0/hpcagent_bench0.db") as conn:
         assert conn.execute("select x from submissions").fetchall() == [(42,)]
@@ -490,15 +492,15 @@ def test_archive_never_removes_a_protected_root_itself(
 def test_copy_keeps_every_transcript_and_log_and_no_secret(
     sources: pathlib.Path, tmp_path: pathlib.Path, full: bool
 ) -> None:
-    """Every file of an episode's worker directory but its transcripts is in the copy with its bytes, whatever its
-    type (the episode's record, a workflow's experiment log and file), with the extract of its transcripts (the
-    stream log and the Claude Code session under the agent's home), naming each by its sha256."""
+    """Every file of an episode's worker directory but its stream log is in the copy with its bytes, whatever its
+    type (the episode's record, its Claude Code session under the agent's home, a workflow's experiment log and file),
+    with the extract of its transcripts (the stream log and the session), naming each by its sha256."""
     out = tmp_path / "data"
     collect.copy(roots(sources), out, full_transcripts=full)
     job, kept = sources / "runs/camp-1/900", out / "runs/runs/camp-1/900"
     whole = TRANSCRIPTS if full else KEPT
     assert {rel: (kept / rel).read_bytes() for rel in whole} == {rel: (job / rel).read_bytes() for rel in whole}
-    assert [rel for rel in FULL if (kept / rel).exists()] == ([*FULL] if full else [])
+    assert (kept / STREAM).exists() is full
     header = transcripts.read(kept / EXTRACT)[0]
     assert header["sources"] == [
         {"path": rel.removeprefix(f"{WORKER}/"), "bytes": len((job / rel).read_bytes()), "sha256": sha(job / rel)}

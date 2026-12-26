@@ -1,9 +1,9 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Collect an experiment's recorded data into one self-describing directory, verify it, archive it (copy-only:
-sources read-only, overlapping outputs refused, DBs copied as consistent snapshots, every episode's logs and the
-extract of its transcripts (:mod:`hpcagent_bench.results.transcripts`; the transcripts whole with
-``--full-transcripts``), no secret, with every file a re-grade reads: prebuilt libraries, agent libraries). Verify checks every file by hash, every graded source and library by its own hash
+sources read-only, overlapping outputs refused, DBs copied as consistent snapshots, every episode's logs, its Claude
+Code sessions and the extract of its transcripts (:mod:`hpcagent_bench.results.transcripts`; the stream logs and the
+other harnesses' transcripts whole with ``--full-transcripts``), no secret, with every file a re-grade reads: prebuilt libraries, agent libraries). Verify checks every file by hash, every graded source and library by its own hash
 and every recorded episode's transcript extract by presence; ``archive --remove-sources`` is the only removal of run
 data.
 
@@ -90,6 +90,7 @@ __all__ = [
     "graded_of",
     "graded_problems",
     "in_copy",
+    "in_session",
     "in_worker",
     "is_db",
     "job_dir_of",
@@ -230,12 +231,11 @@ def wanted(kind: DataSource, rel: pathlib.PurePath) -> bool:
     file of an episode's worker directory outside skipped folders, its transcript folders included; the DBs."""
     if secret(rel.name):
         return False
-    inner = in_worker(rel) if kind is DataSource.RUNS else None
-    if inner is not None and any(inner.is_relative_to(t) for t in TRANSCRIPT_DIRS):
+    if kind is DataSource.RUNS and in_session(rel):
         return True
     if any(skipped_dir(part) for part in rel.parts[:-1]):
         return False
-    if is_db(rel) or inner is not None:
+    if is_db(rel) or (kind is DataSource.RUNS and in_worker(rel) is not None):
         return True
     match kind:
         case DataSource.RUNS:
@@ -244,6 +244,12 @@ def wanted(kind: DataSource, rel: pathlib.PurePath) -> bool:
             )
         case DataSource.DB:
             return False
+
+
+def in_session(rel: pathlib.PurePath) -> bool:
+    """Whether ``rel`` lies in a session folder (:data:`TRANSCRIPT_DIRS`) of an episode's worker directory."""
+    inner = in_worker(rel)
+    return inner is not None and any(inner.is_relative_to(t) for t in TRANSCRIPT_DIRS)
 
 
 def worker_of(rel: pathlib.PurePosixPath) -> pathlib.PurePosixPath | None:
@@ -285,8 +291,9 @@ class Plan:
 
 
 def plan(root: Root, *, full: bool) -> Plan:
-    """:class:`Plan` of ``root``: every collected file (:func:`walk`) but, unless ``full``, the transcript files an
-    extract replaces."""
+    """:class:`Plan` of ``root``: every collected file (:func:`walk`) but, unless ``full``, the logs an extract
+    replaces. A session file (:data:`TRANSCRIPT_DIRS`) stays whole: it is small and holds the tool results no extract
+    does."""
     files = list(walk(root))
     found = workers(root, files) if root.kind is DataSource.RUNS else []
     extracts = [w for w in found if w.harness in transcripts.EXTRACTORS]
@@ -296,7 +303,7 @@ def plan(root: Root, *, full: bool) -> Plan:
         if w.harness not in transcripts.EXTRACTORS and not full
     ]
     if not full:
-        replaced = {source for w in extracts for source in w.sources}
+        replaced = {source for w in extracts for source in w.sources if not in_session(source)}
         files = [rel for rel in files if rel not in replaced]
     return Plan(files, extracts, refused)
 
@@ -848,7 +855,8 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="keep every transcript file whole (Claude Code stream logs and sessions, mini-SWE-agent trajectories, "
         "OpenHands events and state, runner checkpoints) besides its extract; by default only the extract (reasoning, "
-        "text, tool calls, tool results as id + length + sha256, usage, timestamps, attempts)",
+        "text, tool calls, tool results as id + length + sha256, usage, timestamps, attempts) and Claude Code's "
+        "session files",
     )
     ar = sub.add_parser("archive", help="verify, then tar")
     ar.add_argument(
