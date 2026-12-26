@@ -169,6 +169,7 @@ Runs at float64, the default, are unchanged unless a line says so.
   two extents, a distributed grade without `startup.grid`, device tiles for a C, C++ or Fortran kernel, `place` of an
   array that a `zip` or `unzip` made, and `startup.load` with a prebuilt library. `/profile` refuses `place`.
 - `cpf.bridge.render_canonical` takes a `binding`, for a program whose requests split an argument.
+- The `/build` call that the `icml-feedback` prompt shows sends the episode token. The judge of a fused job refused it.
 
 ### Launcher
 
