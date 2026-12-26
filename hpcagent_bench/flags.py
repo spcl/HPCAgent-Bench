@@ -563,24 +563,36 @@ def ncores() -> int:
     return max(1, n)
 
 
+class GpuArchUnknownError(RuntimeError):
+    """This host has no GPU to read the target from, and neither ``HPCAGENT_BENCH_SM`` nor ``HPCAGENT_BENCH_GFX`` names
+    it."""
+
+
+#: ``nvidia-smi``'s compute capability of the first GPU, ``9.0``.
+COMPUTE_CAPABILITY = re.compile(r"(\d+)\.(\d+)")
+
+
 def detect_sm() -> str:
-    """The local GPU's compute capability as ``"sm_XX"`` (env override; ``sm_80`` fallback)."""
+    """The local GPU's compute capability as ``"sm_XX"`` (env override); raises :class:`GpuArchUnknownError` when
+    unavailable."""
     env = os.environ.get("HPCAGENT_BENCH_SM")
     if env:
         return env if env.startswith("sm_") else f"sm_{env}"
     try:
-        out = (
-            subprocess.check_output(["nvidia-smi", "--query-gpu=compute_cap", "--format=csv,noheader"], timeout=5)
-            .decode()
-            .strip()
-            .splitlines()
+        out = subprocess.check_output(
+            ["nvidia-smi", "--query-gpu=compute_cap", "--format=csv,noheader"], text=True, timeout=5
         )
-        if out:
-            cap = out[0].strip().replace(".", "")
-            return f"sm_{cap}"
-    except (OSError, subprocess.SubprocessError, UnicodeDecodeError):
-        pass
-    return "sm_80"
+    except (OSError, subprocess.SubprocessError, UnicodeDecodeError) as exc:
+        raise GpuArchUnknownError(
+            f"cannot detect the NVIDIA GPU arch, nvidia-smi failed: {exc}; set HPCAGENT_BENCH_SM"
+        ) from exc
+    match = COMPUTE_CAPABILITY.match(out.strip())
+    if match is None:
+        raise GpuArchUnknownError(
+            f"cannot detect the NVIDIA GPU arch: nvidia-smi names no compute capability ({out.strip()!r}); "
+            "set HPCAGENT_BENCH_SM"
+        )
+    return f"sm_{match[1]}{match[2]}"
 
 
 #: Seconds ``rocminfo`` gets to enumerate.
@@ -600,10 +612,6 @@ def image_gpu_arch() -> tuple[str, ...]:
     except FileNotFoundError:
         return ()
     return tuple(arch for arch in (part.strip() for part in text.split(";")) if arch)
-
-
-class GpuArchUnknownError(RuntimeError):
-    """This host has no AMD GPU to read the GFX target from, and ``HPCAGENT_BENCH_GFX`` names none."""
 
 
 def detect_gfx() -> str:

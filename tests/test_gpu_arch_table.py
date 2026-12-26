@@ -401,6 +401,26 @@ def test_detect_gfx_raises_instead_of_guessing_when_rocminfo_is_missing(
         flags.detect_gfx()
 
 
+@pytest.mark.parametrize(
+    ("script", "message"),
+    [("exit 9", "nvidia-smi failed"), ("true", "names no compute capability"), ("echo '[N/A]'", "names no compute")],
+    ids=["query-fails", "prints-nothing", "no-capability"],
+)
+def test_an_nvidia_arch_that_cannot_be_read_is_refused_instead_of_guessed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, script: str, message: str
+) -> None:
+    """Reproducer: a failing nvidia-smi compiled for sm_80 without a word."""
+    smi = tmp_path / "nvidia-smi"
+    smi.write_text(f"#!/bin/sh\n{script}\n")
+    smi.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path), prepend=":")
+    monkeypatch.delenv("HPCAGENT_BENCH_SM", raising=False)
+    with pytest.raises(flags.GpuArchUnknownError, match=f"{message}.*HPCAGENT_BENCH_SM"):
+        flags.detect_sm()
+    smi.write_text("#!/bin/sh\nprintf '9.0\\n12.0\\n'\n")
+    assert flags.detect_sm() == "sm_90"
+
+
 def test_detect_gfx_returns_the_first_gpu_agent_with_no_stamp_or_a_matching_one(
     monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
 ) -> None:
