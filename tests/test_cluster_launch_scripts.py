@@ -21,7 +21,6 @@ FUSED = {
     "release_grace_seconds": 0,
     "reassign": False,
     "inbox": None,
-    "note_file": "note",
 }
 
 
@@ -1053,19 +1052,20 @@ def test_launchers_of_one_job_never_get_the_same_run_id(tmp_path: pathlib.Path) 
     assert refused.returncode != 0 and "no folder to claim run ids in" in refused.stderr
 
 
+# Reproducer (never remove): the 100th line got the run id <job>100, which every reader files under job <job>1
 def test_a_claim_loop_that_cannot_find_a_free_run_id_fails_with_a_named_reason(tmp_path: pathlib.Path) -> None:
-    """Every id in a launcher's range is claimed: it stops after 100 tries, drops the line with a named
+    """Every id in a launcher's range is claimed: it stops after the last one, drops the line with a named
     reason and fails the job instead of spinning forever."""
     instances = tmp_path / "instances.txt"
     instances.write_text(f"a 1 {tmp_path} KIND=command -- true\n")
     env = fused_stubs(tmp_path)
     claims = pathlib.Path(env["PATH"].split(":")[0]).parent / ".hpcagent-bench-run-ids" / "9"
     claims.mkdir(parents=True)
-    for index in range(1, 101):
+    for index in range(1, 100):
         (claims / f"9{index:02d}").mkdir()
     done = run_launcher(instances, env)
     assert done.returncode == 1, done.stderr
-    assert "could not claim a run id after 100 tries" in done.stderr, done.stderr
+    assert "all 99 run ids of the job are taken" in done.stderr, done.stderr
     events = fused_health.read_events(tmp_path / "logs")
     assert [e["reason"] for e in events if e["event"] == "dropped"] == ["claim-exhausted"]
 

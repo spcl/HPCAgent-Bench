@@ -167,7 +167,7 @@ def test_the_launcher_records_attempts_notes_and_state(tmp_path: pathlib.Path) -
         f"claim 1 {tmp_path} KIND=command -- bash {claim}\nbroken 1 {tmp_path} KIND=command -- false\n"
     )
     config = model.FusedConfig(
-        min_left_seconds=3600, poll_seconds=0.1, release_grace_seconds=0, reassign=False, inbox=None, note_file="note"
+        min_left_seconds=3600, poll_seconds=0.1, release_grace_seconds=0, reassign=False, inbox=None
     )
     (tmp_path / fused.CONFIG_NAME).write_text(config.model_dump_json())
     subprocess.run(
@@ -205,9 +205,11 @@ def test_an_added_server_never_starts_on_fewer_nodes_than_its_line_names(
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(slurm, "hostnames", lambda nodelist: ["n1", "n2"])
     monkeypatch.setattr(slurm, "job_end_epoch", lambda job: 4102444800)
+    monkeypatch.setattr(slurm, "job_nodes", lambda job: ["n1", "n2"])
+    monkeypatch.setenv("HPCAGENT_BENCH_EXPERIMENTS_DIR", str(tmp_path))
     monkeypatch.setattr(fused.Launcher, "spawn", lambda launcher, run: None)
     config = model.FusedConfig(
-        min_left_seconds=3600, poll_seconds=0.1, release_grace_seconds=0, reassign=True, inbox=None, note_file="n"
+        min_left_seconds=3600, poll_seconds=0.1, release_grace_seconds=0, reassign=True, inbox=None
     )
     (tmp_path / fused.CONFIG_NAME).write_text(config.model_dump_json())
     busy, lost = tmp_path / "busy", tmp_path / "lost"

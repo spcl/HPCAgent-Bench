@@ -18,6 +18,7 @@ __all__ = [
     "SrunStep",
     "hostnames",
     "job_end_epoch",
+    "job_nodes",
     "srun_has_oom_kill_step",
     "step_command",
     "trampoline",
@@ -136,6 +137,11 @@ def hostnames(nodelist: str) -> list[str]:
     if not names:
         raise SlurmError(f"scontrol show hostnames {nodelist} listed no node")
     return names
+
+
+def job_nodes(job_id: str) -> list[str]:
+    """The nodes the job holds now: without those it released or, under ``--no-kill``, lost to a node failure."""
+    return hostnames(run(["squeue", "-h", "-j", job_id, "-o", "%N"]).strip())
 
 
 def job_end_epoch(job_id: str) -> int:

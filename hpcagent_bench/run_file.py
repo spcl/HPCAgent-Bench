@@ -139,14 +139,15 @@ class Scheduler(Strict):
     limits_ceiling: StrictStr = ""
     #: Launcher knobs, compiled from this file: the launcher takes no shell default for any of them.
     fused_min_left_seconds: Count = 3600
-    #: Booked on top of the fused plan's makespan, for the launcher's startup and polls.
-    fused_start_margin_seconds: Annotated[StrictInt, Field(ge=0)] = 600
+    #: Booked on top of the fused plan's makespan, for the launcher's startup and polls. Longer than the ten minutes the
+    #: launcher waits for a squeue that fails (``launch.fused.BLIND_ROUNDS``): a line whose floor is its whole walltime
+    #: must still start after them.
+    fused_start_margin_seconds: Annotated[StrictInt, Field(ge=0)] = 1800
     fused_poll_seconds: Annotated[StrictInt, Field(ge=1)] = 30
+    #: How long free nodes wait for a ``fused_inbox`` file before they go back; without an inbox they go at once.
     fused_release_grace_seconds: Annotated[StrictInt, Field(ge=0)] = 1800
     fused_reassign: StrictBool = False
     fused_inbox: StrictStr = ""
-    #: The suffix of each run's note file under the launcher's logs directory.
-    fused_note_file: StrictStr = "note"
 
     check_walltimes = field_validator(
         "time", "prepare_time", "prepare_min_time", "goldens_time", "goldens_min_time", mode="before"

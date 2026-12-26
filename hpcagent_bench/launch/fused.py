@@ -28,10 +28,12 @@ import json
 import os
 import pathlib
 import re
+import signal
 import socket
 import subprocess
 import sys
 import time
+import types
 
 from hpcagent_bench.cluster import fused_health
 from hpcagent_bench.launch import model, procs, slurm
@@ -40,10 +42,14 @@ __all__ = ["CONFIG_NAME", "Launcher", "QueuedLine", "main", "parse_line"]
 
 #: The launcher settings file beside an instances file.
 CONFIG_NAME = "fused.json"
-#: Polls in a row without an answer from squeue after which a launcher with nothing running gives up on its queue
-#: (ten minutes at the default ``scheduler.fused_poll_seconds``).
-ROUNDS_WITHOUT_TIME = 20
+#: Rounds in a row that could not read the job or the file system after which a launcher with nothing running gives up
+#: on its queue (ten minutes at the default ``scheduler.fused_poll_seconds``).
+BLIND_ROUNDS = 20
+#: The last ``<k>`` of a run id ``<job id><k>``: every reader takes the last two digits off to find the job.
+LAST_INDEX = 99
 ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+#: The suffix of the note file each run may write beside its logs.
+NOTE_SUFFIX = "note"
 #: The longest note a run may leave.
 NOTE_BYTES = 64
 
@@ -127,14 +133,17 @@ class Launcher:
 
     __slots__ = (
         "attempts",
+        "allocation",
         "auto_free",
         "batch_host",
+        "blind",
+        "blind_rounds",
         "claims",
         "config",
         "dropped",
         "ended",
         "env",
-        "event_failed",
+        "experiments",
         "events",
         "recorded",
         "free",
@@ -143,14 +152,17 @@ class Launcher:
         "index",
         "instances",
         "job",
+        "logged",
         "logs",
         "queue",
         "runs",
         "serve_count",
         "state",
+        "state_failed",
+        "stopping",
         "taken",
         "templates",
-        "rounds_without_time",
+        "told_runs",
         "total_nodes",
         "warned_time_unknown",
     )
@@ -171,20 +183,30 @@ class Launcher:
         tag = f".{step or f'first{first}'}" if step or first else ""
         self.events = self.logs / f"events{tag}.jsonl"
         self.state = self.logs / f"state{tag}.json"
-        self.event_failed = False
-        #: Every event of this launcher, as written to its log.
+        #: Whether the last write of the state file failed.
+        self.state_failed = False
+        #: Every event of this launcher, and how many of them its log holds.
         self.recorded: list[dict[str, str]] = []
+        self.logged = 0
         # A step launcher on FUSED_NODES does not own or release its nodes.
         self.auto_free = not env.get("FUSED_NODES")
         self.batch_host = env.get("SLURMD_NODENAME") or socket.gethostname().split(".")[0]
-        nodelist = env.get("FUSED_NODES") or env.get("SLURM_JOB_NODELIST", "")
+        # Setup envs resolve PROBLEMS_FILE relative to the site directory, as submit does.
+        self.experiments = env.get("HPCAGENT_BENCH_EXPERIMENTS_DIR", "")
+        if not self.experiments:
+            raise slurm.SlurmError("HPCAGENT_BENCH_EXPERIMENTS_DIR is unset: the submitter sets it")
+        nodelist = env.get("SLURM_JOB_NODELIST", "")
         if not nodelist:
             raise slurm.SlurmError("SLURM_JOB_NODELIST is unset: not inside an allocation")
         try:
-            self.free = slurm.hostnames(nodelist)
+            #: The job's nodes in Slurm's order, which every slice keeps: srun ranks a step's nodes in that order, and
+            #: a run takes rank 0 for the first node of its list.
+            self.allocation = slurm.hostnames(nodelist)
+            own = slurm.hostnames(env.get("FUSED_NODES") or nodelist)
         except slurm.SlurmError as exc:
             self.event("warn", source="scontrol", reason="unavailable")
             raise slurm.SlurmError(f"scontrol cannot list {nodelist}; refusing to start: {exc}") from exc
+        self.free = [node for node in self.allocation if node in own]
         self.total_nodes = len(self.free)
         #: The environment every run starts from.
         self.env = dict(env)
@@ -209,8 +231,12 @@ class Launcher:
         self.hold_nodes = False
         self.idle_since = 0.0
         self.warned_time_unknown = False
-        #: Rounds in a row in which squeue could not tell the time left.
-        self.rounds_without_time = 0
+        #: Whether this round could not read the job or the file system, and how many in a row could not.
+        self.blind = False
+        self.blind_rounds = 0
+        #: Set by SIGTERM: start nothing more, stop the runs and record their ends.
+        self.stopping = False
+        self.told_runs = False
         if self.config.inbox is not None:
             (self.config.inbox / "taken").mkdir(parents=True, exist_ok=True)
         # Every launcher claims its run ids under a shared directory: without one, two launchers of the same job
@@ -225,18 +251,28 @@ class Launcher:
     def event(self, what: str, /, **fields: str) -> None:
         record = {"t": stamp(), "job": os.environ.get("SLURM_JOB_ID", ""), "event": what, **fields}
         self.recorded.append(record)
+        self.write_events()
+
+    def write_events(self) -> None:
+        """Append the events the log does not hold yet: one a failed write left out goes with the next."""
+        if self.logged == len(self.recorded):
+            return
         try:
             with self.events.open("a", encoding="utf-8") as handle:
-                handle.write(json.dumps(record) + "\n")
+                handle.write("".join(json.dumps(record) + "\n" for record in self.recorded[self.logged :]))
         except OSError as exc:
-            complain(f"launch_fused: could not append a {what} event to {self.events}: {exc}")
-            self.event_failed = True
+            complain(f"launch_fused: could not append to {self.events}, trying again: {exc}")
+            return
+        self.logged = len(self.recorded)
 
     def drop_line(self, name: str, reason: str, detail: str = "") -> None:
         """A line that will never start fails the job; the event carries the reason."""
         say(f"never started ({detail or reason}): {name}")
         self.event("dropped", name=name, reason=reason)
         self.dropped.append(name)
+
+    def drop_wide(self, line: QueuedLine, need: int) -> None:
+        self.drop_line(line.name, "too-wide", f"{need} nodes, the launcher has {self.total_nodes}")
 
     def take_lines(self, path: pathlib.Path) -> None:
         """Queue runs and register @serve templates; malformed, duplicated or oversized lines are dropped."""
@@ -260,7 +296,7 @@ class Launcher:
                 self.taken.add(line.name)
                 self.event("queued", name=line.name, nodes=str(need), kind=line.kind)
             else:
-                self.drop_line(line.name, "too-wide", f"{need} nodes, the launcher has {self.total_nodes}")
+                self.drop_wide(line, need)
 
     def take_server(self, text: str) -> None:
         words = text.split()
@@ -341,8 +377,8 @@ class Launcher:
         return line.nodes + (self.templates[pool].nodes if pool else 0)
 
     def claim_run_id(self) -> str:
-        """A run id no launcher of this job has used, "" after 100 taken ones."""
-        for attempt in range(100):
+        """A run id no launcher of this job has used, "" once all of them are taken."""
+        while self.index < LAST_INDEX:
             self.index += 1
             run_id = f"{self.job}{self.index:02d}"
             try:
@@ -353,14 +389,16 @@ class Launcher:
         return ""
 
     def start(self, line: QueuedLine, name: str = "") -> Run | None:
-        """Launch ``line`` on the first free nodes it needs; None when it was dropped."""
+        """Launch ``line`` on the first free nodes it needs; None when it was dropped. An OSError leaves every node
+        free: only what precedes the slice raises one."""
         name = name or line.name
         if line.kind not in ("setup", "command", "server"):
             self.drop_line(name, "bad-kind")
             return None
+        user_pool = self.line_pool(line)
         run_id = self.claim_run_id()
         if not run_id:
-            complain(f"could not claim a run id after 100 tries under {self.claims}")
+            complain(f"all {LAST_INDEX} run ids of the job are taken under {self.claims}")
             self.drop_line(name, "claim-exhausted")
             return None
         nodes, self.free = self.free[: line.nodes], self.free[line.nodes :]
@@ -376,25 +414,24 @@ class Launcher:
             kind=line.kind,
             supersedes=line.exports.get("FUSED_SUPERSEDES", ""),
         )
-        run = Run(line, name, run_id, nodes, int(time.time()), None, user_pool=self.line_pool(line))
+        run = Run(line, name, run_id, nodes, int(time.time()), None, user_pool=user_pool)
         self.spawn(run)
         self.runs.append(run)
         return run
 
+    def note_path(self, run: Run) -> pathlib.Path:
+        return self.logs / f"{run.run_id}-{run.name}.{NOTE_SUFFIX}"
+
     def spawn(self, run: Run) -> None:
         """The run's process, with the node slice as its whole allocation; srun still places steps inside this job."""
         line, count = run.line, str(run.line.nodes)
-        # Setup envs resolve PROBLEMS_FILE relative to the site directory, as submit does.
-        experiments = self.env.get("HPCAGENT_BENCH_EXPERIMENTS_DIR", "")
-        if not experiments:
-            raise slurm.SlurmError("HPCAGENT_BENCH_EXPERIMENTS_DIR is unset: the submitter sets it")
         argv, workdir = list(line.argv), line.checkout
         if line.env_file:
             script = f"{line.checkout}/hpcagent_bench/cluster/services.sbatch"
             argv = ["bash", script, str(pathlib.Path(line.env_file).resolve())]
-            workdir = experiments
+            workdir = self.experiments
         env = self.env | {
-            "FUSED_NOTE_FILE": str(self.logs / f"{run.run_id}-{run.name}.{self.config.note_file}"),
+            "FUSED_NOTE_FILE": str(self.note_path(run)),
             "HPCAGENT_BENCH_RUN_ID": run.run_id,
             "SLURM_JOB_NODELIST": ",".join(run.nodes),
             "SLURM_NODELIST": ",".join(run.nodes),
@@ -406,21 +443,21 @@ class Launcher:
             "SLURM_JOB_NAME": run.name,
             "HPCAGENT_BENCH_REPO": line.checkout,
             "CLUSTER_SCRIPT_DIR": f"{line.checkout}/hpcagent_bench/cluster",
-            "SLURM_SUBMIT_DIR": experiments,
+            "SLURM_SUBMIT_DIR": self.experiments,
         }
         env |= line.exports
         base = self.logs / f"{run.run_id}-{run.name}"
-        with open(f"{base}.out", "wb") as out, open(f"{base}.err", "wb") as err:
-            # The statuses a shell reports: 2 without the working directory, 127 without the program.
-            if not os.path.isdir(workdir) or not argv:
-                err.write(f"launch_fused: no directory {workdir} or no command\n".encode())
-                run.spawn_status = 2
-                return
-            try:
+        # The statuses a shell reports: 2 without the working directory, 127 without the program, 126 otherwise.
+        try:
+            with open(f"{base}.out", "wb") as out, open(f"{base}.err", "wb") as err:
+                if not os.path.isdir(workdir) or not argv:
+                    err.write(f"launch_fused: no directory {workdir} or no command\n".encode())
+                    run.spawn_status = 2
+                    return
                 run.popen = subprocess.Popen(argv, env=env, cwd=workdir, stdout=out, stderr=err)
-            except OSError as exc:
-                err.write(f"launch_fused: {exc}\n".encode())
-                run.spawn_status = 127 if isinstance(exc, FileNotFoundError) else 126
+        except OSError as exc:
+            complain(f"launch_fused: {run.name}: {exc}")
+            run.spawn_status = 127 if isinstance(exc, FileNotFoundError) else 126
 
     def start_server(self, pool: str) -> bool:
         """One more server of the pool from its @serve line, named ``<name>-<count>``."""
@@ -434,14 +471,22 @@ class Launcher:
         return True
 
     def time_left(self) -> int | None:
-        """Seconds to the allocation's end, None when squeue cannot tell. No caller substitutes a floor."""
+        """Seconds to the allocation's end, None when squeue cannot tell. No caller substitutes a floor. Every start
+        asks first, so this is also where the free nodes Slurm took from the job (a node failure) are forgotten."""
         try:
-            return int(slurm.job_end_epoch(self.job) - time.time())
+            left = int(slurm.job_end_epoch(self.job) - time.time())
+            held = slurm.job_nodes(self.job)
         except slurm.SlurmError:
             return None
+        if lost := [node for node in self.free if node not in held]:
+            say(f"lost {' '.join(lost)}: no longer in the job")
+            self.event("warn", source="squeue", reason="node-lost", nodes=",".join(lost))
+            self.total_nodes -= len(lost)
+            self.free = [node for node in self.free if node in held]
+        return left
 
     def warn_time_left(self) -> None:
-        self.rounds_without_time += 1
+        self.blind = True
         if self.warned_time_unknown:
             return
         self.warned_time_unknown = True
@@ -467,10 +512,9 @@ class Launcher:
             if not users:
                 self.stop_servers(pool)
                 continue
-            fits = template.nodes <= len(self.free)
             if not self.servers(pool):
                 left = self.time_left()
-                if fits and left is not None and left >= min_left:
+                if template.nodes <= len(self.free) and left is not None and left >= min_left:
                     say(f"replace the server of {pool}: it ended under {len(users)} running setup(s)")
                     self.start_server(pool)
                 else:
@@ -478,7 +522,7 @@ class Launcher:
                         self.warn_time_left()
                     self.hold_nodes = True
                 continue
-            if not (self.config.reassign and not self.queue and fits):
+            if not self.config.reassign or self.queue or template.nodes > len(self.free):
                 continue
             reports = [pathlib.Path(pool, "runs", run.run_id, "pool-demand") for run in users]
             demand = sum(pool_demand(report) for report in reports)
@@ -487,13 +531,13 @@ class Launcher:
             available = len(list(pathlib.Path(pool, "servers").glob(f"{self.job}*.json")))
             if demand > best_demand and len(self.servers(pool)) <= available:
                 best, best_demand = pool, demand
-        # A server replaced after `best` was picked may have taken the nodes it fitted on.
-        if not best or self.templates[best].nodes > len(self.free):
+        if not best:
             return
         left = self.time_left()
         if left is None:
             self.warn_time_left()
-        elif left >= min_left:
+        # A server replaced after `best` was picked, or a lost node, may have taken the nodes it fitted on.
+        elif left >= min_left and self.templates[best].nodes <= len(self.free):
             say(f"reassign: {best_demand} unstarted episode(s) for {best}")
             self.start_server(best)
             self.hold_nodes = True
@@ -504,7 +548,6 @@ class Launcher:
         if left is None:
             self.warn_time_left()
             return
-        self.rounds_without_time = 0
         min_left = self.config.min_left_seconds
         if left < min_left:
             if self.queue:
@@ -513,61 +556,55 @@ class Launcher:
                 self.drop_line(line.name, "min-left")
             self.queue = []
             return
-        pending, self.queue = self.queue, []
-        for position, line in enumerate(pending):
-            # A dropped line may be queued again under its name: its dependents wait for that one.
-            alive = {run.name for run in self.runs} | {one.name for one in (*pending[position + 1 :], *self.queue)}
-            if lost := sorted(set(line.names("FUSED_AFTER")) & set(self.dropped) - self.ended - alive):
-                self.drop_line(line.name, "after-dropped", f"it waits for {','.join(lost)}, which never started")
-                continue
-            floor = line.exports.get("FUSED_LINE_MIN_LEFT", "")
-            if floor:
-                if not floor.isdecimal():
-                    self.drop_line(line.name, "bad-line-min-left")
-                    continue
-                left = self.time_left()
-                if left is None:
-                    # Start nothing until squeue can tell the time again.
-                    self.warn_time_left()
-                    self.queue += pending[position:]
-                    return
-                if left < int(floor):
-                    say(f"dropping {line.name}: {left}s left, under FUSED_LINE_MIN_LEFT={floor}")
-                    self.drop_line(line.name, "line-min-left")
-                    continue
-            if set(line.names("FUSED_AFTER")) <= self.ended and self.need(line) <= len(self.free):
+        # A line leaves the queue only once it started or was dropped: a round that fails midway loses none.
+        for line in tuple(self.queue):
+            if self.dropped_unstartable(line, left):
+                self.queue.remove(line)
+            elif set(line.names("FUSED_AFTER")) <= self.ended and self.need(line) <= len(self.free):
                 pool = self.needs_server(line)
                 if pool and not self.start_server(pool):
-                    continue
-                self.start(line)
-            else:
-                self.queue.append(line)
+                    self.drop_line(line.name, "claim-exhausted", f"no server for {pool}")
+                else:
+                    self.start(line)
+                self.queue.remove(line)
+
+    def dropped_unstartable(self, line: QueuedLine, left: int) -> bool:
+        """Drop a queued line that can never start with ``left`` seconds to go; False when it still can."""
+        floor = line.exports.get("FUSED_LINE_MIN_LEFT", "")
+        # A dropped line may be queued again under its name: its dependents wait for that one.
+        alive = {run.name for run in self.runs} | {other.name for other in self.queue if other is not line}
+        if lost := sorted(set(line.names("FUSED_AFTER")) & set(self.dropped) - self.ended - alive):
+            self.drop_line(line.name, "after-dropped", f"it waits for {','.join(lost)}, which never started")
+        elif floor and not floor.isdecimal():
+            self.drop_line(line.name, "bad-line-min-left")
+        elif floor and left < int(floor):
+            say(f"dropping {line.name}: {left}s left, under FUSED_LINE_MIN_LEFT={floor}")
+            self.drop_line(line.name, "line-min-left")
+        elif (need := self.need(line)) > self.total_nodes:
+            self.drop_wide(line, need)
+        else:
+            return False
+        return True
 
     def release_free(self) -> None:
-        """Return the free nodes (except the batch host) after the grace idle, allowing inbox arrivals."""
+        """Return the free nodes (except the batch host) while other lines run. An inbox may still bring lines, so with
+        one the nodes first wait out the grace, and an idle launcher waits it out before the job ends."""
         if not (self.auto_free and not self.hold_nodes and not self.queue and self.free):
             self.idle_since = 0.0
             return
-        self.idle_since = self.idle_since or time.time()
-        if int(time.time()) - int(self.idle_since) < self.config.release_grace_seconds:
-            return
-        self.idle_since = 0.0
+        if self.config.inbox is not None:
+            self.idle_since = self.idle_since or time.time()
+            if int(time.time()) - int(self.idle_since) < self.config.release_grace_seconds:
+                return
+            self.idle_since = 0.0
         drop = [node for node in self.free if node != self.batch_host]
-        if not drop:
+        if not drop or not self.runs:
             return
         try:
-            held = slurm.run(["squeue", "-h", "-j", self.job, "-o", "%N"]).strip()
-            current = slurm.hostnames(held)
-        except slurm.SlurmError as exc:
-            say(f"cannot list the job's nodes ({exc}); keeping every node until the next round")
-            self.idle_since = time.time()
-            return
-        keep = ",".join(node for node in current if node not in drop)
-        try:
+            keep = ",".join(node for node in slurm.job_nodes(self.job) if node not in drop)
             slurm.run(["scontrol", "update", f"JobId={self.job}", f"NodeList={keep}"])
         except slurm.SlurmError as exc:
-            complain(f"could not release {' '.join(drop)}; keeping every node from here on: {exc}")
-            self.auto_free = False
+            complain(f"could not release {' '.join(drop)}, trying again: {exc}")
             return
         say(f"released {' '.join(drop)}")
         self.event("released", nodes=",".join(drop))
@@ -595,6 +632,7 @@ class Launcher:
             ],
         }
         tmp = self.state.with_name(f"{self.state.name}.tmp")
+        self.state_failed = False
         try:
             tmp.write_text(json.dumps(record) + "\n", encoding="utf-8")
             tmp.replace(self.state)
@@ -602,7 +640,7 @@ class Launcher:
             with contextlib.suppress(OSError):
                 tmp.unlink(missing_ok=True)
             complain(f"launch_fused: could not write {self.state}: {exc}")
-            self.event_failed = True
+            self.state_failed = True
 
     def reap(self) -> None:
         """Record every ended run and take its nodes back."""
@@ -610,49 +648,88 @@ class Launcher:
             status = run.status()
             if status is None:
                 continue
+            # Remove a killed server's pool file so no setup stripes onto it.
+            if run.server_pool:
+                pathlib.Path(run.server_pool, "servers", f"{run.run_id}.json").unlink(missing_ok=True)
             nodes = ",".join(run.nodes)
             say(f"end {run.name} status={status} nodes={nodes}")
-            note = read_note(self.logs / f"{run.run_id}-{run.name}.{self.config.note_file}")
+            note = read_note(self.note_path(run))
             if not note and run.retired:
                 note = "stopped"
             self.event("end", name=run.name, run_id=run.run_id, status=str(status), note=note, nodes=nodes)
             self.ended.add(run.name)
-            # Remove a killed server's pool file so no setup stripes onto it.
-            if run.server_pool:
-                pathlib.Path(run.server_pool, "servers", f"{run.run_id}.json").unlink(missing_ok=True)
-            self.free += run.nodes
+            self.free = [node for node in self.allocation if node in self.free or node in run.nodes]
             self.runs.remove(run)
 
-    def step(self) -> None:
-        self.fill()
-        self.reassign()
-        self.release_free()
+    def round(self) -> None:
+        """One poll. A file system error ends the round and never the running lines: the next round tries again."""
+        self.blind = False
+        try:
+            self.reap()
+            if self.stopping:
+                self.stop_runs()
+            else:
+                self.read_inbox()
+                self.fill()
+                self.reassign()
+                self.release_free()
+        except OSError as exc:
+            complain(f"launch_fused: this round failed, trying again: {exc}")
+            self.blind = True
+        self.blind_rounds = self.blind_rounds + 1 if self.blind else 0
+        self.write_events()
         self.write_state()
 
+    def unfinished(self) -> bool:
+        """Whether a run is left, a free node waits out the grace, or queued lines wait for a readable job."""
+        if self.runs or self.stopping:
+            return bool(self.runs)
+        return bool(self.idle_since or (self.queue and 0 < self.blind_rounds < BLIND_ROUNDS))
+
+    def request_stop(self, signum: int, frame: types.FrameType | None) -> None:
+        self.stopping = True
+
+    def pause(self) -> None:
+        """Wait for the next poll, at most a second of it once stopping."""
+        until = time.monotonic() + self.config.poll_seconds
+        while (left := until - time.monotonic()) > 0:
+            time.sleep(min(1.0, left))
+            if self.stopping:
+                return
+
+    def stop_runs(self) -> None:
+        """Pass SIGTERM on, once. Slurm kills the job KillWait (30 s) after its own, or the moment this process ends:
+        the launcher stays until the runs have written their records."""
+        if self.told_runs:
+            return
+        self.told_runs = True
+        say(f"SIGTERM: stopping {len(self.runs)} run(s)")
+        for run in self.runs:
+            if run.popen is not None:
+                run.popen.terminate()
+
     def run(self) -> int:
-        """Launch and poll until no run is left and no free node waits out the grace; 1 when a line never ran. Queued
-        lines that wait for squeue alone keep the allocation for :data:`ROUNDS_WITHOUT_TIME` rounds."""
+        """Launch and poll until nothing is :meth:`unfinished`; 1 when a line failed or never ran."""
+        signal.signal(signal.SIGTERM, self.request_stop)
         self.take_lines(self.instances)
-        self.read_inbox()
-        self.step()
-        while self.runs or self.idle_since or (self.queue and 0 < self.rounds_without_time < ROUNDS_WITHOUT_TIME):
-            time.sleep(self.config.poll_seconds)
-            self.read_inbox()
-            self.reap()
-            self.step()
+        self.round()
+        while self.unfinished():
+            self.pause()
+            self.round()
         for line in self.queue:
             self.drop_line(line.name, "launcher-ended")
         self.queue = []
         self.write_state()
         if self.dropped:
             complain(f"{len(self.dropped)} line(s) never started")
-        if self.event_failed:
-            complain("an event or state write failed")
+        unrecorded = self.state_failed or self.logged < len(self.recorded)
+        if unrecorded:
+            complain("the last event or state write failed")
         # The one rule of ``hpcagent-bench health``: a line's latest run counts, and a run that replaced it clears it.
         problems = fused_health.line_problems(self.recorded)
         for problem in problems:
             complain(problem.text)
-        return int(bool(problems or self.event_failed))
+        return int(bool(problems or unrecorded))
 
 
 def pool_demand(report: pathlib.Path) -> int:

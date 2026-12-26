@@ -305,7 +305,6 @@ def test_the_fused_job_runs_every_setup_on_one_allocation_and_packs_its_runs(tmp
         "FUSED_RELEASE_GRACE_SECONDS": "1800",
         "FUSED_REASSIGN": "0",
         "FUSED_INBOX": "",
-        "FUSED_NOTE_FILE": "note",
     }
     result = subprocess.run(
         [BASH, str(probe)], env=env, cwd=tmp_path, capture_output=True, text=True, timeout=60, check=False
@@ -358,7 +357,6 @@ def plan_probe(tmp_path: pathlib.Path, body: str) -> subprocess.CompletedProcess
             "FUSED_RELEASE_GRACE_SECONDS": "1800",
             "FUSED_REASSIGN": "0",
             "FUSED_INBOX": "",
-            "FUSED_NOTE_FILE": "note",
         },
         cwd=tmp_path,
         capture_output=True,

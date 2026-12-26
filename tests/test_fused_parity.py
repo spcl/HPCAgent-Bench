@@ -1,7 +1,8 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The fused launcher starts the runs, with the argv, working directory and Slurm view, that launch_fused.sbatch
-started, and records the same events (tests/data/launch_parity/fused.json was recorded from that shell)."""
+started, and records the same events (tests/data/launch_parity/fused.json was recorded from that shell; its free nodes
+are restated in the job's order, which the shell did not keep)."""
 
 import json
 import os
@@ -100,7 +101,7 @@ def launched(tmp_path: pathlib.Path, inbox: pathlib.Path | None = None) -> subpr
     """The launcher run on :func:`site`'s instances."""
     instances, env = site(tmp_path)
     config = model.FusedConfig(
-        min_left_seconds=3600, poll_seconds=0.1, release_grace_seconds=0, reassign=False, inbox=inbox, note_file="note"
+        min_left_seconds=3600, poll_seconds=0.1, release_grace_seconds=0, reassign=False, inbox=inbox
     )
     (tmp_path / fused.CONFIG_NAME).write_text(config.model_dump_json())
     python_path = {name: os.environ[name] for name in ("PYTHONPATH",) if name in os.environ}
