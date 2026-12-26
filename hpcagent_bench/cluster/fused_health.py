@@ -136,7 +136,7 @@ def read_state_with_problems(log_dir: pathlib.Path) -> tuple[State, list[Problem
         try:
             record = StateRecord.model_validate_json(path.read_bytes())
         except (OSError, ValidationError) as exc:
-            problems.append(Problem("WARN", f"{path}: unreadable state record ({exc})"))
+            problems.append(Problem("FAIL", f"{path}: unreadable state record ({exc})"))
             continue
         entries = tuple(Running(run.name, split_nodes(run.nodes), run.since, run.server) for run in record.running)
         written = ((path.name, record.t),) if entries or record.queued else ()
@@ -161,7 +161,7 @@ def stamp(text: str) -> float:
 
 def read_events_with_problems(log_dir: pathlib.Path) -> tuple[list[dict[str, str]], list[Problem]]:
     """The launcher's events, in order. A torn last line (the launcher writing), a corrupt record or an event
-    outside the shared vocabulary is reported as a WARN, never raised."""
+    outside the shared vocabulary is reported as a FAIL, never raised: it may hide one."""
     # The main launcher and a second one (state/events suffixed by its first index or step) share the log dir.
     paths = [log_dir / "events.jsonl", *sorted(log_dir.glob("events.*.jsonl"))]
     events: list[dict[str, str]] = []
@@ -179,7 +179,7 @@ def read_events_with_problems(log_dir: pathlib.Path) -> tuple[list[dict[str, str
                 why = "; ".join(
                     f"{'.'.join(map(str, error['loc'])) or 'line'}: {error['msg']}" for error in exc.errors()
                 )
-                problems.append(Problem("WARN", f"{path}:{number}: unreadable event ({why})"))
+                problems.append(Problem("FAIL", f"{path}:{number}: unreadable event ({why})"))
     return events, problems
 
 
@@ -192,25 +192,21 @@ def attempts(events: Iterable[Mapping[str, str]]) -> list[Attempt]:
     """Every start, in order, with the end that matched its run id."""
     by_run: dict[str, Attempt] = {}
     for event in events:
-        kind = event.get("event")
-        if kind == "start":
+        if event["event"] == "start":
             by_run[event["run_id"]] = Attempt(
                 name=event["name"],
-                attempt=int(event.get("attempt") or 1),
+                attempt=int(event["attempt"]),
                 run_id=event["run_id"],
-                nodes=event.get("nodes", ""),
-                kind=event.get("kind", "command"),
+                nodes=event["nodes"],
+                kind=event["kind"],
                 started=stamp(event["t"]),
-                supersedes=tuple(name for name in event.get("supersedes", "").split(",") if name),
+                supersedes=tuple(name for name in event["supersedes"].split(",") if name),
             )
-        elif kind == "end" and event.get("run_id") in by_run:
+        elif event["event"] == "end" and event["run_id"] in by_run:
             run = by_run[event["run_id"]]
             run.ended = stamp(event["t"])
-            run.status = int(event.get("status") or 0)
-            run.note = event.get("note", "")
-        elif kind == "server" and by_run:
-            # The start event just before belongs to this pool server.
-            list(by_run.values())[-1].kind = "server"
+            run.status = int(event["status"])
+            run.note = event["note"]
     return list(by_run.values())
 
 
@@ -241,9 +237,11 @@ def line_problems(events: Sequence[Mapping[str, str]]) -> list[Problem]:
         if run.state == "failed" and run.name not in replaced
     ]
     for event in events:
-        name = event.get("name", "")
-        if event.get("event") == "dropped" and name not in newest and name not in replaced:
-            problems.append(Problem("FAIL", f"{name}: never started ({event.get('reason', '')})"))
+        if event["event"] != "dropped":
+            continue
+        name = event["name"]
+        if name not in newest and name not in replaced:
+            problems.append(Problem("FAIL", f"{name}: never started ({event['reason']})"))
     return problems
 
 
@@ -254,8 +252,8 @@ def idle_problems(events: Sequence[Mapping[str, str]], state: State, now: float,
     last_use: dict[str, float] = {}
     first = stamp(events[0]["t"]) if events else now
     for event in events:
-        if event.get("event") in ("start", "end"):
-            for node in event.get("nodes", "").split(","):
+        if event["event"] in ("start", "end"):
+            for node in event["nodes"].split(","):
                 last_use[node] = stamp(event["t"])
     problems = []
     for node in state.free:
@@ -359,10 +357,6 @@ def key_problems(dirs: Mapping[str, pathlib.Path]) -> list[Problem]:
     for run_id, run_dir in sorted(dirs.items()):
         counts: dict[str, list[int]] = collections.defaultdict(lambda: [0, 0])
         logs = sorted(run_dir.glob("agents/node-*/litellm-k*.log"))
-        if not logs:
-            problems.append(
-                Problem("WARN", f"run {run_id}: no proxy logs under {run_dir}/agents/node-*/litellm-k*.log")
-            )
         for log in logs:
             slot = log.stem.removeprefix("litellm-")
             text = log.read_text(encoding="utf-8", errors="replace")
@@ -390,6 +384,8 @@ def report(
     runs = attempts(events)
     newest = latest(runs)
     problems = line_problems(events) + event_problems + state_problems
+    if not any(log_dir.glob("events*.jsonl")):
+        problems.append(Problem("FAIL", f"{log_dir}: no events.jsonl, so no launcher wrote here"))
     # A launcher rewrites its state file every round (30 s by default). Stale state with work still listed means
     # the launcher died and left its last running list behind: that is a FAIL, not "no checks to run".
     active = bool(state.written)
@@ -434,7 +430,7 @@ def report(
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """Print the report; exit 1 when there is a current problem."""
+    """Print the report; exit 1 when a problem is a FAIL."""
     parser = argparse.ArgumentParser(prog="hpcagent-bench health", description="the current problems of a fused job")
     parser.add_argument("log_dir", type=pathlib.Path, help="the fused job's logs folder (<instances dir>/logs)")
     parser.add_argument(
@@ -465,7 +461,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.history:
         for run in attempts(read_events(args.log_dir)):
             print(f"  {run.name} attempt {run.attempt} run {run.run_id} {run.state} {run.nodes}")
-    return 1 if problems else 0
+    return int(any(problem.level == "FAIL" for problem in problems))
 
 
 if __name__ == "__main__":

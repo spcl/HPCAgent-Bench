@@ -78,6 +78,18 @@ def test_only_a_line_whose_latest_attempt_failed_is_a_failure(tmp_path: pathlib.
     assert "1 failed" in summary[0] and "1 superseded" in summary[0], summary
 
 
+# Reproducer (never remove): `health` exited 1 for every healthy job, since the checks it skipped are warnings, and named
+# no failure for a folder no launcher had written to (fused_health.main)
+def test_health_exits_1_for_a_failure_and_not_for_a_warning(
+    tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_log(tmp_path / "logs", [start("10:00:00", "a", "901"), end("10:01:00", "a", "901", 0)])
+    assert fused_health.main([str(tmp_path / "logs")]) == 0
+    assert "WARN" in capsys.readouterr().out
+    assert fused_health.main([str(tmp_path / "typo")]) == 1
+    assert "FAIL" in capsys.readouterr().out
+
+
 def test_a_line_dropped_unstarted_is_a_failure(tmp_path: pathlib.Path) -> None:
     write_log(tmp_path, [event("10:00:00", "dropped", name="wide", reason="too-wide")])
     problems, _ = fused_health.report(tmp_path, [], [])
@@ -261,7 +273,7 @@ def test_queued_lines_with_no_running_line_are_a_warning(tmp_path: pathlib.Path)
 def test_degraded_check_inputs_are_warnings_naming_their_source(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """scontrol absent or silent, a missing database and a missing proxy log each say where the check could
+    """scontrol absent or silent and a missing database each say where the check could
     not run, instead of letting the report claim health."""
     monkeypatch.setattr(fused_health.shutil, "which", lambda _: None)
     assert "scontrol unavailable" in fused_health.node_load_problems(["n1"], {})[0].text
@@ -269,9 +281,6 @@ def test_degraded_check_inputs_are_warnings_naming_their_source(
     assert "gave no CPULoad for n1" in fused_health.node_load_problems(["n1"], {})[0].text
     missing = tmp_path / "missing.db"
     assert str(missing) in fused_health.canon_problems([missing])[0].text
-    run = tmp_path / "exp" / "901"
-    run.mkdir(parents=True)
-    assert "no proxy logs" in fused_health.key_problems(fused_health.run_dirs([tmp_path], ["901"]))[0].text
 
 
 def test_corrupt_json_records_are_reported_not_raised(tmp_path: pathlib.Path) -> None:
@@ -349,9 +358,10 @@ def test_the_missing_input_warnings_name_the_flags() -> None:
         ({"t": "2026-01-01T00:00:00+00:00", "job": "9", "event": "start", "kind": "gadget"}, "kind"),
         ({"t": "2026-01-01T00:00:00+00:00", "event": "start"}, "job"),
         ({"t": "2026-01-01T00:00:00+00:00", "job": "9", "event": "start", "attempt": 2}, "attempt"),
+        ({"t": "2026-01-01T00:00:00+00:00", "job": "9", "event": "end", "name": "a", "run_id": "901"}, "status"),
     ],
 )
-def test_an_event_outside_the_shared_vocabulary_is_a_warning_naming_the_field(
+def test_an_event_outside_the_shared_vocabulary_is_a_failure_naming_the_field(
     tmp_path: pathlib.Path, record: dict[str, object], why: str
 ) -> None:
     """A launcher event the schema does not name is reported, never used; a good line beside it is still read."""

@@ -73,6 +73,12 @@ class LineKind(enum.Enum):
 
 #: Notes a run leaves in FUSED_NOTE_FILE that make a non-zero (or an immediate) exit what was meant to happen.
 INTENDED_NOTES = frozenset({"claimed", "handed-off", "cancelled", "stopped"})
+#: The keys, beside those every event has, that an event of a kind states.
+REQUIRED = {
+    EventKind.START: ("name", "run_id", "nodes", "attempt", "kind", "supersedes"),
+    EventKind.END: ("name", "run_id", "nodes", "status", "note"),
+    EventKind.DROPPED: ("name",),
+}
 
 
 class Event(BaseModel):
@@ -101,6 +107,13 @@ class Event(BaseModel):
         for key, value in (self.model_extra or {}).items():
             if not isinstance(value, str):
                 raise ValueError(f"{key} is not a string: {value!r}")
+        return self
+
+    @model_validator(mode="after")
+    def states_what_its_kind_needs(self) -> Self:
+        stated = self.fields()
+        if missing := [key for key in REQUIRED.get(self.event, ()) if key not in stated]:
+            raise ValueError(f"a {self.event.value} event without {', '.join(missing)}")
         return self
 
     def fields(self) -> dict[str, str]:
