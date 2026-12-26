@@ -317,6 +317,7 @@ def test_a_second_launchers_records_are_read_too(tmp_path: pathlib.Path) -> None
 @pytest.mark.parametrize("dead", ["state.json", "state.second.json"])
 def test_a_launcher_that_writes_does_not_hide_a_dead_one(tmp_path: pathlib.Path, dead: str) -> None:
     """Only the main launcher's age was looked at: a second one could die with lines running and `health` said nothing."""
+    write_log(tmp_path, [])
     now = 10_000
     for name in ("state.json", "state.second.json"):
         written = now - 1200 if name == dead else now
@@ -326,6 +327,7 @@ def test_a_launcher_that_writes_does_not_hide_a_dead_one(tmp_path: pathlib.Path,
 
 
 def test_a_launcher_that_finished_its_lines_is_not_dead(tmp_path: pathlib.Path) -> None:
+    write_log(tmp_path, [])
     (tmp_path / "state.json").write_text(json.dumps(state_record(10_000, running=("a",))))
     (tmp_path / "state.second.json").write_text(json.dumps(state_record(1)))
     problems, unused_summary = fused_health.report(tmp_path, [], [], now=10_000)

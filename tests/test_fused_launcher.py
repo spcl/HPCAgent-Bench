@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """What the fused launcher does when something around it fails: a node, the file system, the controller, the job."""
 
+import contextlib
+import os
 import pathlib
 import signal
 import subprocess
@@ -166,15 +168,24 @@ def test_sigterm_waits_for_the_runs_and_records_their_ends(tmp_path: pathlib.Pat
         poll_seconds=30.0,
     )
     (tmp_path / "runs.sh").write_text(
-        f"trap 'sleep 0.5; echo merged; exit 75' TERM\ntouch {tmp_path}/up\nwhile :; do sleep 0.1; done\n"
+        f"trap 'sleep 0.5; echo merged; exit 75' TERM\ntouch {tmp_path}/up\nfor i in $(seq 600); do sleep 0.1; done\n"
     )
     argv = [sys.executable, "-m", "hpcagent_bench.launch", "fused", str(instances)]
-    with subprocess.Popen(argv, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as launcher:
+    launcher = subprocess.Popen(
+        argv, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True
+    )
+    try:
         deadline = time.monotonic() + 30
-        while not (tmp_path / "up").exists() and time.monotonic() < deadline:
+        while not (tmp_path / "up").exists():
+            assert time.monotonic() < deadline, "the run did not start"
             time.sleep(0.05)
         launcher.send_signal(signal.SIGTERM)
         assert launcher.wait(timeout=15) == 1
+    finally:
+        # The runs share the launcher's process group.
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(launcher.pid, signal.SIGKILL)
+        launcher.wait()
     assert (tmp_path / "logs" / "901-runs.out").read_text() == "merged\n"
     assert [(event["name"], event["status"]) for event in events(tmp_path, "end")] == [("runs", "75")]
     assert [(event["name"], event["reason"]) for event in events(tmp_path, "dropped")] == [("queued", "launcher-ended")]

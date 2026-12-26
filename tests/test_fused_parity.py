@@ -110,6 +110,7 @@ def launched(tmp_path: pathlib.Path, inbox: pathlib.Path | None = None) -> subpr
         env=python_path | env,
         capture_output=True,
         text=True,
+        timeout=60,
         check=False,
     )
 

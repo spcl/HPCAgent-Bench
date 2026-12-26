@@ -984,6 +984,21 @@ def test_a_line_that_states_no_kind_is_dropped_and_fails_the_job(tmp_path: pathl
     assert [path.name.split("-", 1)[1] for path in (tmp_path / "logs").glob("*.out")] == ["stated.out"]
 
 
+# Reproducer (never remove): the launcher ran `KIND=command <env file>` as a setup and `KIND=setup -- <command>` as a
+# command, and recorded the kind the line stated (launch/fused.py spawn)
+def test_a_line_whose_words_do_not_fit_its_kind_is_dropped(tmp_path: pathlib.Path) -> None:
+    instances = tmp_path / "instances.txt"
+    instances.write_text(
+        f"@serve server 1 {tmp_path} KIND=server SERVE_POOL={tmp_path}/pool {tmp_path}/x.env\n"
+        f"command 1 {tmp_path} KIND=command {tmp_path}/x.env\nsetup 1 {tmp_path} KIND=setup -- true\n"
+    )
+    done = run_launcher(instances, fused_stubs(tmp_path))
+    assert done.returncode == 1
+    dropped = [e for e in fused_health.read_events(tmp_path / "logs") if e["event"] == "dropped"]
+    assert [(e["name"], e["reason"]) for e in dropped] == [(n, "bad-kind") for n in ("server", "command", "setup")]
+    assert starts_of(done) == []
+
+
 @pytest.mark.parametrize(
     ("fix", "status"),
     [("broken 1 {at} KIND=command -- true", 0), ("copy 1 {at} KIND=command FUSED_SUPERSEDES=broken -- true", 0),

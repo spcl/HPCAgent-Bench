@@ -49,6 +49,8 @@ BLIND_ROUNDS = 20
 MAX_LOST_SERVERS = 3
 #: The last ``<k>`` of a run id ``<job id><k>``: every reader takes the last two digits off to find the job.
 LAST_INDEX = 99
+#: What a dropped line should have looked like.
+KIND_SHAPES = "KIND=setup takes an env file, KIND=command and KIND=server a command after --"
 ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 #: The suffix of the note file each run may write beside its logs.
 NOTE_SUFFIX = "note"
@@ -72,6 +74,10 @@ class QueuedLine:
     def kind(self) -> str:
         """The line's KIND (setup, command, server), "" when it states none: such a line is dropped, not guessed."""
         return self.exports.get("KIND", "")
+
+    def fits_its_kind(self) -> bool:
+        """Whether a setup names an env file, and a command or server a command."""
+        return bool(self.env_file) if self.kind == "setup" else bool(self.argv)
 
     def names(self, key: str) -> list[str]:
         return [name for name in self.exports.get(key, "").split(",") if name]
@@ -292,8 +298,10 @@ class Launcher:
             if text.strip() == "@hold" or text.startswith("@serve "):
                 continue
             line = parse_line(text)
-            if line.kind not in ("setup", "command") and line.nodes:
+            if line.nodes and line.kind not in ("setup", "command"):
                 self.drop_line(line.name, "bad-kind")
+            elif line.nodes and not line.fits_its_kind():
+                self.drop_line(line.name, "bad-kind", KIND_SHAPES)
             elif not set(line.names("FUSED_AFTER")) <= self.taken:
                 self.drop_line(line.name, "unknown-after", "FUSED_AFTER names a line no earlier line is")
             elif 1 <= (need := self.need(line)) <= self.total_nodes:
@@ -312,6 +320,8 @@ class Launcher:
         pool = line.exports.get("SERVE_POOL", "")
         if line.exports.get("KIND") != "server":
             self.drop_line(words[0], "bad-kind")
+        elif not line.fits_its_kind():
+            self.drop_line(words[0], "bad-kind", KIND_SHAPES)
         elif not pool:
             self.drop_line(words[0], "no-pool")
         elif pool in self.templates:
@@ -456,8 +466,8 @@ class Launcher:
         # The statuses a shell reports: 2 without the working directory, 127 without the program, 126 otherwise.
         try:
             with open(f"{base}.out", "wb") as out, open(f"{base}.err", "wb") as err:
-                if not os.path.isdir(workdir) or not argv:
-                    err.write(f"launch_fused: no directory {workdir} or no command\n".encode())
+                if not os.path.isdir(workdir):
+                    err.write(f"launch_fused: no directory {workdir}\n".encode())
                     run.spawn_status = 2
                     return
                 run.popen = subprocess.Popen(argv, env=env, cwd=workdir, stdout=out, stderr=err)
