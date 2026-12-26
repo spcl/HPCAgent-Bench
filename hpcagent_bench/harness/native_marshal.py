@@ -69,7 +69,6 @@ __all__ = [
     "host_stand_ins",
     "kernel_binding",
     "kernel_entry",
-    "layout_cells",
     "no_converter",
     "no_device_settle",
     "no_group_converter",
@@ -359,7 +358,7 @@ def stage_group(
         raise ValueError(
             f"unzip of {group.name!r}: dimension {group.dim} has {problem_shape[group.dim]} entries, not {len(group.parts)}"
         )
-    extents = dict(zip(precision_casts.extent_names(len(shape)), shape, strict=True))
+    extents = precision_casts.named_extents(shape)
     if regroup.zipped:
         whole = group_buffer(xp, group.layout.size(extents), regroup.whole_dtype)
         staged = StagedGroup(
@@ -451,11 +450,6 @@ def host_buffer(buf: "ArrayBuffer") -> np.ndarray:
     if isinstance(buf, np.ndarray):
         return buf
     raise TypeError("the host call path was handed a device buffer")
-
-
-def layout_cells(layout: IndexMap, shape: Sequence[int]) -> int:
-    """The cells of the buffer ``layout`` packs an array of logical ``shape`` into."""
-    return layout.size(dict(zip(precision_casts.extent_names(len(shape)), shape, strict=True)))
 
 
 def staged_ends(staged: Staged, inward: bool) -> tuple["ArrayBuffer", "ArrayBuffer", str, str]:

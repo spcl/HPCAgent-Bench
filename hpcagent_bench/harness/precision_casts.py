@@ -16,7 +16,7 @@ import shutil
 import subprocess
 import tempfile
 import types
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -43,7 +43,9 @@ __all__ = [
     "device_relayout",
     "extent_names",
     "host_library",
+    "layout_cells",
     "layout_conversion",
+    "named_extents",
     "storage_view_dtype",
     "symbol",
 ]
@@ -78,14 +80,6 @@ class CastPlan:
     layouts: tuple[tuple[str, IndexMap], ...] = ()
     regroups: tuple["Regroup", ...] = ()
     host_arrays: frozenset[str] = frozenset()
-
-    def target(self, name: str) -> str | None:
-        """The dtype ``name`` is cast to, or None when it is not requested."""
-        return dict(self.targets).get(name)
-
-    def layout(self, name: str) -> IndexMap | None:
-        """The layout ``name`` is passed in, or None when it is passed as it is."""
-        return dict(self.layouts).get(name)
 
 
 @dataclass(frozen=True, slots=True)
@@ -133,15 +127,19 @@ def extent_names(ndim: int) -> list[str]:
     return [f"d{k}" for k in range(ndim)]
 
 
+def named_extents(shape: Sequence[int]) -> dict[str, int]:
+    """The extents of a logical ``shape`` by the names its layouts and kernels read (:func:`extent_names`)."""
+    return dict(zip(extent_names(len(shape)), shape, strict=True))
+
+
+def layout_cells(layout: IndexMap, shape: Sequence[int]) -> int:
+    """The cells of the buffer ``layout`` packs an array of logical ``shape`` into."""
+    return layout.size(named_extents(shape))
+
+
 def layout_conversion(name: str, layout: IndexMap, logical: str, stored: str) -> Conversion:
     """The kernel pair moving array ``name`` between its logical buffer and its ``layout``-laid-out one."""
     return Conversion(f"array_{name}_{logical}_{stored}", layout, logical, stored)
-
-
-def extent_arguments(conversion: Conversion, shape: tuple[int, ...]) -> list[int]:
-    """The extents of ``shape`` in the order ``conversion``'s kernels take them."""
-    extents = dict(zip(extent_names(len(shape)), shape, strict=True))
-    return [extents[symbol] for symbol in conversion.symbols()]
 
 
 def conversion(src: str, dst: str) -> Conversion:
@@ -231,7 +229,7 @@ class HostCasts:
             raise ValueError(f"{regroup.group.name}: a zip / unzip needs C-contiguous buffers")
         pointers = [part.ctypes.data for part in parts]
         pointers = [*pointers, whole.ctypes.data] if to_whole else [whole.ctypes.data, *pointers]
-        extents = dict(zip(extent_names(len(shape)), shape, strict=True))
+        extents = named_extents(shape)
         fn = self.lib[f"relayout_{'zip' if to_whole else 'unzip'}_{regroup.group.name}"]
         symbols = regroup.group.symbols()
         fn.argtypes = (*(ctypes.c_void_p,) * len(pointers), *(ctypes.c_int64,) * len(symbols))
@@ -243,19 +241,19 @@ class HostCasts:
     ) -> None:
         """``dst`` = ``src`` through ``conversion`` (into the layout when ``inward``)."""
         logical, stored = (src, dst) if inward else (dst, src)
-        cells = conversion.layout.size(dict(zip(extent_names(len(shape)), shape, strict=True)))
         if (
             not (src.flags.c_contiguous and dst.flags.c_contiguous)
             or logical.size != math.prod(shape)
-            or stored.size != cells
+            or stored.size != layout_cells(conversion.layout, shape)
         ):
             raise ValueError(
                 f"{conversion.name}: a layout conversion needs C-contiguous buffers of the logical and laid-out sizes"
             )
+        extents, symbols = named_extents(shape), conversion.symbols()
         fn = self.lib[f"relayout_{'in' if inward else 'out'}_{conversion.name}"]
-        fn.argtypes = (ctypes.c_void_p, ctypes.c_void_p, *(ctypes.c_int64,) * len(conversion.symbols()))
+        fn.argtypes = (ctypes.c_void_p, ctypes.c_void_p, *(ctypes.c_int64,) * len(symbols))
         fn.restype = None
-        fn(src.ctypes.data, dst.ctypes.data, *extent_arguments(conversion, shape))
+        fn(src.ctypes.data, dst.ctypes.data, *(extents[symbol] for symbol in symbols))
 
 
 def storage_view_dtype(dtype: str) -> np.dtype:
@@ -266,15 +264,18 @@ def storage_view_dtype(dtype: str) -> np.dtype:
 
 
 @functools.lru_cache(maxsize=64, typed=True)
-def device_functions(cp: types.ModuleType, source: str) -> Callable[[str], Callable[..., None]]:
-    """The kernel lookup of ``source``'s device module, compiled once per process for all its kernels."""
+def device_functions(cp: types.ModuleType, entry: Conversion | Group) -> Callable[[str], Callable[..., None]]:
+    """The kernel lookup of ``entry``'s device module, compiled once per process for both directions."""
+    source = device_source([entry]) if isinstance(entry, Conversion) else device_source([], groups=[entry])
     return cp.RawModule(code=source).get_function
 
 
-@functools.lru_cache(maxsize=64, typed=True)
-def device_layout_kernel(cp: types.ModuleType, conversion: Conversion, inward: bool) -> Callable[..., None]:
-    name = f"relayout_{'in' if inward else 'out'}_{conversion.name}"
-    return device_functions(cp, device_source([conversion]))(name)
+def device_launch(
+    kernel: Callable[..., None], cells: int, buffers: Sequence[DeviceArray], extents: Iterable[int]
+) -> None:
+    """Launch ``kernel`` over ``cells`` grid-stride iterations."""
+    grid = max(1, min(DEVICE_GRID_LIMIT, -(-cells // DEVICE_BLOCK)))
+    kernel((grid,), (DEVICE_BLOCK,), (*buffers, *(np.int64(extent) for extent in extents)))
 
 
 def device_relayout(
@@ -285,16 +286,11 @@ def device_relayout(
     inward: bool,
     shape: tuple[int, ...],
 ) -> None:
-    cells = conversion.layout.size(dict(zip(extent_names(len(shape)), shape, strict=True)))
-    grid = max(1, min(DEVICE_GRID_LIMIT, -(-cells // DEVICE_BLOCK)))
-    arguments = [np.int64(extent) for extent in extent_arguments(conversion, shape)]
-    device_layout_kernel(cp, conversion, inward)((grid,), (DEVICE_BLOCK,), (src, dst, *arguments))
-
-
-@functools.lru_cache(maxsize=64, typed=True)
-def device_group_kernel(cp: types.ModuleType, group: Group, to_whole: bool) -> Callable[..., None]:
-    name = f"relayout_{'zip' if to_whole else 'unzip'}_{group.name}"
-    return device_functions(cp, device_source([], groups=[group]))(name)
+    """``dst`` = ``src`` through ``conversion`` (into the layout when ``inward``)."""
+    extents = named_extents(shape)
+    kernel = device_functions(cp, conversion)(f"relayout_{'in' if inward else 'out'}_{conversion.name}")
+    cells = layout_cells(conversion.layout, shape)
+    device_launch(kernel, cells, (src, dst), (extents[symbol] for symbol in conversion.symbols()))
 
 
 def device_regroup(
@@ -305,17 +301,14 @@ def device_regroup(
     to_whole: bool,
     shape: tuple[int, ...],
 ) -> None:
-    cells = max(1, math.prod(shape))
-    grid = max(1, min(DEVICE_GRID_LIMIT, -(-cells // DEVICE_BLOCK)))
-    extents = dict(zip(extent_names(len(shape)), shape, strict=True))
-    pointers = [*parts, whole] if to_whole else [whole, *parts]
-    arguments = (*pointers, *(np.int64(extents[symbol]) for symbol in regroup.group.symbols()))
-    device_group_kernel(cp, regroup.group, to_whole)((grid,), (DEVICE_BLOCK,), arguments)
+    """Fill ``whole`` from ``parts`` (``to_whole``) or the reverse; ``shape`` is the parts' logical shape."""
+    group, extents = regroup.group, named_extents(shape)
+    kernel = device_functions(cp, group)(f"relayout_{'zip' if to_whole else 'unzip'}_{group.name}")
+    buffers = (*parts, whole) if to_whole else (whole, *parts)
+    device_launch(kernel, math.prod(shape), buffers, (extents[symbol] for symbol in group.symbols()))
 
 
 def device_cast(cp: types.ModuleType, src: DeviceArray, dst: DeviceArray, src_dtype: str, dst_dtype: str) -> None:
     """``dst[...] = src`` converted on the device (logical dtypes; both buffers C-contiguous cupy arrays)."""
-    size = int(src.size)
-    grid = max(1, min(DEVICE_GRID_LIMIT, -(-size // DEVICE_BLOCK)))
-    kernel = device_functions(cp, device_source([conversion(src_dtype, dst_dtype)]))(symbol(src_dtype, dst_dtype))
-    kernel((grid,), (DEVICE_BLOCK,), (src, dst, np.int64(size)))
+    kernel = device_functions(cp, conversion(src_dtype, dst_dtype))(symbol(src_dtype, dst_dtype))
+    device_launch(kernel, int(src.size), (src, dst), (int(src.size),))

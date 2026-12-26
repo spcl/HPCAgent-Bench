@@ -39,9 +39,7 @@ def test_a_refusal_after_the_task_grid_records_the_granted_request(monkeypatch: 
     stub_unrecordable = lambda episode_id: None
     for module in (service, service_requests):
         monkeypatch.setattr(module, "unrecordable", stub_unrecordable)
-    stub_distribution_refusal = lambda *args, **kwargs: None
-    for module in (service, service_refusals):
-        monkeypatch.setattr(module, "distribution_refusal", stub_distribution_refusal)
+    monkeypatch.setattr(service_refusals, "distribution_refusal", lambda *args, **kwargs: None)
     monkeypatch.setattr(service_refusals, "requests_refusal", lambda *args, **kwargs: "refused after the grid")
     operations = [DISTRIBUTE]
     payload = json.dumps(
