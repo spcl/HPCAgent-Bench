@@ -282,7 +282,7 @@ def test_a_schema_2_archive_is_refused_by_pack_and_slimmed_in_a_copy_by_migrate(
     assert f"{FOLDER}/work/dump.bin" in members(directory, "workspace.tar.zst")
 
     (done,) = migrate.migrate([directory], tmp_path / "migrated")
-    assert done.kind == "archive" and done.target is not None
+    assert done.kind is migrate.Kind.ARCHIVE and done.target is not None
     assert done.target.name == "episode.json"
     archive = done.target.parent
     assert members(archive, "workspace.tar.zst") == WORKSPACE | {f"{FOLDER}/lib/libk.a"}

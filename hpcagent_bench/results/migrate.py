@@ -40,6 +40,7 @@ import argparse
 import contextlib
 import csv
 import dataclasses
+import enum
 import io
 import pathlib
 import re
@@ -51,6 +52,7 @@ from collections.abc import Iterable, Iterator, Mapping, Sequence
 
 import pydantic
 import yaml
+from hpcagent_agent.coded import Coded
 
 import hpcagent_bench
 from hpcagent_bench import config
@@ -88,6 +90,7 @@ __all__ = [
     "PREMISES_ENV",
     "RECONCILIATION_FILE",
     "WIDENED",
+    "Kind",
     "Migrated",
     "Reconciliation",
     "destination",
@@ -623,36 +626,47 @@ def slim_episode(directory: pathlib.Path, threads: int = 0) -> bool:
     return True
 
 
+class Kind(Coded):
+    """What an input holds; the command prints its spelling."""
+
+    #: An episode folder.
+    ARCHIVE = enum.auto()
+    ENV = enum.auto()
+    RESULTS = enum.auto()
+    OBSERVATIONS = enum.auto()
+    #: Nothing the command migrates.
+    SKIPPED = enum.auto()
+
+
 @dataclasses.dataclass(frozen=True, slots=True)
 class Migrated:
-    """One input and what became of it: ``target`` is None for a file of no migratable kind (``kind`` ``skipped``)."""
+    """One input and what became of it: ``target`` is None for one that is :attr:`Kind.SKIPPED`."""
 
     source: pathlib.Path
-    kind: str
+    kind: Kind
     target: pathlib.Path | None
     sha256: str = ""
 
 
-def kind_of(path: pathlib.Path) -> str:
-    """The kind of data ``path`` holds: ``archive`` (an episode folder), ``env``, ``results``, ``observations`` or
-    ``skipped``."""
+def kind_of(path: pathlib.Path) -> Kind:
+    """The kind of data ``path`` holds."""
     if path.is_dir():
-        return "archive" if (path / EPISODE_JSON).is_file() else "skipped"
+        return Kind.ARCHIVE if (path / EPISODE_JSON).is_file() else Kind.SKIPPED
     if not path.is_file():
-        return "skipped"  # a socket, or a link to nothing
+        return Kind.SKIPPED  # a socket, or a link to nothing
     if ENV_FILE.fullmatch(path.name):
-        return "env"
+        return Kind.ENV
     if path.suffix == ".csv":
         with path.open(newline="", encoding="utf-8") as handle:
-            return "observations" if "kernel" in next(csv.reader(handle), []) else "skipped"
+            return Kind.OBSERVATIONS if "kernel" in next(csv.reader(handle), []) else Kind.SKIPPED
     with path.open("rb") as handle:
         if handle.read(len(SQLITE_MAGIC)) != SQLITE_MAGIC:
-            return "skipped"
+            return Kind.SKIPPED
     with contextlib.closing(results_db.connect_ro(path)) as conn:
         names = results_schema.table_names(conn)
     if names & set(TABLES):
-        return "results"
-    return "observations" if OBSERVATIONS_TABLE in names else "skipped"
+        return Kind.RESULTS
+    return Kind.OBSERVATIONS if OBSERVATIONS_TABLE in names else Kind.SKIPPED
 
 
 def units(root: pathlib.Path) -> Iterator[pathlib.Path]:
@@ -664,25 +678,27 @@ def units(root: pathlib.Path) -> Iterator[pathlib.Path]:
         yield from units(child)
 
 
-def migrate_one(source: pathlib.Path, target: pathlib.Path, kind: str) -> str:
+def migrate_one(source: pathlib.Path, target: pathlib.Path, kind: Kind) -> str:
     """Write ``target``, ``source`` migrated as its ``kind`` says; the sha256 of the file it is (an archive folder: its
     ``episode.json``)."""
     match kind:
-        case "results":
+        case Kind.RESULTS:
             migrate_db(source, target)
-        case "observations":
+        case Kind.OBSERVATIONS:
             migrate_observations(source, target)
-        case "env":
+        case Kind.ENV:
             text = migrate_env(source.read_text(encoding="utf-8"), source.name.startswith(".env."))
             # An env file can hold a key: the copy is no wider open than the input.
             write_atomic(target, text.encode(), mode=stat.S_IMODE(source.stat().st_mode) | stat.S_IWUSR)
-        case _:
+        case Kind.ARCHIVE:
             # copyfile and the chmod below: a sealed input's read-only modes must not reach the copy slimmed here.
             shutil.copytree(source, target, copy_function=shutil.copyfile, dirs_exist_ok=True)
             for visited in target.walk():
                 visited[0].chmod(visited[0].stat().st_mode | stat.S_IWUSR)
             slim_episode(target)
             target = target / EPISODE_JSON
+        case Kind.SKIPPED:
+            raise ValueError(f"{source} is of no kind to migrate")
     return file_sha256(target)
 
 
@@ -690,7 +706,7 @@ def migrate(paths: Iterable[pathlib.Path], out: pathlib.Path) -> list[Migrated]:
     """Migrate every file and episode folder under ``paths`` into ``out`` (a directory input keeps its name there).
     Raises :class:`ValueError`, before anything is written, for an ``out`` inside or equal to an input, which would
     read its own output, and for two inputs that would write one target."""
-    planned: list[tuple[pathlib.Path, str, pathlib.Path | None]] = []
+    planned: list[tuple[pathlib.Path, Kind, pathlib.Path | None]] = []
     written_by: dict[pathlib.Path, pathlib.Path] = {}
     for path in paths:
         root = path.resolve()
@@ -699,7 +715,7 @@ def migrate(paths: Iterable[pathlib.Path], out: pathlib.Path) -> list[Migrated]:
         base = root.parent if root.is_file() else root
         for unit in units(root):
             kind = kind_of(unit)
-            if kind == "skipped":
+            if kind is Kind.SKIPPED:
                 planned.append((unit, kind, None))
                 continue
             target = out / (root.name if root.is_dir() else "") / unit.relative_to(base)
@@ -714,7 +730,7 @@ def migrate(paths: Iterable[pathlib.Path], out: pathlib.Path) -> list[Migrated]:
         if out_path is None:
             done.append(Migrated(unit, kind, None))
             continue
-        written = out_path / EPISODE_JSON if kind == "archive" else out_path
+        written = out_path / EPISODE_JSON if kind is Kind.ARCHIVE else out_path
         done.append(Migrated(unit, kind, written, migrate_one(unit, out_path, kind)))
     return done
 
@@ -936,7 +952,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if item.target is None:
             print(f"skipped {item.source}")
         else:
-            print(f"{item.sha256}  {item.kind}  {item.target}")
+            print(f"{item.sha256}  {item.kind.text}  {item.target}")
     return 0
 
 
