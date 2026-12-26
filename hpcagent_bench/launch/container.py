@@ -25,7 +25,7 @@ from collections.abc import Mapping, Sequence
 from hpcagent_agent import judge_key
 from hpcagent_agent import plugins as agent_plugins
 
-from hpcagent_bench import config, containers, fused
+from hpcagent_bench import config, containers, fused, paths
 from hpcagent_bench.config_codes import AgentRootfs
 
 __all__ = [
@@ -51,6 +51,7 @@ __all__ = [
     "role_binds",
     "role_mounts",
     "secret_binds",
+    "site_bind",
     "wrap",
 ]
 
@@ -231,8 +232,8 @@ def plugin_dirs(launch: Launch) -> str:
     return ":".join(entry[2] for entry in plugin_entries(launch))
 
 
-def plugin_agent_view(launch_dir: str, folder: pathlib.Path, name: str, paths: Sequence[str]) -> pathlib.Path:
-    """Copy ``paths`` of ``folder`` into ``<launch_dir>/plugin-views/<name>`` (bound read-only like the rest of the
+def plugin_agent_view(launch_dir: str, folder: pathlib.Path, name: str, entries: Sequence[str]) -> pathlib.Path:
+    """Copy ``entries`` of ``folder`` into ``<launch_dir>/plugin-views/<name>`` (bound read-only like the rest of the
     launch directory). Built in a temporary and renamed into place, so parallel agent launches of one run never see
     half a view; the first to finish wins. Links are followed, as a bind would."""
     view = pathlib.Path(launch_dir) / "plugin-views" / name
@@ -241,7 +242,7 @@ def plugin_agent_view(launch_dir: str, folder: pathlib.Path, name: str, paths: S
     view.parent.mkdir(parents=True, exist_ok=True)
     staged = pathlib.Path(tempfile.mkdtemp(prefix=f"{view.name}.", dir=view.parent))
     try:
-        for path in paths:
+        for path in entries:
             source, target = folder / path, staged / path
             target.parent.mkdir(parents=True, exist_ok=True)
             if source.is_dir():
@@ -313,20 +314,24 @@ def secret_binds(launch: Launch) -> list[str]:
     return [f"{secrets}:{judge_key.SECRETS_MOUNT}:ro"] if secrets else []
 
 
+def site_bind(launch: Launch) -> str:
+    """The site directory at its own path, read-only: ``import hpcagent_bench`` reads it, so every container that runs
+    the package needs it, wherever the user keeps it."""
+    experiments = launch.env.get(paths.EXPERIMENTS_ENV, "")
+    if not experiments:
+        raise ContainerError(f"{paths.EXPERIMENTS_ENV} is unset: helpers/scripts/site_dir.sh exports it")
+    return f"{experiments}:{experiments}:ro"
+
+
 def role_binds(launch: Launch, role: str) -> list[str]:
     """Binds beside the shared folder and :func:`role_mounts` (``src:dst[:ro]``), the same under every runtime."""
     env = launch.env
     engine = role.startswith(("vllm", "inference"))
     agent = role.startswith("agent")
     binds: list[str] = []
-    # The judge image's editable install points at /opt/hpcagent-bench with no code. The site directory is read at
-    # import, so it is mounted read-only beside the checkout.
+    # The judge image's editable install points at /opt/hpcagent-bench with no code.
     if not agent and not engine:
-        binds.append(f"{launch.need('HPCAGENT_BENCH_REPO')}:{JUDGE_PACKAGE_MOUNT}")
-        experiments = env.get("HPCAGENT_BENCH_EXPERIMENTS_DIR", "")
-        if not experiments:
-            raise ContainerError("HPCAGENT_BENCH_EXPERIMENTS_DIR is unset: helpers/scripts/site_dir.sh exports it")
-        binds.append(f"{experiments}:{experiments}:ro")
+        binds += [f"{launch.need('HPCAGENT_BENCH_REPO')}:{JUDGE_PACKAGE_MOUNT}", site_bind(launch)]
     if role.startswith(KEY_ROLES) and role != RANK_ROLE:
         binds += secret_binds(launch)
     # Plugins and launch hook are read-only: an agent able to write a tool would change what its job runs.
@@ -467,7 +472,7 @@ def edf_with_checkout(
     launch: Launch, edf: pathlib.Path, checkout: str, out: pathlib.Path, *, rank: bool = False
 ) -> None:
     """Write ``out``, a copy of the judge EDF ``edf`` whose ``/opt/hpcagent-bench`` mount names ``checkout`` (mounted at
-    its own path too), with the judge key (golden prep and grade-under derive the seeds from it, a ``rank`` gets none),
+    its own path too), with the site directory, the judge key (golden prep and grade-under derive the seeds from it, a ``rank`` gets none),
     the plugins, the launch hook and any missing HPCAGENT_BENCH_DATA_ROOTS."""
     text = edf.read_text()
     package = re.compile(rf'^([ \t]*)"[^"\n]*:{JUDGE_PACKAGE_MOUNT}",?', flags=re.MULTILINE)
@@ -478,7 +483,9 @@ def edf_with_checkout(
         if f'"{fs}/:{fs}/"' not in text:
             extra.append(f"{fs}/:{fs}/")
     secrets = [] if rank else secret_binds(launch)
-    lines = [f"{checkout}:{JUDGE_PACKAGE_MOUNT}", f"{checkout}:{checkout}", *secrets, *extra]
+    # Without a site directory the package reads its example site, which the checkout holds.
+    sites = [site_bind(launch)] if launch.env.get(paths.EXPERIMENTS_ENV) else []
+    lines = [f"{checkout}:{JUDGE_PACKAGE_MOUNT}", f"{checkout}:{checkout}", *sites, *secrets, *extra]
     rendered = package.sub(lambda m: "\n".join(f'{m[1]}"{line}",' for line in lines), text)
     tmp = pathlib.Path(f"{out}.tmp")
     tmp.write_text(rendered)

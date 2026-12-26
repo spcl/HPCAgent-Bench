@@ -197,6 +197,7 @@ def edf_checkout(
             "PATH": "/usr/bin:/bin",
             "HPCAGENT_BENCH_REPO": str(tmp_path / "repo"),
             "HPCAGENT_BENCH_SECRETS_DIR": "/site/secrets",
+            paths.EXPERIMENTS_ENV: "/site/catalog",
         },
         capture_output=True,
         text=True,
@@ -219,6 +220,7 @@ def test_edf_with_checkout_points_the_package_mount_at_the_tree_under_test(tmp_p
     assert tomllib.loads(out.read_text())["mounts"] == [
         "/under/test:/opt/hpcagent-bench",
         "/under/test:/under/test",
+        "/site/catalog:/site/catalog:ro",
         "/site/secrets:/run/secrets:ro",
         "/under/test/containers/images/lib/launch_venv.sh:/opt/launch/launch_venv.sh:ro",
         "/data:/data",

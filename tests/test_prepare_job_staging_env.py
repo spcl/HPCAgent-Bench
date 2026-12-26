@@ -6,6 +6,7 @@ splits a fused wave."""
 import json
 import os
 import pathlib
+import shutil
 import subprocess
 import sys
 
@@ -176,11 +177,19 @@ def test_the_container_step_mounts_this_checkout_as_the_package(tmp_path: pathli
     (tmp_path / ".edf").mkdir()
     registered = tmp_path / ".edf" / "hpcagent-bench-judge-mi300-latest.toml"
     registered.write_text('mounts = [\n    "/elsewhere/hpcagent-bench:/opt/hpcagent-bench",\n]\n')
-    run_dir = tmp_path / "run"
+    run_dir, site = tmp_path / "run", tmp_path / "catalog"
+    shutil.copytree(paths.EXAMPLE_SITE, site)
     done, steps = run_prepare(
-        tmp_path, "JUDGE_CE_ENV=hpcagent-bench-judge-mi300-latest\n", RUN_DIR=str(run_dir), SLURM_JOB_ID="7"
+        tmp_path,
+        "JUDGE_CE_ENV=hpcagent-bench-judge-mi300-latest\n",
+        RUN_DIR=str(run_dir),
+        SLURM_JOB_ID="7",
+        **{paths.EXPERIMENTS_ENV: str(site)},
     )
     copy = run_dir / "edf" / "prepare-7.toml"
     assert f"--environment={copy}" in steps[0], (steps, done.stderr)
     assert f'"{paths.ROOT}:/opt/hpcagent-bench"' in copy.read_text()
+    # Reproducer (never remove): a workspace outside the EDF's own mounts, Beverin job 824795. The judge had its site
+    # directory, the preparation did not: no kernel got a signature and the run ended after two minutes.
+    assert f'"{site}:{site}:ro"' in copy.read_text()
     assert "/elsewhere/" in registered.read_text()
