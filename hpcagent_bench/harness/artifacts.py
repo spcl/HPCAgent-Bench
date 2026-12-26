@@ -859,18 +859,36 @@ def pack_run(run_dir: pathlib.Path, *, remove_loose: bool = False, threads: int 
     return written
 
 
+def move_missing(source: pathlib.Path, dest: pathlib.Path) -> None:
+    """Rename every entry of ``source`` that ``dest`` lacks into it, folder by folder."""
+    for entry in sorted(source.iterdir()):
+        target = dest / entry.name
+        if not os.path.lexists(target):
+            entry.rename(target)
+        elif entry.is_dir() and not entry.is_symlink() and target.is_dir():
+            move_missing(entry, target)
+
+
 def unpack_episode(directory: pathlib.Path, dest: pathlib.Path) -> pathlib.Path:
     """Restore archive ``directory`` under ``dest`` at driver paths without overwriting existing entries (idempotent);
-    returns the worker directory.
+    returns the worker directory. Every file is written in ``.<label>.partial`` and renamed into place whole: a cut-off
+    unpack left a truncated log, which the next one took for the episode's own.
     """
     dest.mkdir(parents=True, exist_ok=True)
+    staging = dest / f".{directory.name}.partial"
+    if staging.exists():
+        shutil.rmtree(staging)
+    staging.mkdir()
     worker = ArchiveWorker.model_validate_json((directory / EPISODE_JSON).read_bytes()).worker
 
     def missing(member: tarfile.TarInfo, path: str) -> tarfile.TarInfo | None:
         if os.path.lexists(dest / member.name):
             return None
         # A hard link of an archive packed before they were stored as files goes with the target it omitted.
-        if member.islnk() and not os.path.lexists(dest / member.linkname):
+        if member.islnk() and not os.path.lexists(staging / member.linkname):
+            if os.path.lexists(dest / member.linkname):
+                (staging / member.name).parent.mkdir(parents=True, exist_ok=True)
+                os.link(dest / member.linkname, staging / member.name, follow_symlinks=False)
             return None
         # "tar", not "data": an agent's symlink to an absolute path (its /shared folder) is part of its workspace.
         return tarfile.tar_filter(member, path)
@@ -878,7 +896,9 @@ def unpack_episode(directory: pathlib.Path, dest: pathlib.Path) -> pathlib.Path:
     for name in TARS:
         if (directory / name).is_file():
             with zst_tar(directory / name, "r") as tar:
-                tar.extractall(dest, filter=missing)  # noqa: S202 -- missing() applies tarfile.tar_filter
+                tar.extractall(staging, filter=missing)  # noqa: S202 -- missing() applies tarfile.tar_filter
+    move_missing(staging, dest)
+    shutil.rmtree(staging)
     return dest / worker
 
 
@@ -970,16 +990,10 @@ def submit_command(args: argparse.Namespace) -> list[str]:
     ]
 
 
-def fused_runs(roots: Sequence[pathlib.Path], job: str) -> list[pathlib.Path]:
-    """The run directories fused job ``job`` left under ``roots``: ``<root>/<job><k>``, k two digits
-    (launch_fused.sbatch's run ids). A root holding none is refused."""
-    runs = []
-    for root in roots:
-        found = sorted(root.glob(f"{job}[0-9][0-9]"))
-        if not found:
-            raise SystemExit(f"runs pack: {root} holds no run of job {job}")
-        runs += found
-    return runs
+def fused_runs(root: pathlib.Path, job: str) -> list[pathlib.Path]:
+    """The run directories fused job ``job`` left under ``root``: ``<root>/<job><k>``, k two digits
+    (launch_fused.sbatch's run ids)."""
+    return sorted(root.glob(f"{job}[0-9][0-9]"))
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -1040,7 +1054,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             threads = 0 if in_job() else politely()
             status = 0
             # Every run directory is packed whatever an earlier one did; each failure is printed, the exit is 1.
-            for run_dir in fused_runs(args.run_dir, args.job) if args.job else args.run_dir:
+            run_dirs = (
+                [run for root in args.run_dir for run in fused_runs(root, args.job)] if args.job else args.run_dir
+            )
+            for root in args.run_dir if args.job else ():
+                if not fused_runs(root, args.job):  # its line failed before it made a run directory
+                    print(f"runs pack: {root} holds no run of job {args.job}", file=sys.stderr)
+                    status = 1
+            for run_dir in run_dirs:
                 try:
                     report(pack_run(run_dir, remove_loose=args.remove_loose, threads=threads), "packed")
                 except PackFailed as failed:

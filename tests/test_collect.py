@@ -772,6 +772,36 @@ def test_verify_and_removal_refuse_a_copy_without_a_whole_episode_archive(tmp_pa
     assert run.is_dir()
 
 
+@pytest.mark.parametrize("name", ["dbg-rehearsal", "home", "vllm"])
+def test_a_study_named_like_a_skipped_folder_is_collected(tmp_path: pathlib.Path, name: str) -> None:
+    """Its jobs and databases were neither copied nor reported, and `--remove-sources` removed them with the root. The
+    folder of that name inside a job, and one that holds no results, stay out."""
+    runs = tmp_path / "runs"
+    job = episode_run(runs / name, "claude")
+    for folder in (job / name, runs / "other" / name):
+        folder.mkdir(parents=True)
+        (folder / "x.json").write_text("{}")
+    out = tmp_path / "data"
+    collect.copy([collect.Root(kind=DataSource.RUNS, path=runs)], out)
+    held = out / "runs" / "runs" / job.relative_to(runs)
+    assert (held / "results.db").is_file()
+    assert len(list(held.glob(f"{run_layout.WORKER_GLOB}/{transcripts.EXTRACT_NAME}"))) == 1
+    assert list(out.rglob("x.json")) == []
+    assert collect.verify(out) == []
+
+
+def test_a_tar_cut_short_never_has_the_name_of_an_archive(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out = tmp_path / "copy"
+    out.mkdir()
+    (out / "a.txt").write_text("alpha")
+    monkeypatch.setattr(collect, "archive_problems", lambda copy, target: [f"{target.name} lacks a.txt"])
+    with pytest.raises(SystemExit, match="lacks a.txt"):
+        collect.archive(out)
+    assert not (tmp_path / "copy.tar.zst").exists()
+
+
 @pytest.mark.parametrize("change", ["packed-later", "db-root", "skipped-name"])
 def test_no_root_goes_while_it_holds_an_episode_archive_the_copy_lacks(tmp_path: pathlib.Path, change: str) -> None:
     """The archive is in the root alone because the job was packed after the copy, or because the root was collected for

@@ -41,7 +41,7 @@ from collections.abc import Set as AbstractSet
 
 from hpcagent_agent.coded import Coded
 from hpcagent_agent.driver.driver_env import MCP_SERVER_NAME
-from hpcagent_agent.records import McpConfig
+from hpcagent_agent.records import ArchiveWorker, McpConfig
 from hpcagent_agent.tools.http_json import IDENTITY_ENV
 
 from hpcagent_bench import experiments, paths
@@ -161,7 +161,7 @@ SKIP_DIRS = frozenset(
     }
 )
 #: Directory-name patterns never descended into.
-SKIP_DIR_GLOBS = ("rocprof_out*", "dacecache-*", "dbg*")
+SKIP_DIR_GLOBS = ("rocprof_out*", "dacecache-*", "dbg*", ".*.partial")
 #: SQLite database files (their -wal/-shm sidecars are folded in by the backup).
 DB_SUFFIXES = frozenset({".db", ".sqlite"})
 #: Run-root files kept besides the DBs and the episodes' worker directories (the merge-failed marker too, or a
@@ -360,7 +360,7 @@ def archived_workers(top: pathlib.Path, folders: Iterable[pathlib.Path]) -> dict
     found: dict[pathlib.PurePosixPath, pathlib.Path] = {}
     for folder in folders:
         if folder.name != EPISODES_DIRNAME:
-            worker = artifacts.ArchiveWorker.model_validate_json((folder / artifacts.EPISODE_JSON).read_bytes()).worker
+            worker = ArchiveWorker.model_validate_json((folder / artifacts.EPISODE_JSON).read_bytes()).worker
             found[pathlib.PurePosixPath(archive_job(folder).relative_to(top).as_posix()) / worker] = folder
     return found
 
@@ -487,14 +487,39 @@ def over_extracts[T](
         return list(pool.map(task, *zip(*jobs, strict=True), chunksize=1))
 
 
+def is_job(directory: pathlib.Path) -> bool:
+    """Whether ``directory`` is a run directory: it has a results DB or an episode's worker directory."""
+    return (directory / MERGED_DB_NAME).is_file() or any(directory.glob(WORKER_GLOB))
+
+
+def holds_results(kind: DataSource, top: pathlib.Path) -> bool:
+    """Whether a run directory, or in a root of databases any database, lies at or below ``top``."""
+    return any(
+        is_job(directory) if kind is DataSource.RUNS else any(is_db(pathlib.PurePath(name)) for name in files)
+        for directory, unused_dirs, files in top.walk()
+    )
+
+
 def walk(root: Root) -> Iterator[pathlib.PurePosixPath]:
-    """Every collected file of ``root``, relative to it, pruning skipped directories."""
+    """Every collected file of ``root``, relative to it, pruning skipped directories. Those names say what a folder of
+    a job is: above the jobs, a folder with such a name (a study called ``dbg-rehearsal``) is pruned only when it
+    holds no results, and the paths below it are judged from there."""
+    top = pathlib.PurePosixPath()
+    #: Each directory still to visit: the folder its path is judged from, and whether a job holds it.
+    visit = {top: (top, is_job(root.path))}
     for directory, dirs, files in root.path.walk():
         here = pathlib.PurePosixPath(directory.relative_to(root.path).as_posix())
-        dirs[:] = sorted(d for d in dirs if descended(root.kind, here / d))
+        base, in_job = visit.pop(here)
+        inner = here.relative_to(base)
+        for name in dirs:
+            if descended(root.kind, inner / name):
+                visit[here / name] = (base, in_job or is_job(directory / name))
+            elif not in_job and holds_results(root.kind, directory / name):
+                visit[here / name] = (here / name, is_job(directory / name))
+        dirs[:] = sorted(name for name in dirs if here / name in visit)
         for name in sorted(files):
             file = directory / name
-            if wanted(root.kind, here / name) and file.is_file() and not file.is_symlink():
+            if wanted(root.kind, inner / name) and file.is_file() and not file.is_symlink():
                 yield here / name
 
 
@@ -849,10 +874,15 @@ def quick_check(db: pathlib.Path) -> list[str]:
 
 
 def archive(out: pathlib.Path) -> pathlib.Path:
-    """``out`` as a zstd tar next to it. ``out`` itself stays."""
+    """``out`` as a zstd tar next to it, which has its name only once it read back equal (:func:`archive_problems`;
+    SystemExit otherwise). ``out`` itself stays."""
     target = out.with_name(out.name + ".tar.zst")
-    with zst_tar(target, "w") as tar:
+    partial = target.with_name(f"{target.name}.partial")
+    with zst_tar(partial, "w") as tar:
         tar.add(out, arcname=out.name)
+    if problems := archive_problems(out, partial):
+        raise SystemExit("\n".join(problems))
+    partial.rename(target)
     return target
 
 
@@ -1068,9 +1098,6 @@ def main(argv: Iterable[str] | None = None) -> int:
                 if not args.remove_sources:
                     print(f"archived {target}; the sources are untouched")
                     return 0
-                if problems := archive_problems(args.out, target):
-                    print("\n".join(problems), file=sys.stderr)
-                    return 1
                 print(
                     f"archived {target}; removed {', '.join(map(str, remove_sources(args.out, threads=args.threads)))}"
                 )
