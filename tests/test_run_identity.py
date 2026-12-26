@@ -35,6 +35,13 @@ def uids(db: pathlib.Path, table: str) -> list[str]:
         return [str(row[0]) for row in conn.execute(f"SELECT run_uid FROM {table}")]
 
 
+def test_a_mistyped_run_folder_is_refused_and_not_created(tmp_path: pathlib.Path) -> None:
+    missing = tmp_path / "experiment" / "7657O0"
+    with pytest.raises(FileNotFoundError, match="7657O0"):
+        run_identity.ensure(missing, {})
+    assert not missing.parent.exists()
+
+
 def test_ensure_writes_one_record_and_a_second_job_in_the_folder_keeps_it(tmp_path: pathlib.Path) -> None:
     folder = run_folder(tmp_path, "cpf-llr40-20261127", "765700")
     first = run_identity.ensure(folder, {})

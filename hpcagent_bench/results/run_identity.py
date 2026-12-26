@@ -115,7 +115,9 @@ def read(run_dir: pathlib.Path) -> RunRecord | None:
 
 
 def write(run_dir: pathlib.Path, record: RunRecord) -> None:
-    """Atomically write ``record`` into ``run_dir``."""
+    """Atomically write ``record`` into the existing folder ``run_dir``."""
+    if not run_dir.is_dir():
+        raise FileNotFoundError(f"no run folder {run_dir}")
     write_atomic(run_dir / run_layout.RUN_RECORD_NAME, (record.model_dump_json(indent=2) + "\n").encode())
 
 
