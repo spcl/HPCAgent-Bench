@@ -13,21 +13,9 @@ from hpcagent_bench import paths
 from hpcagent_bench.launch import topology
 from hpcagent_bench.launch.__main__ import main as launch_main
 from hpcagent_bench.launch.model import Role
-from tests.bash_stub import bash_stub
+from tests.bash_stub import bash_stub, lscpu_text
 
 CLUSTER = paths.ROOT / "hpcagent_bench" / "cluster"
-
-
-def lscpu_text(sockets: int, cores: int, threads: int, domains_per_socket: int) -> str:
-    """``lscpu -p=CPU,CORE,SOCKET,NODE`` as Linux numbers a node: every core's first thread, then the siblings."""
-    total = sockets * cores
-    lines = ["# CPU,Core,Socket,Node"]
-    for thread in range(threads):
-        for core in range(total):
-            socket = core // cores
-            node = socket * domains_per_socket + (core % cores) * domains_per_socket // cores
-            lines.append(f"{thread * total + core},{core},{socket},{node}")
-    return "\n".join(lines) + "\n"
 
 
 #: (sockets, cores per socket, threads per core, NUMA domains per socket)
@@ -56,6 +44,12 @@ def test_core_counts(shape: str, physical: int, per_domain: int, domains: int) -
     # A whole-node step owns the physical cores; a job given half the threads owns half of them.
     assert topology.node_step_cores(cpus, None) == physical
     assert topology.node_step_cores(cpus, len(cpus) // 2) == max(physical // 2, 1)
+
+
+def test_a_domain_step_never_spans_two_domains_nor_exceeds_the_allocation() -> None:
+    cpus = topology.parse(lscpu_text(*SHAPES["four-socket-smt2"]))
+    assert topology.domain_step_cores(cpus, 192) == 24
+    assert topology.domain_step_cores(cpus, 32) == 16
 
 
 def test_a_first_domain_without_cpus_is_not_the_grading_domain() -> None:

@@ -16,6 +16,7 @@ __all__ = [
     "Cpu",
     "colocate_mask",
     "cores_per_domain",
+    "domain_step_cores",
     "domains",
     "judge_slots",
     "node_step_cores",
@@ -89,6 +90,11 @@ def node_step_cores(cpus: Sequence[Cpu], cpus_on_node: int | None) -> int:
     logical = len(cpus)
     threads = logical if cpus_on_node is None else cpus_on_node
     return max(threads * physical_cores(cpus) // logical, 1)
+
+
+def domain_step_cores(cpus: Sequence[Cpu], cpus_on_node: int | None) -> int:
+    """Physical cores of a step that stays inside one NUMA domain: the judge refuses CPUs split unevenly over two."""
+    return min(cores_per_domain(cpus), node_step_cores(cpus, cpus_on_node))
 
 
 def hex_mask(cpu_ids: Sequence[int]) -> str:
