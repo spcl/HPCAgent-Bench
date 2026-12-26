@@ -415,6 +415,25 @@ def test_a_fused_pool_server_that_ends_under_running_setups_is_replaced(tmp_path
     assert list((pool / "servers").iterdir()) == []
 
 
+# Reproducer (never remove): a pool server that failed at its start was started again every poll until the job had no run
+# id left, and queued lines of other work were dropped (launch/fused.py reassign)
+def test_a_pool_whose_servers_never_come_up_is_given_up(tmp_path: pathlib.Path) -> None:
+    instances, pool, env = pool_fixture(tmp_path, demand=0)
+    (tmp_path / "hpcagent_bench" / "cluster" / "services.sbatch").write_text("sleep 2\n")
+    setup = tmp_path / ".env.setup"
+    text = instances.read_text().replace(f"bash {tmp_path / 'server.sh'}", "false")
+    instances.write_text(
+        f"{text}other 1 {tmp_path} KIND=command FUSED_AFTER=user -- true\n"
+        f"later 1 {tmp_path} KIND=setup FUSED_AFTER=user {setup}\n"
+    )
+    done = run_launcher(instances, env)
+    assert done.returncode == 1
+    assert sorted(starts_of(done)) == ["other", "srv-1", "srv-2", "srv-3", "user"], done.stdout
+    assert " end other status=0 " in done.stdout
+    events = fused_health.read_events(tmp_path / "logs")
+    assert [(e["name"], e["reason"]) for e in events if e["event"] == "dropped"] == [("later", "server-lost")]
+
+
 def test_a_fused_pool_grows_on_free_nodes_while_its_setups_have_unstarted_episodes(tmp_path: pathlib.Path) -> None:
     """Under FUSED_REASSIGN=1, nothing queued and a free node: the pool whose setup reports unstarted episodes gets a
     second server, which the setup then sees."""

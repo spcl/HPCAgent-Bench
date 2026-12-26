@@ -314,7 +314,8 @@ setup starts only once the nodes of both are free:
 The server writes `<pool>/servers/<run id>.json` once every replica answers, and removes it when it stops (the
 launcher removes the file of a server that ended without doing so, and other jobs' files at start). A setup refuses a
 pool server of another checkpoint. Once no running setup serves from a pool, the launcher stops the pool's servers; a
-server that ends while setups of its pool run is replaced. With `scheduler.fused_reassign: true` and nothing queued, a free node starts one more
+server that ends while setups of its pool run is replaced. After three in a row that ended before they served, the
+launcher gives the pool up and drops its queued setups. With `scheduler.fused_reassign: true` and nothing queued, a free node starts one more
 server for the pool whose setups report the most unstarted episodes (`RUN_DIR/pool-demand`); new episodes reach it,
 running ones stay where they are. Free nodes a server could use are held until every setup of the pool reports no
 unstarted episode, and then released.

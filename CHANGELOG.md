@@ -192,6 +192,9 @@ Runs at float64, the default, are unchanged unless a line says so.
   run.
 - A run fails when every agent of one of its setups failed, counted over all agent nodes. A fused job fails exactly
   when `hpcagent-bench health` reports a failed line. An inbox file that cannot be read fails the job at its end.
+- A pool server that ends three times in a row before it serves is not started again, and queued setups of its pool are
+  dropped as `server-lost`. It was restarted every poll and used up the run ids of the other lines.
+- An `allocation` launch of more than 99 setups is refused at submission. The launcher dropped the rest.
 - A rate limit (HTTP 429) of a runner other than Claude Code is waited out and spends no attempt.
 - User plugins are checked out into one folder per release or commit, so a later submit does not change a running job.
 - Staging refuses an image environment file that names neither the base hardware nor the chosen one.

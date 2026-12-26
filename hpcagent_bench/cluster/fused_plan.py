@@ -160,6 +160,10 @@ def allocation(
         )
     if not lines:
         raise SystemExit("fused_plan: no setup to plan")
+    if len(lines) > fused.LAST_INDEX:
+        raise SystemExit(
+            f"fused_plan: {len(lines)} setups, but one job holds {fused.LAST_INDEX} runs: split the experiment"
+        )
     # Never more than the lines can use at once: an allocation wider than its lines only idles.
     side_by_side = sum(line.nodes for line in lines)
     nodes = side_by_side if max_nodes is None else min(max_nodes, side_by_side)

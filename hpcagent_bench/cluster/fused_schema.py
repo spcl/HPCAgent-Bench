@@ -51,6 +51,7 @@ class DropReason(enum.Enum):
     UNKNOWN_AFTER = "unknown-after"
     CLAIM_EXHAUSTED = "claim-exhausted"
     UNREADABLE = "unreadable"
+    SERVER_LOST = "server-lost"
 
 
 class WarnReason(enum.Enum):

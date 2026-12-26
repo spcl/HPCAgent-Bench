@@ -45,6 +45,8 @@ CONFIG_NAME = "fused.json"
 #: Rounds in a row that could not read the job or the file system after which a launcher with nothing running gives up
 #: on its queue (ten minutes at the default ``scheduler.fused_poll_seconds``).
 BLIND_ROUNDS = 20
+#: Servers of a pool that end in a row, none of them published, after which the pool is given up.
+MAX_LOST_SERVERS = 3
 #: The last ``<k>`` of a run id ``<job id><k>``: every reader takes the last two digits off to find the job.
 LAST_INDEX = 99
 ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
@@ -154,6 +156,7 @@ class Launcher:
         "job",
         "logged",
         "logs",
+        "lost_servers",
         "queue",
         "runs",
         "serve_count",
@@ -222,6 +225,8 @@ class Launcher:
         #: The @serve templates (pool -> line), started by fill and reassign, never queued.
         self.templates: dict[str, QueuedLine] = {}
         self.serve_count: dict[str, int] = {}
+        #: Servers of each pool that ended by themselves since one last published.
+        self.lost_servers: dict[str, int] = {}
         self.queue: list[QueuedLine] = []
         #: Every line name taken so far, and those whose run ended: FUSED_AFTER's two sets.
         self.taken: set[str] = set()
@@ -313,6 +318,7 @@ class Launcher:
             self.drop_line(words[0], "duplicate-pool")
         else:
             self.serve_count[pool] = 0
+            self.lost_servers[pool] = 0
             self.templates[pool] = line
             # Remove stale server files from other jobs.
             own = re.compile(rf"{re.escape(self.job)}[0-9]{{2,}}\.json")
@@ -465,6 +471,8 @@ class Launcher:
         self.serve_count[pool] += 1
         run = self.start(template, f"{template.name}-{self.serve_count[pool]}")
         if run is None:
+            # No run id is left, and none comes back.
+            self.lost_servers[pool] = MAX_LOST_SERVERS
             return False
         run.server_pool = pool
         self.event("server", name=run.name, pool=pool)
@@ -512,7 +520,11 @@ class Launcher:
             if not users:
                 self.stop_servers(pool)
                 continue
+            if any(pathlib.Path(pool, "servers", f"{run.run_id}.json").is_file() for run in self.servers(pool)):
+                self.lost_servers[pool] = 0
             if not self.servers(pool):
+                if self.lost_servers[pool] >= MAX_LOST_SERVERS:
+                    continue
                 left = self.time_left()
                 if template.nodes <= len(self.free) and left is not None and left >= min_left:
                     say(f"replace the server of {pool}: it ended under {len(users)} running setup(s)")
@@ -580,6 +592,8 @@ class Launcher:
         elif floor and left < int(floor):
             say(f"dropping {line.name}: {left}s left, under FUSED_LINE_MIN_LEFT={floor}")
             self.drop_line(line.name, "line-min-left")
+        elif (pool := self.needs_server(line)) and self.lost_servers[pool] >= MAX_LOST_SERVERS:
+            self.drop_line(line.name, "server-lost", f"no server of {pool} stays up")
         elif (need := self.need(line)) > self.total_nodes:
             self.drop_wide(line, need)
         else:
@@ -651,6 +665,8 @@ class Launcher:
             # Remove a killed server's pool file so no setup stripes onto it.
             if run.server_pool:
                 pathlib.Path(run.server_pool, "servers", f"{run.run_id}.json").unlink(missing_ok=True)
+                if not run.retired:
+                    self.lost_servers[run.server_pool] += 1
             nodes = ",".join(run.nodes)
             say(f"end {run.name} status={status} nodes={nodes}")
             note = read_note(self.note_path(run))

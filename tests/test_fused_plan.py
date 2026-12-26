@@ -49,6 +49,14 @@ def test_a_setup_wider_than_the_allocation_is_refused() -> None:
         fused_plan.allocation(fused_plan.parse([row("a", 5, "01:00:00")]), 4, None)
 
 
+# Reproducer (never remove): a plan of 100 setups was submitted, and the launcher dropped the last one (fused_plan.py)
+def test_more_setups_than_a_job_has_run_ids_are_refused() -> None:
+    lines = fused_plan.parse([row(f"s{index}", 1, "01:00:00") for index in range(100)])
+    with pytest.raises(SystemExit, match="100 setups, but one job holds 99 runs"):
+        fused_plan.allocation(lines, None, None)
+    assert fused_plan.allocation(lines[:99], None, None) == (99, 3600)
+
+
 def test_a_makespan_past_the_time_limit_is_refused() -> None:
     lines = fused_plan.parse([row("a", 5, "19:00:00"), row("b", 5, "19:00:00")])
     with pytest.raises(SystemExit, match="take 38:00:00, past the 23 h time limit"):
