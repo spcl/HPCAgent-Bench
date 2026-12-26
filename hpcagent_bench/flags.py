@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 """Central matrix of build/runtime flags. Frameworks assemble these; never string-literal ``-O3``
-or ``-march=native`` directly (``tests/test_no_literal_flags.py``)."""
+or ``-march=native`` directly (rule ``opt-flags`` of ``helpers/scripts/checks/check_repo_rules.py``)."""
 
 import ctypes
 import dataclasses
@@ -21,6 +21,7 @@ from functools import lru_cache
 from typing import NamedTuple, cast
 
 from hpcagent_agent.coded import Coded
+from hpcagent_agent.gpu_targets import cuda_arch_flag
 
 from hpcagent_bench import config, osinfo, paths
 from hpcagent_bench.units import BYTES_PER_MIB
@@ -98,7 +99,6 @@ __all__ = [
     "compose_hip",
     "cpu_env",
     "cpus_owned",
-    "cuda_arch_flag",
     "detect_gfx",
     "detect_sm",
     "enter_openmp_launch_env",
@@ -750,18 +750,6 @@ def compose_autopar(baseline: str, autopar: str | None, mode: Mode, cores: int |
     if mode is not Mode.MULTI_CORE or autopar is None:
         return baseline
     return f"{baseline} {autopar.format(n=cores or ncores())}"
-
-
-def cuda_arch_flag(arch: str) -> str:
-    """nvcc's target flag for ``arch``.
-
-    From sm_90 on uses the arch-specific target (``sm_90a``), which is the only one carrying wgmma,
-    setmaxnreg and tcgen05.
-    """
-    number = arch.removeprefix("sm_").removesuffix("a")
-    if number.isdigit() and int(number) >= 90:
-        return f"-gencode arch=compute_{number}a,code=sm_{number}a"
-    return f"-arch={arch}"
 
 
 def compose_cuda(arch: str | None = None) -> str:
