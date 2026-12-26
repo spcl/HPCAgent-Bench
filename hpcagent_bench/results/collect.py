@@ -12,12 +12,12 @@ was in the agent's environment.
 
 Verify checks every file by hash, every graded source and library by its own hash, every episode archive against its
 index, and that every recorded episode has a transcript extract that holds its transcript. ``archive
---remove-sources`` is the only removal of run data.
+--remove-sources`` removes the collected roots, whole.
 
     hpcagent-bench collect copy --out $DATA          # run roots + their DBs, transcripts as extracts
     hpcagent-bench collect copy --full-transcripts --out $DATA   # ... and every transcript file whole
     hpcagent-bench collect verify $DATA              # re-hash every file, quick_check every DB
-    hpcagent-bench collect archive $DATA             # verify, then $DATA.tar.zst (or .tar.gz)
+    hpcagent-bench collect archive $DATA             # verify, then $DATA.tar.zst
     hpcagent-bench collect archive --remove-sources $DATA   # ... check the tar, then remove the collected roots
     hpcagent-bench collect bundle MANIFEST --out DIR  # a paper's sources, one verified tar each (results.bundle)
 """
@@ -28,16 +28,15 @@ import contextlib
 import dataclasses
 import enum
 import fnmatch
-import hashlib
 import multiprocessing
 import os
 import pathlib
 import shutil
 import sqlite3
+import stat
 import sys
 import tarfile
 from collections.abc import Callable, Iterable, Iterator, Sequence
-from collections.abc import Set as AbstractSet
 
 from hpcagent_agent.coded import Coded
 from hpcagent_agent.driver.driver_env import MCP_SERVER_NAME
@@ -45,7 +44,7 @@ from hpcagent_agent.records import ArchiveWorker, McpConfig
 from hpcagent_agent.tools.http_json import IDENTITY_ENV
 
 from hpcagent_bench import experiments, paths
-from hpcagent_bench.cache_files import file_sha256
+from hpcagent_bench.cache_files import file_sha256, sync
 from hpcagent_bench.harness import record_identity, results_db, results_rewrite, results_schema, sandbox
 from hpcagent_bench.harness.episodes import EpisodeRecord
 from hpcagent_bench.results import data_guard, run_identity, transcripts
@@ -66,7 +65,7 @@ from hpcagent_bench.run_layout import (
     WORKSPACES_ARCHIVE,
     run_path,
 )
-from hpcagent_bench.support.zst import ZstdError, zst_tar
+from hpcagent_bench.support.zst import ZstdError, file_print, tar_prints, zst_tar
 
 __all__ = [
     "DB_SUFFIXES",
@@ -128,7 +127,6 @@ __all__ = [
     "verify",
     "walk",
     "wanted",
-    "worker_dir",
     "worker_of",
     "workers",
     "write_extract",
@@ -174,7 +172,7 @@ SECRET_GLOBS = (
     ".env.*",
     "mcp.json",
     "litellm.yaml",
-    ".claude.json",
+    ".claude.json*",
     ".credentials.json",
     "credentials*",
     ".netrc",
@@ -313,7 +311,7 @@ def archive_folders(top: pathlib.Path) -> list[pathlib.Path]:
     from hpcagent_bench.harness import artifacts  # Lazy: artifacts imports this module.
 
     found: list[pathlib.Path] = []
-    for directory, dirs, files in top.absolute().walk():
+    for directory, dirs, files in data_guard.walked(top.absolute()):
         if AGENTS_DIRNAME in dirs and any(directory.glob(WORKER_GLOB)):
             dirs[:] = [name for name in dirs if name == EPISODES_DIRNAME]  # a job: no other job lies in it
         dirs[:] = sorted(name for name in dirs if not fnmatch.fnmatch(name, ".*.partial"))
@@ -332,25 +330,15 @@ def archive_damage(folders: Iterable[pathlib.Path], threads: int) -> list[str]:
     does not have the sha256 its job's index states, an archive no index lists, an index that does not parse."""
     from hpcagent_bench.harness import artifacts  # Lazy: artifacts imports this module.
 
-    jobs: dict[pathlib.Path, list[pathlib.Path]] = {}
-    for folder in folders:
-        jobs.setdefault(archive_job(folder), []).extend([folder] if folder.name != EPISODES_DIRNAME else [])
-
     def damage(job: pathlib.Path) -> list[str]:
         try:
-            indexed = {job / entry.path for entry in artifacts.index(job).values()}
-            problems = artifacts.verify_run(job)
+            return artifacts.verify_run(job)
         except ValueError as exc:
             return [f"{job / EPISODES_DIRNAME / EPISODES_INDEX}: {exc}"]
-        return problems + [
-            f"{folder}: an episode archive that {EPISODES_INDEX} does not list. `hpcagent-bench runs pack {job}` "
-            "checks and lists it"
-            for folder in jobs[job]
-            if folder not in indexed
-        ]
 
+    jobs = sorted({archive_job(folder) for folder in folders})
     with concurrent.futures.ThreadPoolExecutor(threads) as pool:
-        return [problem for problems in pool.map(damage, sorted(jobs)) for problem in problems]
+        return [problem for problems in pool.map(damage, jobs) for problem in problems]
 
 
 def archived_workers(top: pathlib.Path, folders: Iterable[pathlib.Path]) -> dict[pathlib.PurePosixPath, pathlib.Path]:
@@ -496,8 +484,16 @@ def holds_results(kind: DataSource, top: pathlib.Path) -> bool:
     """Whether a run directory, or in a root of databases any database, lies at or below ``top``."""
     return any(
         is_job(directory) if kind is DataSource.RUNS else any(is_db(pathlib.PurePath(name)) for name in files)
-        for directory, unused_dirs, files in top.walk()
+        for directory, unused_dirs, files in data_guard.walked(top)
     )
+
+
+def regular(file: pathlib.Path) -> bool:
+    """Whether ``file`` is a regular file, no link; False for one that is gone. One that cannot be read raises."""
+    try:
+        return stat.S_ISREG(file.lstat().st_mode)
+    except FileNotFoundError:
+        return False
 
 
 def walk(root: Root) -> Iterator[pathlib.PurePosixPath]:
@@ -507,7 +503,7 @@ def walk(root: Root) -> Iterator[pathlib.PurePosixPath]:
     top = pathlib.PurePosixPath()
     #: Each directory still to visit: the folder its path is judged from, and whether a job holds it.
     visit = {top: (top, is_job(root.path))}
-    for directory, dirs, files in root.path.walk():
+    for directory, dirs, files in data_guard.walked(root.path):
         here = pathlib.PurePosixPath(directory.relative_to(root.path).as_posix())
         base, in_job = visit.pop(here)
         inner = here.relative_to(base)
@@ -518,8 +514,7 @@ def walk(root: Root) -> Iterator[pathlib.PurePosixPath]:
                 visit[here / name] = (here / name, is_job(directory / name))
         dirs[:] = sorted(name for name in dirs if here / name in visit)
         for name in sorted(files):
-            file = directory / name
-            if wanted(root.kind, inner / name) and file.is_file() and not file.is_symlink():
+            if wanted(root.kind, inner / name) and regular(directory / name):
                 yield here / name
 
 
@@ -590,19 +585,16 @@ class Need:
     #: Its sha256; ``""`` for an agent folder, whose grades recorded only a digest of its files' times.
     sha256: str
     what: str
-    #: A source text: a copy holds it as well in any results DB storing a text of that hash.
-    text: bool = False
 
     def files(self) -> list[pathlib.Path]:
         """The files of this need where it is: the file, or an agent folder's ``lib``/``include``."""
         if self.sha256:
             return [self.path] if self.path.is_file() else []
-        return sorted(file for sub in ("lib", "include") for file in (self.path / sub).rglob("*") if file.is_file())
+        listings = [data_guard.listed(self.path / sub) for sub in data_guard.ARCHIVE_KEEP]
+        return sorted(file for listing in listings for file in listing.files if file.is_file())
 
-    def met(self, kept: pathlib.Path | None, texts: AbstractSet[str]) -> bool:
-        """Whether a copy holds this need at ``kept``, or as one of the source ``texts`` its results DBs store."""
-        if self.text and self.sha256 in texts:
-            return True
+    def met(self, kept: pathlib.Path | None) -> bool:
+        """Whether a copy holds this need at ``kept``."""
         if kept is None:
             return False
         if self.sha256:
@@ -617,8 +609,6 @@ class Graded:
     #: Sources a grade names whose stored text is missing or does not hash to its key.
     unhashed: list[str]
     needs: list[Need]
-    #: The hashes of every source text the DB stores whole.
-    texts: frozenset[str]
     #: ``(job, label)`` of every episode it records.
     episodes: list[tuple[int, str]] = dataclasses.field(default_factory=list)
 
@@ -631,14 +621,9 @@ def graded(db: pathlib.Path, *, finished: bool) -> Graded:
         libraries = conn.execute("SELECT DISTINCT library, library_hash FROM grades WHERE library != ''").fetchall()
         folders = conn.execute("SELECT DISTINCT agent_root FROM grades WHERE agent_libs != ''").fetchall()
         episodes = [(int(job), str(label)) for job, label in conn.execute("SELECT DISTINCT job, label FROM episodes")]
-        texts = frozenset(
-            str(digest)
-            for digest, text in conn.execute("SELECT hash, text FROM sources")
-            if results_db.source_hash(str(text)) == digest
-        )
     needs = [Need(run_path(str(lib), db), str(digest), f"library {lib}") for lib, digest in libraries]
     needs += [Need(run_path(str(root), db), "", f"agent libraries {root}") for (root,) in folders]
-    return Graded(unhashed, needs, texts, episodes)
+    return Graded(unhashed, needs, episodes)
 
 
 def job_dir_of(db: pathlib.Path) -> pathlib.Path | None:
@@ -690,12 +675,6 @@ def worker_dirs(job_dir: pathlib.Path, labels: Iterable[str]) -> dict[str, pathl
         elif composed not in claimed:
             found[label] = composed
     return found
-
-
-def worker_dir(job_dir: pathlib.Path, label: str) -> pathlib.Path | None:
-    """The worker directory of episode ``label`` in ``job_dir`` (:func:`worker_dirs`); None for a label of no driver
-    episode or one whose composed folder another episode's record claims."""
-    return worker_dirs(job_dir, (label,)).get(label)
 
 
 def missing_transcripts(
@@ -787,7 +766,7 @@ def copy(roots: Sequence[Root], out: pathlib.Path, *, threads: int = 8, full_tra
 
 def files_of(out: pathlib.Path) -> list[pathlib.Path]:
     """Every collected file under ``out`` except the checksum file."""
-    return sorted(p for p in out.rglob("*") if p.is_file() and p.name != SUMS)
+    return sorted(p for p in data_guard.listed(out).files if p.name != SUMS)
 
 
 def write_sums(out: pathlib.Path, *, threads: int = 8) -> None:
@@ -845,7 +824,6 @@ def graded_problems(out: pathlib.Path) -> list[str]:
     homes = [(root.path, dest) for root, dest in listed_roots(out)] if (out / SOURCES).is_file() else []
     full = full_copy(out)
     found, problems = graded_of(out)
-    texts = frozenset[str]().union(*(entry.texts for entry in found.values()))
     for db, entry in found.items():
         rel = db.relative_to(out).as_posix()
         problems += [f"source {digest} of {rel}: missing, or its text does not hash to it" for digest in entry.unhashed]
@@ -855,7 +833,7 @@ def graded_problems(out: pathlib.Path) -> list[str]:
         ]
         for need in entry.needs:
             inside = data_guard.within(data_guard.real(need.path), data_guard.real(out))
-            if not need.met(need.path if inside else in_copy(need.path, homes), texts):
+            if not need.met(need.path if inside else in_copy(need.path, homes)):
                 problems.append(
                     f"{need.what} of {rel}: not in the copy" + (f" with sha256 {need.sha256}" if need.sha256 else "")
                 )
@@ -880,34 +858,25 @@ def archive(out: pathlib.Path) -> pathlib.Path:
     partial = target.with_name(f"{target.name}.partial")
     with zst_tar(partial, "w") as tar:
         tar.add(out, arcname=out.name)
+    sync(partial)
     if problems := archive_problems(out, partial):
         raise SystemExit("\n".join(problems))
     partial.rename(target)
+    sync(target.parent)
     return target
 
 
 def archive_problems(out: pathlib.Path, target: pathlib.Path) -> list[str]:
     """Why the zstd tar ``target`` is not a whole copy of ``out``: a file of ``out`` it does not hold, a file whose
     bytes differ; a tar that cannot be read is one problem."""
-    held: set[str] = set()
     try:
-        with zst_tar(target, "r") as tar:
-            for member in tar:
-                held.add(member.name)
-                packed = tar.extractfile(member) if member.isreg() else None
-                if packed is None:
-                    continue
-                digest = hashlib.sha256()
-                while block := packed.read(1 << 20):
-                    digest.update(block)
-                if digest.hexdigest() != file_sha256(out.parent / member.name):
-                    return [f"{target} differs from {out} at {member.name}"]
+        held = tar_prints(target)
     except (OSError, EOFError, tarfile.TarError, ZstdError) as exc:
         return [f"{target} does not match {out}: {exc}"]
-    return [
-        f"{target} lacks {rel}"
-        for p in out.rglob("*")
-        if p.is_file() and (rel := f"{out.name}/{p.relative_to(out).as_posix()}") not in held
+    files = {f"{out.name}/{path.relative_to(out).as_posix()}": path for path in data_guard.listed(out).files}
+    differs = [name for name, path in files.items() if name in held and held[name] != file_print(path)]
+    return [f"{target} differs from {out} at {name}" for name in differs] + [
+        f"{target} lacks {name}" for name in files if name not in held
     ]
 
 
@@ -928,7 +897,6 @@ def uncopied(out: pathlib.Path, *, threads: int = 8) -> list[str]:
     listed = listed_roots(out)
     full = full_copy(out)
     homes = [(data_guard.real(root.path), dest) for root, dest in listed]
-    texts = frozenset[str]().union(*(entry.texts for entry in graded_of(out)[0].values()))
     problems: list[str] = []
     for root, dest in listed:
         planned = plan(root, full=full, threads=threads)
@@ -971,19 +939,19 @@ def uncopied(out: pathlib.Path, *, threads: int = 8) -> list[str]:
                 ]
             try:
                 needs = graded(src, finished=results_db.finished_db(src)).needs
-            except (results_schema.SchemaVersionError, sqlite3.DatabaseError):
+            except results_schema.NoResultsError:
+                continue
+            except (results_schema.SchemaVersionError, sqlite3.DatabaseError) as exc:
+                problems.append(f"{src}: the files its grades need are not checked ({exc})")
                 continue
             problems += [
-                f"{need.what} of {src}: not in the copy"
-                for need in needs
-                if not need.met(in_copy(need.path, homes), texts)
+                f"{need.what} of {src}: not in the copy" for need in needs if not need.met(in_copy(need.path, homes))
             ]
     return problems
 
 
 def remove_sources(out: pathlib.Path, *, threads: int = 8) -> list[pathlib.Path]:
-    """Remove the roots ``out`` was collected from, whole, and return them: the one way run data is removed
-    (:func:`data_guard.remove`). Only for a copy that passed :func:`verify` and is archived (:func:`archive_problems`);
+    """Remove the roots ``out`` was collected from, whole (:func:`data_guard.remove`), and return them. Only for a copy that passed :func:`verify` and is archived (:func:`archive_problems`);
     refused (SystemExit) while :func:`uncopied` finds anything, and for a protected root itself (collect and remove its
     runs one by one)."""
     roots = [root.path for root, _ in listed_roots(out)]
@@ -1056,7 +1024,7 @@ def build_parser() -> argparse.ArgumentParser:
     ar.add_argument(
         "--remove-sources",
         action="store_true",
-        help="once the tar is checked against the copy, remove the collected roots (the only way to remove run data)",
+        help="once the tar is checked against the copy, remove the collected roots",
     )
     bp = sub.add_parser("bundle", help="bundle a manifest's sources into one folder of verified tars")
     bp.add_argument(

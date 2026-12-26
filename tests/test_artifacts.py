@@ -3,12 +3,14 @@
 """``hpcagent-bench runs``: one folder per episode of a synthetic run directory (loose files, ``workspaces.tar``,
 secrets beside them), restored exactly, indexed, verified, staged for an extension."""
 
+import errno
 import hashlib
 import io
 import json
 import os
 import pathlib
 import shutil
+import signal
 import subprocess
 import sys
 import tarfile
@@ -16,7 +18,7 @@ import tarfile
 import pytest
 from hpcagent_agent.driver.driver_env import MCP_SERVER_NAME
 
-from hpcagent_bench import run_layout
+from hpcagent_bench import cache_files, run_layout
 from hpcagent_bench.harness import artifacts, results_schema, sandbox
 from hpcagent_bench.results import data_guard, migrate, owed
 from tests.bash_stub import bash_stub
@@ -280,7 +282,7 @@ def test_a_schema_2_archive_is_refused_by_pack_and_slimmed_in_a_copy_by_migrate(
     assert f"{FOLDER}/work/dump.bin" in members(directory, "workspace.tar.zst")
 
     (done,) = migrate.migrate([directory], tmp_path / "migrated")
-    assert done.kind == "archive" and done.target is not None
+    assert done.kind is migrate.Kind.ARCHIVE and done.target is not None
     assert done.target.name == "episode.json"
     archive = done.target.parent
     assert members(archive, "workspace.tar.zst") == WORKSPACE | {f"{FOLDER}/lib/libk.a"}
@@ -803,3 +805,245 @@ def test_a_hard_link_outside_every_episode_keeps_workspaces_tar(
     artifacts.pack_run(run, remove_loose=True)
     assert (run / run_layout.WORKSPACES_ARCHIVE).is_file()
     assert "first shared/agent-9/kernel.c" in capsys.readouterr().err
+
+
+def unlistable(monkeypatch: pytest.MonkeyPatch, folder: pathlib.Path) -> None:
+    """Make every listing of ``folder`` fail as a file system that lost its server does."""
+    scandir = os.scandir
+
+    def failing(path: str | os.PathLike[str] = ".") -> object:
+        if pathlib.Path(path) == folder:
+            raise OSError(errno.EIO, os.strerror(errno.EIO), str(path))
+        return scandir(path)
+
+    monkeypatch.setattr(os, "scandir", failing)
+
+
+def test_a_folder_that_does_not_list_keeps_every_loose_file(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """# Reproducer: the walk passed over a folder it could not list, and the pack removed what no archive held."""
+    run = ended_run(tmp_path)
+    write(run, {f"{WORKER}/notes/plan.txt": "plan\n"})
+    before = tree(run)
+    with monkeypatch.context() as patch:
+        unlistable(patch, run / WORKER / "notes")
+        with pytest.raises(artifacts.PackFailed, match="Input/output error"):
+            artifacts.pack_run(run, remove_loose=True)
+    assert tree(run) == before
+    artifacts.pack_run(run, remove_loose=True)
+    assert f"{WORKER}/notes/plan.txt" in members(run / EPISODE_DIR, "worker.tar.zst")
+
+
+@pytest.mark.parametrize("linked", [WORKER, "agents", FOLDER])
+def test_an_episode_folder_behind_a_link_is_refused_and_keeps_its_files(tmp_path: pathlib.Path, linked: str) -> None:
+    """# Reproducer: a linked worker directory counted as empty, and the pack removed the files behind the link."""
+    run = ended_run(tmp_path)
+    shutil.move(run / linked, tmp_path / "elsewhere")
+    (run / linked).symlink_to(tmp_path / "elsewhere")
+    before = tree(tmp_path / "elsewhere")
+    with pytest.raises(artifacts.PackFailed, match="leads to"):
+        artifacts.pack_run(run, remove_loose=True)
+    assert tree(tmp_path / "elsewhere") == before
+    assert (run / run_layout.WORKSPACES_ARCHIVE).is_file()
+
+
+def test_a_file_that_comes_after_the_last_check_stops_the_removal(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run = ended_run(tmp_path)
+    proven = artifacts.proven
+
+    def then_a_late_file(*args: object, removal: bool) -> object:
+        held = proven(*args, removal=removal)
+        if removal:
+            write(run, {f"{WORKER}/late.txt": "late\n"})
+        return held
+
+    monkeypatch.setattr(artifacts, "proven", then_a_late_file)
+    before = tree(run)
+    with pytest.raises(artifacts.PackFailed, match=f"first {WORKER}/late.txt; nothing removed"):
+        artifacts.pack_run(run, remove_loose=True)
+    assert before.items() <= tree(run).items()
+
+
+def test_the_archive_is_on_disk_before_a_loose_file_goes(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """# Reproducer: nothing was flushed, so a node that died after the removal could leave short tars and no files. Also
+    for an archive that an earlier pack wrote."""
+    run = ended_run(tmp_path)
+    (directory,) = artifacts.pack_run(run)
+    synced: dict[pathlib.Path, bool] = {}
+
+    def recorded(path: pathlib.Path) -> None:
+        cache_files.sync(path)
+        synced[path] = (run / WORKER / "claude.log").is_file()
+
+    monkeypatch.setattr(artifacts, "sync", recorded)
+    artifacts.pack_run(run, remove_loose=True)
+    archive = {*directory.iterdir(), directory, directory.parent, run / "episodes", run}
+    assert archive <= synced.keys() and all(synced[path] for path in archive)
+
+
+def test_a_flush_that_fails_keeps_every_loose_file(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    run = ended_run(tmp_path)
+    before = tree(run)
+
+    def full(path: pathlib.Path) -> None:
+        raise OSError(errno.EDQUOT, os.strerror(errno.EDQUOT), str(path))
+
+    monkeypatch.setattr(artifacts, "sync", full)
+    with pytest.raises(artifacts.PackFailed, match="quota"):
+        artifacts.pack_run(run, remove_loose=True)
+    assert before.items() <= tree(run).items()
+
+
+def test_a_damaged_workspaces_tar_is_refused_and_stays(tmp_path: pathlib.Path) -> None:
+    """# Reproducer: tarfile ends its list at a damaged header, and the pack removed the tar with the members behind it."""
+    run = ended_run(tmp_path)
+    archive = run / run_layout.WORKSPACES_ARCHIVE
+    append_member(run, f"{FOLDER}/first.c", b"int a;\n")
+    append_member(run, f"{FOLDER}/second.c", b"int b;\n")
+    whole = archive.read_bytes()
+    with tarfile.open(archive) as tar:
+        header = tar.getmember(f"{FOLDER}/first.c").offset
+    before = tree(run)
+    for damaged in (
+        whole[: header + 148] + b"\xff" + whole[header + 149 :],
+        whole[:header] + bytes(512) + whole[header + 512 :],
+        whole[: header + 100],
+        whole[:header],
+    ):
+        archive.write_bytes(damaged)
+        with pytest.raises(tarfile.ReadError, match=f"damaged at byte {header}"):
+            artifacts.pack_run(run, remove_loose=True)
+        assert archive.read_bytes() == damaged
+    archive.write_bytes(whole)
+    assert tree(run) == before
+    artifacts.pack_run(run, remove_loose=True)
+    assert not archive.exists()
+
+
+def test_an_archive_of_1_2_0_without_an_installed_library_keeps_workspaces_tar(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """1.2.0 listed the file behind ``lib/libz.a`` under ``omitted``. # Reproducer: that passed as archived, and the pack
+    removed workspaces.tar, the last copy. The way the refusal names keeps every file."""
+    run = ended_run(tmp_path)
+    library = f"{FOLDER}/build/libz.a"
+    append_member(run, library, b"!<arch>\n\0\1")
+    (run / FOLDER / "lib" / "libz.a").symlink_to("../build/libz.a")
+    with monkeypatch.context() as old:
+        old.setattr(artifacts, "omitted_data", lambda name, head, libraries: artifacts.binary_data(head))
+        (directory,) = artifacts.pack_run(run)
+    before = tree(run)
+    with pytest.raises(artifacts.PackFailed, match=f"first {library}; nothing removed.*runs unpack"):
+        artifacts.pack_run(run, remove_loose=True)
+    assert tree(run) == before
+
+    artifacts.unpack_run(run, LABEL)
+    shutil.move(directory, tmp_path / "aside")
+    artifacts.pack_run(run, remove_loose=True)
+    assert library in members(directory, "workspace.tar.zst")
+    assert not (run / run_layout.WORKSPACES_ARCHIVE).exists()
+
+
+def test_an_archive_written_again_is_indexed_as_it_is_now(tmp_path: pathlib.Path) -> None:
+    """# Reproducer: the index kept the line of the folder that was moved away, and ``verify`` failed the new one. A folder
+    that alone held the episode is not written again from what is left."""
+    run = ended_run(tmp_path)
+    (directory,) = artifacts.pack_run(run)
+    shutil.rmtree(directory)
+    write(run, {f"{WORKER}/prompt.txt": "another task\n"})
+    artifacts.pack_run(run, remove_loose=True)
+    assert artifacts.verify_run(run) == []
+
+    shutil.move(directory, tmp_path / "aside")
+    with pytest.raises(artifacts.PackFailed, match="put the archive back"):
+        artifacts.pack_run(run)
+    shutil.move(tmp_path / "aside", directory)
+    assert artifacts.pack_run(run) == [directory]
+
+
+def test_the_copies_claude_code_makes_of_its_key_file_stay_out_of_the_archive(tmp_path: pathlib.Path) -> None:
+    """# Reproducer: ``.claude/backups/.claude.json.backup.<ms>`` holds the end of the model key as ``.claude.json`` does,
+    and went into the worker tar and with it into every copy of the run."""
+    run = ended_run(tmp_path)
+    loose, moved = f"{WORKER}/home/.claude.json.tmp.7.ab", f"{WORKER}/home/.claude/backups/.claude.json.backup.17"
+    write(run, {loose: "approved key\n"})
+    append_member(run, moved, b"approved key\n")
+    kept = f"{FOLDER}/home/.claude.json.c"  # an agent's own file of that name, in its workspace
+    write(run, {kept: "int k;\n"})
+    (directory,) = artifacts.pack_run(run, remove_loose=True)
+    assert artifacts.read_manifest(directory).omitted.keys() == {*KEYS_OMITTED, loose, moved}
+    restored = tmp_path / "restored"
+    artifacts.unpack_episode(directory, restored)
+    assert tree(restored) == digests(LOOSE | ARCHIVED | {kept: "int k;\n"})
+
+
+def assistant(message: str, tokens: int) -> str:
+    """One line of a Claude Code log: a reply of ``tokens`` input and output tokens."""
+    usage = {"input_tokens": tokens, "output_tokens": tokens}
+    content = [{"type": "text", "text": "x"}]
+    return json.dumps({"type": "assistant", "message": {"id": message, "content": content, "usage": usage}}) + "\n"
+
+
+@pytest.mark.parametrize("gone", ["claude.attempt1.log", "claude.log"])
+def test_a_removal_that_was_cut_off_is_finished_by_the_next_pack(tmp_path: pathlib.Path, gone: str) -> None:
+    """# Reproducer: with one log gone the token totals of the others differed, or the session was looked for in another
+    tar, and every later pack refused."""
+    run = ended_run(tmp_path)
+    write(
+        run,
+        {f"{WORKER}/claude.attempt1.log": assistant("m1", 10), f"{WORKER}/claude.log": assistant("m2", 20)}
+        if gone != "claude.log"
+        else {},
+    )
+    artifacts.pack_run(run)
+    (run / WORKER / gone).unlink()
+    artifacts.pack_run(run, remove_loose=True)
+    assert sorted(path.name for path in (run / WORKER).iterdir()) == ["attempts.jsonl", "tokens.json"]
+
+
+def test_a_second_packer_is_refused_and_changes_nothing(tmp_path: pathlib.Path) -> None:
+    """# Reproducer: two packers of one run shared the partial folder, and one sealed the run under the other."""
+    run = ended_run(tmp_path)
+    before = tree(run)
+    with artifacts.writing(run):
+        for attempt in (artifacts.pack_run, artifacts.unpack_run, lambda path: artifacts.pack_episode(path, LABEL)):
+            with pytest.raises(SystemExit, match="another pack or unpack"):
+                attempt(run)
+    assert tree(run) == before
+    artifacts.pack_run(run, remove_loose=True)
+
+
+def test_a_pack_stopped_by_its_time_limit_seals_the_run_again(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """# Reproducer: SIGTERM ended the pack without unwinding, and no later pack sealed the run."""
+    run = ended_run(tmp_path)
+    (run / run_layout.JUDGE_DIRNAME).mkdir()
+    data_guard.seal(run, writable=False)
+    before = tree(run)
+    with monkeypatch.context() as patch:
+        patch.setattr(artifacts, "settle", lambda *unused: os.kill(os.getpid(), signal.SIGTERM))
+        patch.setenv("SLURM_JOB_ID", "1")
+        with pytest.raises(KeyboardInterrupt, match="SIGTERM"):
+            artifacts.main(["pack", "--remove-loose", str(run)])
+    assert not os.access(run, os.W_OK)
+    assert before.items() <= tree(run).items()
+
+
+def test_verify_fails_a_path_without_archives_and_an_archive_the_index_does_not_list(
+    tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """# Reproducer: a mistyped path had 0 problems."""
+    run = ended_run(tmp_path)
+    assert artifacts.main(["verify", str(run)]) == 1
+    assert "holds no episodes/" in capsys.readouterr().err
+    (directory,) = artifacts.pack_run(run)
+    assert artifacts.main(["verify", str(run)]) == 0
+    (run / "episodes" / "index.jsonl").unlink()
+    assert artifacts.main(["verify", str(run)]) == 1
+    assert f"{directory}: an episode archive that index.jsonl does not list" in capsys.readouterr().err

@@ -3,6 +3,7 @@
 """data_guard: no output may overlap a source, and a finished job's graded record resists removal."""
 
 import contextlib
+import errno
 import hashlib
 import os
 import pathlib
@@ -324,6 +325,29 @@ def test_archive_tars_the_workspaces_and_keeps_what_a_regrade_a_merge_and_an_aud
     assert not os.access(run, os.W_OK) and not os.access(run / "workspaces.tar", os.W_OK)
     with pytest.raises(SystemExit, match="exists"):
         data_guard.archive(run)
+
+
+def test_archive_moves_nothing_when_an_entry_cannot_be_read(
+    finished_job: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """# Reproducer: a file whose stat failed was left out of the tar and then removed with the others."""
+    note = finished_job / "shared" / "agent-0" / "note.c"
+    note.write_text("int x;")
+    lstat = os.lstat
+
+    def failing(path: str | os.PathLike[str], **options: int) -> os.stat_result:
+        if pathlib.Path(path) == note:
+            raise OSError(errno.EIO, os.strerror(errno.EIO), str(path))
+        return lstat(path, **options)
+
+    with monkeypatch.context() as patch, pytest.raises(SystemExit, match="Input/output error.*nothing moved"):
+        patch.setattr(pathlib.Path, "lstat", lambda path: failing(path))
+        patch.setattr(pathlib.Path, "is_file", lambda path, **unused: path != note and os.path.isfile(path))
+        data_guard.archive(finished_job)
+    assert note.read_text() == "int x;"
+    data_guard.archive(finished_job)
+    with tarfile.open(finished_job / "workspaces.tar") as tar:
+        assert "shared/agent-0/note.c" in tar.getnames()
 
 
 def test_archive_runs_on_the_host_under_the_jobs_container_plugin_dirs(finished_job: pathlib.Path) -> None:
