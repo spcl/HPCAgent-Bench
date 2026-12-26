@@ -226,3 +226,6 @@ experiments/mwd-final-*/
 web/node_modules/
 web/dist/
 tests/data/*.db.lock
+
+
+optimization_papers
