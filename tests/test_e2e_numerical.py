@@ -114,6 +114,7 @@ FP64_ONLY_KERNELS = (
     "dist_vocab_embedding",
     "distribution_search",
     "examinimd",
+    "fv3_dycore",
     "gmres",
     "gromacs_nbnxm",
     "householder_qr",

@@ -14,6 +14,8 @@ from hpcagent_bench.support.ordered import OrderedSet
 from hpcagent_bench.translators.numpyto_c.pluto_predicate import if_convert
 from hpcagent_bench.translators.numpyto_common import dtypes, operators, parallelism
 from hpcagent_bench.translators.numpyto_common.ast_build import (
+    SUM_ACCUMULATOR,
+    attached,
     line_of,
     name_,
     refuse_negative_int_power,
@@ -1933,6 +1935,12 @@ def c_shape_token(tok: str) -> str:
     return rendered
 
 
+def sum_accumulators(kir: KernelIR) -> OrderedSet[str]:
+    """The scalars whole-array sums, means and dot products add into (:data:`SUM_ACCUMULATOR`)."""
+    marks = (attached(node, SUM_ACCUMULATOR) for node in walk_nodes(kir.tree))
+    return OrderedSet(mark for mark in marks if mark is not None)
+
+
 def collect_implicit_locals(kir: KernelIR) -> list[tuple[str, str]]:
     """Return (name, c_type) pairs for implicit scalar locals needing a C decl, type inferred in priority order."""
     declared: set[str] = set()
@@ -1949,11 +1957,16 @@ def collect_implicit_locals(kir: KernelIR) -> list[tuple[str, str]]:
     # An untyped float local -- a var/std accumulator, a running max -- follows the KERNEL's float precision, exactly as
     # a local array already does.
     acc_type = c_type_(dtypes.accumulator_dtype(default_float_dtype(kir)))
+    # One float32 running sum loses digits with the length numpy's pairwise sum and BLAS's dot keep: a whole-array sum
+    # adds up in double.
+    wide_sums = sum_accumulators(kir) if kernel_float_dtype(kir) == "float32" else OrderedSet[str]()
 
     def ctype_for(name: str, value: ast.expr | None = None) -> str:
         # Highest priority: explicit dtype from the lowering pipeline.
         if name in local_dtypes:
             return c_type_(local_dtypes[name])
+        if name in wide_sums:
+            return c_type_("float64")
         # needs_int (used as subscript/range arg) takes precedence: a float array subscript is a hard C error.
         if name in needs_int:
             return c_type_("int")

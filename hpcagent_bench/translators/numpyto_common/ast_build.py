@@ -12,6 +12,7 @@ from types import EllipsisType
 __all__ = [
     "ALL_BLOCK_FIELDS",
     "NESTED_BLOCK_FIELDS",
+    "SUM_ACCUMULATOR",
     "ConstantValue",
     "InlineDefinitions",
     "RenameNames",
@@ -39,6 +40,7 @@ __all__ = [
     "statement_lists",
     "store_",
     "walk_nodes",
+    "zero_accumulator",
 ]
 
 
@@ -229,6 +231,17 @@ def line_of(node: ast.AST) -> int | str:
         return node.lineno
     except AttributeError:  # built by a pass and never given a location
         return "?"
+
+
+#: The :func:`attach` key on the statement that zeroes the scalar a whole-array sum, mean or dot product adds into.
+SUM_ACCUMULATOR = "npb_sum_accumulator"
+
+
+def zero_accumulator(name: str) -> ast.Assign:
+    """``name = 0.0``, marked :data:`SUM_ACCUMULATOR`."""
+    init = ast.Assign(targets=[store_(name)], value=ast.Constant(value=0.0))
+    attach(init, SUM_ACCUMULATOR, name)
+    return init
 
 
 def attach(node: ast.AST, key: str, value: str) -> None:

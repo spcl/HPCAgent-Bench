@@ -6,7 +6,7 @@ import ast
 import copy
 from collections.abc import Callable, Collection, Mapping, Sequence
 
-from hpcagent_bench.translators.numpyto_common.ast_build import name_, range_for, store_
+from hpcagent_bench.translators.numpyto_common.ast_build import name_, range_for, store_, zero_accumulator
 from hpcagent_bench.translators.numpyto_common.lib_nodes.call_args import (
     eval_axes,
     read_axis_keepdims,
@@ -248,7 +248,9 @@ def full_reduction(
     target_load = name_(target.id)
     body = [reduction_update(op_fn, update_fn, target, target_load, subscript)]
     loops = wrap_for_loops(iters, shape, body)
-    stmts: list[ast.stmt] = [ast.Assign(targets=[target], value=init_for(init, arr, n_dim))]
+    start = init_for(init, arr, n_dim)
+    float_sum = isinstance(start, ast.Constant) and start.value == 0.0 and isinstance(start.value, float)
+    stmts: list[ast.stmt] = [zero_accumulator(target.id) if float_sum else ast.Assign(targets=[target], value=start)]
     stmts.extend(loops)
     if post_fn is not None:
         stmts.append(post_fn(target, shape_total_product(shape)))
@@ -433,7 +435,7 @@ def expand_mean(
                 ),
             ]
             return [
-                ast.Assign(targets=[store_(sum_name)], value=const_(0.0)),
+                zero_accumulator(sum_name),
                 ast.Assign(targets=[store_(cnt_name)], value=const_(0)),
                 range_for(iter_name, [n_ast], body),
                 ast.Assign(
@@ -678,7 +680,7 @@ def expand_var_or_std(
     sd_acc = "__sd_acc"
     diff = ast.BinOp(left=src_sub, op=ast.Sub(), right=out_load)
     sq = ast.BinOp(left=diff, op=ast.Mult(), right=diff)
-    init_acc = ast.Assign(targets=[store_(sd_acc)], value=const_(0.0))
+    init_acc = zero_accumulator(sd_acc)
     add_acc = ast.AugAssign(target=store_(sd_acc), op=ast.Add(), value=sq)
     # Divisor is the product of reduction-axis sizes minus ``ddof`` for var/std; the mean
     # always divides by the full N.
