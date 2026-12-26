@@ -1,7 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The preparation of a setup starts the container steps, and writes the packs and overlays, that prepare_job.sh did
-(tests/data/launch_parity/prepare.json was recorded from its shell body)."""
+"""The preparation of a setup starts the container steps, and writes the packs and overlays, that the shell did
+(tests/data/launch_parity/prepare.json was recorded from its body)."""
 
 import json
 import pathlib
@@ -75,14 +75,15 @@ def test_a_setup_is_prepared_as_the_shell_prepared_it(tmp_path: pathlib.Path, na
         "HPCAGENT_BENCH_REPO": str(paths.ROOT),
         "HPCAGENT_BENCH_HOST_PYTHON": sys.executable,
         "HPCAGENT_BENCH_RUN": str(write_run_file(keys)),
-        "HPCAGENT_BENCH_PLUGIN_DIRS": "/opt/absent",
         "HPCAGENT_BENCH_EXPERIMENTS_DIR": str(paths.ROOT / "examples" / "experiments"),
         **case["env"],
     }
-    script = paths.ROOT / "hpcagent_bench" / "cluster" / "prepare_job.sh"
-
     done = subprocess.run(
-        ["bash", str(script), str(tmp_path / ".env.s")], env=env, capture_output=True, text=True, check=False
+        [sys.executable, "-m", "hpcagent_bench.launch", "prepare", str(tmp_path / ".env.s")],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
     )
 
     assert done.returncode == 0, done.stderr
