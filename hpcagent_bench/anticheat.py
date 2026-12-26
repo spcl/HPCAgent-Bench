@@ -532,7 +532,7 @@ def quiescence(context: Context) -> tuple[Found, ...]:
     found: list[Found] = []
     if not timing.quiescent(score.timing_residual_ns, score.native_ns):
         found.append(Found(Effect.FLAG, f"device busy {score.timing_residual_ns} ns after the clock stopped"))
-    if not timing.clock_probe_applied(score.timing_event_ns, score.timing_host_ns):
+    if not timing.clock_probe_applied(score.timing_event_ns):
         found.append(Found(Effect.NOTE, f"{NOT_APPLIED_PREFIX}no event reading to compare with the host clock"))
     elif not timing.clocks_agree(score.timing_event_ns, score.timing_host_ns):
         found.append(
