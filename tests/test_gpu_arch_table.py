@@ -11,6 +11,7 @@ import tomllib
 from typing import TYPE_CHECKING
 
 import pytest
+from hpcagent_agent import gpu_targets
 
 from hpcagent_bench import flags, languages_offload
 from hpcagent_bench.paths import ROOT
@@ -365,6 +366,16 @@ def test_the_gate_refuses_a_bad_mode_arch_or_path(
     assert message in done.stderr
 
 
+@pytest.fixture(autouse=True)
+def unprobed_gpu() -> "Iterator[None]":
+    """Each test probes the GPU afresh: the target is read once per process."""
+    gpu_targets.probed_sm.cache_clear()
+    gpu_targets.probed_gfx.cache_clear()
+    yield
+    gpu_targets.probed_sm.cache_clear()
+    gpu_targets.probed_gfx.cache_clear()
+
+
 def fake_rocminfo(monkeypatch: pytest.MonkeyPatch, stdout: str | None, stamp: pathlib.Path) -> list[list[str]]:
     """rocminfo answers ``stdout``, or is absent when it is None; the image stamp is ``stamp``."""
     calls: list[list[str]] = []
@@ -375,9 +386,10 @@ def fake_rocminfo(monkeypatch: pytest.MonkeyPatch, stdout: str | None, stamp: pa
             raise FileNotFoundError(2, "No such file or directory", "rocminfo")
         return subprocess.CompletedProcess(argv, 0, stdout=stdout, stderr="")
 
-    monkeypatch.setattr(flags.subprocess, "run", fake_run)
-    monkeypatch.setattr(flags, "IMAGE_GPU_ARCH", stamp)
+    monkeypatch.setattr(gpu_targets.subprocess, "run", fake_run)
+    monkeypatch.setattr(gpu_targets, "IMAGE_GPU_ARCH", stamp)
     monkeypatch.delenv("HPCAGENT_BENCH_GFX", raising=False)
+    gpu_targets.probed_gfx.cache_clear()
     return calls
 
 
@@ -430,7 +442,7 @@ def test_detect_gfx_returns_the_first_gpu_agent_with_no_stamp_or_a_matching_one(
     assert flags.detect_gfx() == arch
     stamp.write_text(f"{arch}\n", encoding="ascii")
     assert flags.detect_gfx() == arch
-    assert calls == [["rocminfo"], ["rocminfo"]]
+    assert calls == [["rocminfo"]], "the GPU is read once per process"
     # Any arch of a multi-arch stamp is accepted.
     stamp.write_text(f"{targets()}\n", encoding="ascii")
     for other in table().values():
