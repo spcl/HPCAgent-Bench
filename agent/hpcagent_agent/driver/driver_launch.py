@@ -82,6 +82,7 @@ __all__ = [
     "claude_max_turns",
     "claude_session",
     "closing_crashed",
+    "closing_event",
     "closing_record",
     "closing_text_has",
     "context_overflow",
@@ -185,16 +186,9 @@ def leg_start(event: ClaudeEvent) -> bool:
     return event.type == "system" and event.subtype in ("init", token_fold.RESUME_SUBTYPE)
 
 
-def closing_record(log_path: pathlib.Path) -> ClaudeEvent | None:
-    """The transcript's closing ``result`` event as parsed, ``None`` when there is none; never raises."""
-    try:
-        with log_path.open("rb") as handle:
-            handle.seek(0, os.SEEK_END)
-            handle.seek(max(0, handle.tell() - RESULT_TAIL_BYTES))
-            tail = handle.read().decode("utf-8", "replace")
-    except OSError:
-        return None
-    for raw in reversed(tail.splitlines()):
+def closing_event(lines: Sequence[str]) -> ClaudeEvent | None:
+    """The closing ``result`` event of a transcript's last ``lines``, ``None`` when there is none."""
+    for raw in reversed(lines):
         event = claude_event(raw)  # None for a partial line: the tail's first line usually is
         if event is None:
             continue
@@ -204,6 +198,18 @@ def closing_record(log_path: pathlib.Path) -> ClaudeEvent | None:
         if event.type == "result":
             return event
     return None
+
+
+def closing_record(log_path: pathlib.Path) -> ClaudeEvent | None:
+    """The transcript's closing ``result`` event as parsed, ``None`` when there is none; never raises."""
+    try:
+        with log_path.open("rb") as handle:
+            handle.seek(0, os.SEEK_END)
+            handle.seek(max(0, handle.tell() - RESULT_TAIL_BYTES))
+            tail = handle.read().decode("utf-8", "replace")
+    except OSError:
+        return None
+    return closing_event(tail.splitlines())
 
 
 def result_event(log_path: pathlib.Path) -> ResultEvent | None:

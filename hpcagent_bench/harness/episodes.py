@@ -10,7 +10,7 @@ import sqlite3
 from collections.abc import Mapping
 
 from hpcagent_agent.driver import token_cost
-from hpcagent_agent.driver.driver_launch import result_event
+from hpcagent_agent.driver.driver_launch import closing_event, closing_record
 from hpcagent_agent.driver.driver_records import CANCELLED_MARKER, AttemptCause
 from hpcagent_agent.episode_record import (
     EpisodeRecord,
@@ -23,7 +23,15 @@ from hpcagent_agent.tools.http_json import EPISODE_FILE, read_episode_stamp
 from hpcagent_agent.tools.mcp_server import SERVED_NAME
 
 from hpcagent_bench import config, fused
-from hpcagent_bench.harness import attempt_costs, captures, delivery, record_identity, results_db, results_schema
+from hpcagent_bench.harness import (
+    attempt_costs,
+    captures,
+    delivery,
+    episode_archives,
+    record_identity,
+    results_db,
+    results_schema,
+)
 from hpcagent_bench.kernel_key import kernel_stem
 from hpcagent_bench.run_layout import CLAUDE_LOG, TOKENS_NAME, WORKER_GLOB
 from hpcagent_bench.stats.population import UNFINISHED_RESULT
@@ -250,11 +258,18 @@ def mark_unfinished(conn: sqlite3.Connection, job: int, ended: set[int]) -> int:
     return len(unfinished)
 
 
-def api_error_end(worker_dir: pathlib.Path) -> bool:
-    """Whether the worker's transcript closed on an error whose text is an :data:`API_ERROR_PREFIX` (the CLI
-    gave up on the service); False without a closing event."""
-    event = result_event(worker_dir / CLAUDE_LOG)
-    return event is not None and event.is_error and event.text.startswith(API_ERROR_PREFIX)
+def api_error_end(worker_dir: pathlib.Path, label: str) -> bool:
+    """Whether the transcript of episode ``label`` closed on an error whose text is an :data:`API_ERROR_PREFIX` (the
+    CLI gave up on the service). False without a closing event. A packed episode's transcript is read from its archive,
+    and one that does not read exits: how the episode ended is then unknown."""
+    log = worker_dir / CLAUDE_LOG
+    if log.is_file():
+        event = closing_record(log)
+    else:
+        archive = episode_archives.episode_archive(worker_dir.parents[2], label)
+        lines = episode_archives.archived_log(archive, CLAUDE_LOG) if archive is not None else None
+        event = closing_event(lines or [])
+    return event is not None and bool(event.is_error) and (event.result or "").startswith(API_ERROR_PREFIX)
 
 
 def unfinished_end(record: EpisodeRecord, worker_dir: pathlib.Path) -> bool:
@@ -262,7 +277,7 @@ def unfinished_end(record: EpisodeRecord, worker_dir: pathlib.Path) -> bool:
     transcript closed on an API error (:func:`api_error_end`); no record also counts.
     """
     cancelled = (worker_dir / CANCELLED_MARKER).exists() or record.result == CANCELLED_MARKER
-    return not cancelled and record.returncode not in ENDED_BY and api_error_end(worker_dir)
+    return not cancelled and record.returncode not in ENDED_BY and api_error_end(worker_dir, record.episode_id)
 
 
 def search_ending(record: EpisodeRecord, result: str) -> str:
