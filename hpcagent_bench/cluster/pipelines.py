@@ -12,6 +12,7 @@ import pathlib
 import sys
 from collections.abc import Sequence
 
+from hpcagent_bench.cache_files import write_atomic
 from hpcagent_bench.cluster import env_spec
 from hpcagent_bench.problem_file import ProblemLine, dump_line, raw_lines
 
@@ -53,13 +54,6 @@ def pins(values: dict[str, str], problems: pathlib.Path, count: int) -> dict[str
     }
 
 
-def written(path: pathlib.Path, text: str) -> None:
-    """``text`` into ``path`` through a temporary file beside it: the env file a job reads is never seen half-written."""
-    partial = path.with_name(f"{path.name}.partial")
-    partial.write_text(text, encoding="utf-8")
-    partial.replace(path)
-
-
 def split(env: pathlib.Path, problems: pathlib.Path) -> list[Part]:
     """The jobs of the staged setup ``env`` over its ``problems``, their files written beside them. A model with no
     ``AGENTS_PER_PIPELINE``, or served from servers it does not start (INFERENCE_SOURCE other than node), is not split
@@ -83,14 +77,13 @@ def split(env: pathlib.Path, problems: pathlib.Path) -> list[Part]:
         else:
             part_env = env.with_name(f"{env.name}.p{number}")
             part_problems = problems.with_name(f"{problems.stem}.p{number}{problems.suffix}")
-            written(part_problems, "".join(f"{line}\n" for line in part_lines))
+            write_atomic(part_problems, "".join(f"{line}\n" for line in part_lines).encode())
         pinned = pins(values, part_problems, len(part_lines))
         if jobs > 1:
             pinned["PIPELINE_PART"] = f"{number}/{jobs}"
         kept = [line for line in env.read_text(encoding="utf-8").splitlines() if line.partition("=")[0] not in pinned]
-        written(
-            part_env, "".join(f"{line}\n" for line in [*kept, *(f"{key}={value}" for key, value in pinned.items())])
-        )
+        lines_out = [*kept, *(f"{key}={value}" for key, value in pinned.items())]
+        write_atomic(part_env, "".join(f"{line}\n" for line in lines_out).encode())
         parts.append(Part(part_env, part_problems, number, jobs))
     return parts
 
