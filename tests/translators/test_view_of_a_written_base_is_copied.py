@@ -8,16 +8,7 @@ import pytest
 
 from hpcagent_bench.translators.numpyto_c.dace.views import views_of_written_bases, written_through
 
-# The daubechies shape, minimised: bind a view of `out`, read it, then write disjoint slices of `out` through a TUPLE
-# target -- which is how the four quadrant stores are spelled.
-READ_THEN_WRITE = """def f(out, n, half):
-    block = out[:n, :n]
-    lo = block[:, 0:2 * half:2]
-    hi = block[:, 1:2 * half:2]
-    out[:half, :half], out[half:2 * half, :half] = lo, hi
-"""
-
-# The same block with the read moved AFTER the store: the kernel means the aliasing.
+# A read of the view AFTER a store into its base: the kernel means the aliasing.
 WRITE_THEN_READ = """def f(out, n, half):
     block = out[:n, :n]
     out[:half, :half] = out[half:2 * half, :half]
