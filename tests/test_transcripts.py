@@ -322,3 +322,16 @@ def test_the_harness_of_a_worker_without_a_record_is_the_one_whose_log_is_there(
     assert transcripts.harness_of(worker) == ""
     (worker / "openhands.attempt1.log").write_text("")
     assert transcripts.harness_of(worker) == "openhands"
+
+
+def test_an_extract_with_a_line_separator_in_its_text_reads_back(tmp_path: pathlib.Path) -> None:
+    """# Reproducer: the reader split a record at U+2028, U+2029 and U+0085, which JSON holds as they are."""
+    text = "a\u2028b\u2029c\x85d"
+    message = {"id": "m", "content": [{"type": "text", "text": text}]}
+    (tmp_path / "claude.log").write_text(
+        json.dumps({"type": "assistant", "message": message}, ensure_ascii=False) + "\n", encoding="utf-8"
+    )
+    extract = tmp_path / transcripts.EXTRACT_NAME
+    data = transcripts.extract(tmp_path, harnesses.CLAUDE, transcripts.sources(tmp_path, harnesses.CLAUDE))
+    extract.write_bytes(transcripts.compress(data))
+    assert [record["text"] for record in transcripts.read(extract) if record["kind"] == "text"] == [text]

@@ -804,7 +804,7 @@ def read(path: pathlib.Path) -> list[Record]:
         text = decompress(path.read_bytes()).decode()
     except (OSError, zst.ZstdError, UnicodeDecodeError) as exc:
         raise ValueError(f"{path}: not a transcript extract: {exc}") from exc
-    records: list[Record] = [{**RAW.validate_json(line)} for line in text.splitlines() if line]
+    records: list[Record] = [{**RAW.validate_json(line)} for line in text.split("\n") if line]
     if not records or records[0].get("kind") != "extract" or records[0].get("schema") != SCHEMA:
         raise ValueError(f"{path}: not a transcript extract of schema {SCHEMA}")
     return records
