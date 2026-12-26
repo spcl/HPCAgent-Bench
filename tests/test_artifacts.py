@@ -10,6 +10,7 @@ import json
 import os
 import pathlib
 import shutil
+import signal
 import subprocess
 import sys
 import tarfile
@@ -979,3 +980,70 @@ def test_the_copies_claude_code_makes_of_its_key_file_stay_out_of_the_archive(tm
     restored = tmp_path / "restored"
     artifacts.unpack_episode(directory, restored)
     assert tree(restored) == digests(LOOSE | ARCHIVED | {kept: "int k;\n"})
+
+
+def assistant(message: str, tokens: int) -> str:
+    """One line of a Claude Code log: a reply of ``tokens`` input and output tokens."""
+    usage = {"input_tokens": tokens, "output_tokens": tokens}
+    content = [{"type": "text", "text": "x"}]
+    return json.dumps({"type": "assistant", "message": {"id": message, "content": content, "usage": usage}}) + "\n"
+
+
+@pytest.mark.parametrize("gone", ["claude.attempt1.log", "claude.log"])
+def test_a_removal_that_was_cut_off_is_finished_by_the_next_pack(tmp_path: pathlib.Path, gone: str) -> None:
+    """# Reproducer: with one log gone the token totals of the others differed, or the session was looked for in another
+    tar, and every later pack refused."""
+    run = ended_run(tmp_path)
+    write(
+        run,
+        {f"{WORKER}/claude.attempt1.log": assistant("m1", 10), f"{WORKER}/claude.log": assistant("m2", 20)}
+        if gone != "claude.log"
+        else {},
+    )
+    artifacts.pack_run(run)
+    (run / WORKER / gone).unlink()
+    artifacts.pack_run(run, remove_loose=True)
+    assert sorted(path.name for path in (run / WORKER).iterdir()) == ["attempts.jsonl", "tokens.json"]
+
+
+def test_a_second_packer_is_refused_and_changes_nothing(tmp_path: pathlib.Path) -> None:
+    """# Reproducer: two packers of one run shared the partial folder, and one sealed the run under the other."""
+    run = ended_run(tmp_path)
+    before = tree(run)
+    with artifacts.writing(run):
+        for attempt in (artifacts.pack_run, artifacts.unpack_run, lambda path: artifacts.pack_episode(path, LABEL)):
+            with pytest.raises(SystemExit, match="another pack or unpack"):
+                attempt(run)
+    assert tree(run) == before
+    artifacts.pack_run(run, remove_loose=True)
+
+
+def test_a_pack_stopped_by_its_time_limit_seals_the_run_again(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """# Reproducer: SIGTERM ended the pack without unwinding, and no later pack sealed the run."""
+    run = ended_run(tmp_path)
+    (run / run_layout.JUDGE_DIRNAME).mkdir()
+    data_guard.seal(run, writable=False)
+    before = tree(run)
+    with monkeypatch.context() as patch:
+        patch.setattr(artifacts, "settle", lambda *unused: os.kill(os.getpid(), signal.SIGTERM))
+        patch.setenv("SLURM_JOB_ID", "1")
+        with pytest.raises(KeyboardInterrupt, match="SIGTERM"):
+            artifacts.main(["pack", "--remove-loose", str(run)])
+    assert not os.access(run, os.W_OK)
+    assert before.items() <= tree(run).items()
+
+
+def test_verify_fails_a_path_without_archives_and_an_archive_the_index_does_not_list(
+    tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """# Reproducer: a mistyped path had 0 problems."""
+    run = ended_run(tmp_path)
+    assert artifacts.main(["verify", str(run)]) == 1
+    assert "holds no episodes/" in capsys.readouterr().err
+    (directory,) = artifacts.pack_run(run)
+    assert artifacts.main(["verify", str(run)]) == 0
+    (run / "episodes" / "index.jsonl").unlink()
+    assert artifacts.main(["verify", str(run)]) == 1
+    assert f"{directory}: an episode archive that index.jsonl does not list" in capsys.readouterr().err

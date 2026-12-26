@@ -332,25 +332,15 @@ def archive_damage(folders: Iterable[pathlib.Path], threads: int) -> list[str]:
     does not have the sha256 its job's index states, an archive no index lists, an index that does not parse."""
     from hpcagent_bench.harness import artifacts  # Lazy: artifacts imports this module.
 
-    jobs: dict[pathlib.Path, list[pathlib.Path]] = {}
-    for folder in folders:
-        jobs.setdefault(archive_job(folder), []).extend([folder] if folder.name != EPISODES_DIRNAME else [])
-
     def damage(job: pathlib.Path) -> list[str]:
         try:
-            indexed = {job / entry.path for entry in artifacts.index(job).values()}
-            problems = artifacts.verify_run(job)
+            return artifacts.verify_run(job)
         except ValueError as exc:
             return [f"{job / EPISODES_DIRNAME / EPISODES_INDEX}: {exc}"]
-        return problems + [
-            f"{folder}: an episode archive that {EPISODES_INDEX} does not list. `hpcagent-bench runs pack {job}` "
-            "checks and lists it"
-            for folder in jobs[job]
-            if folder not in indexed
-        ]
 
+    jobs = sorted({archive_job(folder) for folder in folders})
     with concurrent.futures.ThreadPoolExecutor(threads) as pool:
-        return [problem for problems in pool.map(damage, sorted(jobs)) for problem in problems]
+        return [problem for problems in pool.map(damage, jobs) for problem in problems]
 
 
 def archived_workers(top: pathlib.Path, folders: Iterable[pathlib.Path]) -> dict[pathlib.PurePosixPath, pathlib.Path]:
