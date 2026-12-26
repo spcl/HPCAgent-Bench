@@ -31,6 +31,7 @@ from hpcagent_bench.config_codes import GRADING_PROFILES, GradingProfile
 from hpcagent_bench.config_schema import Premises, RequestCapability, Section, Settings, yaml_defaults
 
 __all__ = [
+    "CHILD_RUNS",
     "ENV_PREFIX",
     "FIELDS",
     "NO_SCOPE",
@@ -45,6 +46,7 @@ __all__ = [
     "RequestCapability",
     "ScopeState",
     "adapter",
+    "child_run",
     "clear_override",
     "current",
     "default_value",
@@ -102,8 +104,26 @@ def env_name(dotted: str) -> str:
 
 
 def run_path() -> pathlib.Path | None:
-    """The run file of this process (``$HPCAGENT_BENCH_RUN``), or None outside a launched run."""
-    return run_config_file.run_path()
+    """The run file of this process (``$HPCAGENT_BENCH_RUN``), or None outside a launched run. While another thread
+    starts a child under its own run file (:func:`child_run`), still this process's."""
+    path = run_config_file.run_path()
+    return CHILD_RUNS.get(path, path) if path is not None else None
+
+
+#: Each run file :func:`child_run` handed to a child -> this process's own at that time.
+CHILD_RUNS: dict[pathlib.Path, pathlib.Path | None] = {}
+
+
+def child_run() -> dict[str, str]:
+    """The run file a child must read, as the environment to start it with; empty when the child inherits the right
+    one. Starting a process through ``multiprocessing`` puts it in ``os.environ`` for the span of the start, where the
+    other threads read their configuration: :func:`run_path` answers them with this process's own file."""
+    own = run_path()
+    named = environment().get(RUN_ENV)
+    if named is None or pathlib.Path(named) == own:
+        return {}
+    CHILD_RUNS[pathlib.Path(named)] = own
+    return {RUN_ENV: named}
 
 
 def run_config(path: pathlib.Path) -> Mapping[str, Any]:
@@ -309,6 +329,8 @@ def environment() -> dict[str, str]:
         merged[RUN_ENV] = str(scoped_run_file(run, scope, overrides))
     elif run is not None:
         merged[RUN_ENV] = str(run)
+    else:  # a name another thread set for its child (child_run)
+        merged.pop(RUN_ENV, None)
     return merged
 
 
