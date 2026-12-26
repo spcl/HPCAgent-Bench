@@ -254,6 +254,8 @@ Runs at float64, the default, are unchanged unless a line says so.
   One failed node ended the whole allocation. SIGTERM reaches the runs, and their ends are recorded.
 - A line of a fused job gets its nodes in Slurm's order. A job holds at most 99 lines and books no more nodes than its
   lines use side by side. Without an inbox, free nodes go back at once.
+- The preparation of a job and the helper jobs mount the site directory in their containers, as the judge does. A
+  workspace outside the mounts of the EDF ended the run after two minutes.
 - A run retries `squeue` for five minutes before it gives up its merge.
 - `scheduler.fused_start_margin_seconds` defaults to 1800 (was 600), so a plan of 19 h books 19 h 30 min.
   `scheduler.fused_note_file` is removed, and a file that names it is refused.
