@@ -18,6 +18,7 @@ import pydantic
 
 __all__ = [
     "ApiKeyResponses",
+    "ArchiveWorker",
     "Checkpoint",
     "ClaudeJson",
     "HarnessEnd",
@@ -169,6 +170,16 @@ class TaskCall(pydantic.BaseModel):
 
     subagent_type: str
     prompt: str
+
+
+class ArchiveWorker(pydantic.BaseModel):
+    """What a reader of an episode archive's ``episode.json`` needs, at any schema: the run-relative worker directory it
+    restores and how many entries each of its tars holds."""
+
+    model_config = pydantic.ConfigDict(extra="ignore")
+
+    worker: str
+    files: dict[str, int] = {}
 
 
 class ApiKeyResponses(pydantic.BaseModel):

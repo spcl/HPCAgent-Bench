@@ -45,7 +45,7 @@ from hpcagent_agent.driver.token_fold import (
     transcripts,
     usage_event,
 )
-from hpcagent_agent.records import UsageLine, parse_log
+from hpcagent_agent.records import ArchiveWorker, UsageLine, parse_log
 from hpcagent_agent.stream_models import ClaudeEvent, Message, Usage, as_claude_events
 
 __all__ = [
@@ -83,6 +83,7 @@ __all__ = [
     "main",
     "model_calls",
     "numbered_attempts",
+    "packed_workers",
     "resolve_output",
     "usage_episode_cost",
     "usage_lines_cost",
@@ -875,11 +876,29 @@ def episode_totals(worker_dir: pathlib.Path) -> EpisodeTotals:
     )
 
 
+def packed_workers(run_dir: pathlib.Path) -> list[pathlib.Path]:
+    """The worker directories of ``run_dir`` whose files ``hpcagent-bench runs pack --remove-loose`` moved into their
+    episode archives: their transcripts are not on disk. Every worker the driver started holds a ``prompt.txt``."""
+    manifests = sorted(run_dir.glob("episodes/*/*/episode.json"))
+    workers = [run_dir / ArchiveWorker.model_validate_json(path.read_bytes()).worker for path in manifests]
+    return [worker for worker in workers if not (worker / "prompt.txt").exists()]
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("run_dirs", nargs="+", type=pathlib.Path)
     parser.add_argument("--csv", type=pathlib.Path, help="write per-episode rows here")
     args = parser.parse_args()
+
+    packed = {run_dir: workers for run_dir in args.run_dirs if (workers := packed_workers(run_dir))}
+    for run_dir, workers in packed.items():
+        print(
+            f"{run_dir}: the transcripts of {len(workers)} episodes are packed, first {workers[0].name}: "
+            f"run `hpcagent-bench runs unpack {run_dir}` first",
+            file=sys.stderr,
+        )
+    if packed:
+        return 2
 
     rows: list[CostRow] = []
     for run_dir in args.run_dirs:
