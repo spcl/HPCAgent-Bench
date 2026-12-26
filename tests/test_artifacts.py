@@ -867,6 +867,27 @@ def test_a_file_that_comes_after_the_last_check_stops_the_removal(
     assert before.items() <= tree(run).items()
 
 
+def test_a_file_rewritten_after_it_was_compared_stops_the_removal(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Reproducer: the removal compared names only, so new content of a compared file was deleted.
+    run = ended_run(tmp_path)
+    proven = artifacts.proven
+
+    def then_a_late_write(*args: object, removal: bool) -> object:
+        held = proven(*args, removal=removal)
+        if removal:
+            write(run, {f"{WORKER}/claude.log": "written late\n"})
+        return held
+
+    monkeypatch.setattr(artifacts, "proven", then_a_late_write)
+    before = tree(run)
+    with pytest.raises(artifacts.PackFailed, match=f"first {WORKER}/claude.log; nothing removed"):
+        artifacts.pack_run(run, remove_loose=True)
+    assert (run / WORKER / "claude.log").read_text() == "written late\n"
+    assert before.keys() <= tree(run).keys()
+
+
 def test_the_archive_is_on_disk_before_a_loose_file_goes(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
