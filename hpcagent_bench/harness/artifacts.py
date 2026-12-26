@@ -26,7 +26,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
-from collections.abc import Container, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from typing import NoReturn
 
 import pydantic
@@ -692,10 +692,13 @@ def packed(
         refuse_conflicts(run_dir, episode, members)
         # An archive of an earlier pack may never have reached the disk.
         settle(run_dir, directory)
+        before = {
+            str(file.relative_to(run_dir)): stamp(file) for file in data_guard.listed(run_dir / episode.worker).files
+        }
         held = proven(run_dir, episode, directory, planned, removal=True)
         # Without a record the job's end cut the episode off: owed finds and times it by its loose prompt and transcript.
         if (run_dir / episode.worker / run_layout.TOKENS_NAME).is_file():
-            remove_worker_files(run_dir, episode, held)
+            remove_worker_files(run_dir, episode, {name: before[name] for name in held if name in before})
     return directory
 
 
@@ -770,15 +773,24 @@ def proven(
     return wanted
 
 
-def remove_worker_files(run_dir: pathlib.Path, episode: Episode, held: Container[str]) -> None:
-    """Remove the files of a packed episode's worker directory but :data:`LOOSE_KEEP`: only what is in ``held``
-    (:func:`proven`), the files that hold a key, and sockets. Exits before the first removal when another file is there."""
+def stamp(file: pathlib.Path) -> tuple[int, int, int]:
+    """The size, modification and change time of ``file`` (a link's own): a write moves one of them."""
+    status = file.lstat()
+    return (status.st_size, status.st_mtime_ns, status.st_ctime_ns)
+
+
+def remove_worker_files(run_dir: pathlib.Path, episode: Episode, proved: Mapping[str, tuple[int, int, int]]) -> None:
+    """Remove the files of a packed episode's worker directory but :data:`LOOSE_KEEP`: only what is in ``proved``
+    (the :func:`stamp` each file had before :func:`proven` read it), the files that hold a key, and sockets. Exits before
+    the first removal when another file is there or one was written since."""
     worker = run_dir / episode.worker
     found = data_guard.listed(worker)
-    names = [str(file.relative_to(run_dir)) for file in found.files]
-    if unproven := [name for name in names if name not in held and not episode.key_file(name)]:
+    names = {str(file.relative_to(run_dir)): file for file in found.files}
+    if unproven := [
+        name for name, file in names.items() if not episode.key_file(name) and proved.get(name) != stamp(file)
+    ]:
         raise SystemExit(
-            f"artifacts: {len(unproven)} files of {episode.label} came after its archive was checked, first "
+            f"artifacts: {len(unproven)} files of {episode.label} came or changed after its archive was checked, first "
             f"{unproven[0]}; nothing removed"
         )
     for folder in found.folders:
