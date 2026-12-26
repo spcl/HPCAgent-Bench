@@ -15,8 +15,8 @@ __all__ = [
     "EXTENT_OPS",
     "FLOAT_KINDS",
     "FLOAT_SLOTS",
+    "NATIVE_WHOLE_ARRAY_REDUCTIONS",
     "SHAPE_INTRINSICS",
-    "WHOLE_ARRAY_REDUCTIONS",
     "conformable_operands",
     "is_extent_expr",
     "literal_axis",
@@ -28,7 +28,7 @@ __all__ = [
 
 #: ``(module, attr)`` keys whose Fortran intrinsic reduces the whole array to a scalar AND agrees with numpy on a
 #: FLOATING operand.
-WHOLE_ARRAY_REDUCTIONS = frozenset(
+NATIVE_WHOLE_ARRAY_REDUCTIONS = frozenset(
     {
         ("np", "sum"),
         ("np", "prod"),
@@ -167,7 +167,7 @@ def renders_natively(
         return False
     if key in ELEMENTWISE_INTRINSICS and len(call.args) == 3 and not call.keywords:
         return conformable_operands(call.args, shapes)
-    if key in WHOLE_ARRAY_REDUCTIONS and len(call.args) == 1 and not call.keywords:
+    if key in NATIVE_WHOLE_ARRAY_REDUCTIONS and len(call.args) == 1 and not call.keywords:
         return True
     if key not in AXIS_REDUCTIONS:
         return False

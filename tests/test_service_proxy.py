@@ -1,6 +1,6 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The key-slot proxy that run_cluster.sh starts for a proxied service, run for real: the pinned LiteLLM, the
+"""The key-slot proxy that an agent node starts for a proxied service, run for real: the pinned LiteLLM, the
 launcher's own config, one Anthropic-format tool call through it."""
 
 import collections.abc
@@ -21,10 +21,10 @@ import urllib.error
 import urllib.request
 
 import pytest
+from hpcagent_agent import node
 
 from hpcagent_bench import paths
 
-RUN_CLUSTER = paths.ROOT / "hpcagent_bench" / "cluster" / "run_cluster.sh"
 LIVE_KEY_ENV = "SWISSAI_API_KEY"
 #: The upstream replies the mock replays, one file per path LiteLLM calls.
 FIXTURES = paths.ROOT / "tests" / "data" / "service_proxy"
@@ -55,11 +55,8 @@ def free_port() -> int:
 
 
 def launcher_config(model: str, base_url: str, slot: int) -> str:
-    """The slot config exactly as run_agent_node writes it: the heredoc of run_cluster.sh, expanded."""
-    heredoc = re.search(r'cat >"\$\{slot_config\}" <<EOF\n(.*?)\nEOF\n', RUN_CLUSTER.read_text(), re.S)
-    assert heredoc is not None, "run_cluster.sh no longer writes the slot config as a heredoc"
-    values = {"VLLM_SERVED_MODEL": model, "wire": "openai", "api_base": base_url, "forward": "false", "slot": str(slot)}
-    return re.sub(r"\$\{(\w+)\}", lambda name: values[name.group(1)], heredoc.group(1)) + "\n"
+    """The slot config exactly as an agent node writes it."""
+    return node.service_config(model, "openai", base_url, slot)
 
 
 def proxy_command() -> list[str]:

@@ -109,13 +109,11 @@ def bench_env(name: str, base: str) -> dict[str, str]:
     tables = env_spec.SITE.bench
     if name not in tables:
         raise SystemExit(f"serve_args: no bench.{name} in experiments.yaml; have {sorted(tables)}")
-    config = tables[name]
-    if not base.endswith(f":{config.model}"):
-        raise SystemExit(f"serve_args: bench.{name} is for {config.model}, not {base}")
+    bench = tables[name]
+    if not base.endswith(f":{bench.model}"):
+        raise SystemExit(f"serve_args: bench.{name} is for {bench.model}, not {base}")
     rendered = env_spec.render(base)
-    return {ARGS_KEY: apply(rendered[ARGS_KEY], config.set, config.drop)} | {
-        key: env_spec.shell_text(value) for key, value in config.env.items()
-    }
+    return {ARGS_KEY: apply(rendered[ARGS_KEY], bench.set, bench.drop)} | env_spec.shell_env(bench.config)
 
 
 def main(argv: Sequence[str] | None = None) -> int:

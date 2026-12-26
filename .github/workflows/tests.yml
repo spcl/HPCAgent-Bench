@@ -7,7 +7,7 @@ name: CI
 #
 # Budget: every job fits in 45 minutes (tests/test_ci_coverage.py enforces it); split work across
 # matrix legs rather than raising a cap. Step caps sit under the job cap so a hang fails a step and
-# the finish step still runs. The whole run fits one wave of hosted runners (12 jobs, 19 runners with
+# the finish step still runs. The whole run fits one wave of hosted runners (12 jobs, 20 runners with
 # matrix legs, then `coverage`), each filled to about 35-40 minutes: short work rides as extra steps on
 # a runner with room (one step per corpus slice where a sweep is split), rather than as its own job
 # that pays a setup and a runner.
@@ -106,7 +106,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The full sweep on the latest release, in four shards dealt by measured runtime (.github/scripts/deal_shards.py).
+        # The full sweep on the latest release, in five shards dealt by measured runtime (.github/scripts/deal_shards.py).
         # Shard 0 also runs the requires-python floor (the images' interpreter, a second environment, 4 min: lint,
         # import every module, collect) and the docs build.
         include:
@@ -114,6 +114,7 @@ jobs:
           - { shard: 1 }
           - { shard: 2 }
           - { shard: 3 }
+          - { shard: 4 }
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v5
@@ -123,19 +124,19 @@ jobs:
           # The lint step diffs against the merge base.
           fetch-depth: 0
 
-      - name: Setup -- deal this shard's files (by measured runtime over the discovered sweep)
-        id: sweep
-        run: |
-          # Weighted by .github/unit_durations.json, so the shards finish together; every shard computes the
-          # same partition.
-          files=$(python3 .github/scripts/deal_shards.py ${{ matrix.shard }} 4)
-          echo "files=$files" >> "$GITHUB_OUTPUT"
-
       - uses: ./.github/actions/setup
         with:
           # docs: the floor leg also builds docs/ (harbor and gym come with every job's setup).
           sync-args: ${{ matrix.floor && '--extra docs' || '' }}
           ccache: unit-${{ matrix.shard }}
+
+      - name: Setup -- deal this shard's files (by measured runtime over the discovered sweep)
+        id: sweep
+        run: |
+          # Weighted by .github/unit_durations.json, so the shards finish together; every shard computes the
+          # same partition.
+          files=$(python .github/scripts/deal_shards.py ${{ matrix.shard }} 5)
+          echo "files=$files" >> "$GITHUB_OUTPUT"
 
       # Format (ruff / clang-format / fprettify) and ruff's pyupgrade rules at the py312 floor, on
       # the files the change touches. Once, on the floor leg.
@@ -177,7 +178,8 @@ jobs:
                   skipped.append(f"{name} (needs {exc.name})")
           print(f"imported {len(names) - len(skipped)} modules; skipped {skipped}")
           PY
-          "$RUNNER_TEMP/venv-floor/bin/python" -m pytest -p no:cacheprovider -q --collect-only tests > "$RUNNER_TEMP/collected.txt"
+          "$RUNNER_TEMP/venv-floor/bin/python" -m pytest -p no:cacheprovider -q --collect-only tests > "$RUNNER_TEMP/collected.txt" \
+            || { tail -60 "$RUNNER_TEMP/collected.txt"; exit 1; }
           tail -1 "$RUNNER_TEMP/collected.txt"
           "$RUNNER_TEMP/venv-floor/bin/python" -m pytest -p no:cacheprovider -q tests/test_interpreter_floor.py
 
@@ -528,13 +530,13 @@ jobs:
             --ignore=tests/translators/test_pluto_no_helper_calls_in_scop.py \
             -m "not integration" tests/translators/
       # What this step runs, and where the rest of it runs. HPCAGENT_BENCH_E2E_SUBSET (workflow env) is 1 on every
-      # push and 0 on workflow_dispatch, and the corpus-wide tests here (test_abi_*, test_corpus_*, the kept-helper
-      # sweep test_kept_helpers_sweep.py) deal their kernels through bench_yaml.corpus_shard:
-      #   push      the 81 kernels of tests/e2e_coverage_set.txt, so the sweep is 81 kernels x 4 targets;
-      #   dispatch  the whole registry, so the sweep is 3036 cases. That is 27 minutes at -n 16 and does not fit this
-      #             step: run it with `pytest -m integration -n 16 tests/translators/test_kept_helpers_sweep.py` on a
-      #             wide node (ault) before a release. Nothing is dropped: the sweep expects every refusal by name
-      #             (tests/translators/kept_refusals.py), so a kernel outside the push sample still fails there.
+      # push and 0 on workflow_dispatch, and the corpus-wide tests here (test_abi_*, test_corpus_*) deal their kernels
+      # through bench_yaml.corpus_shard:
+      #   push      the 81 kernels of tests/e2e_coverage_set.txt, so test_corpus_emit_or_refuse.py is 81 kernels x 3;
+      #   dispatch  the whole registry, 3036 cases. Run it with
+      #             `pytest -m integration -n 16 tests/translators/test_corpus_emit_or_refuse.py` on a wide node (ault)
+      #             before a release. It expects every refusal by name (tests/translators/expected_refusals.py), so a
+      #             kernel outside the push sample still fails there.
       # The cost of the parse-heavy tests of this step is the frontend's: the coverage set parses in 117 s
       # (test_indexed_assignments.py guards the index that keeps it from 304 s).
       - name: Phase 6t -- integration-marked tests under the translator tree
@@ -543,7 +545,7 @@ jobs:
         env:
           HPCAGENT_BENCH_TRANSLATOR_CORPUS_SHARD: ${{ matrix.leg.shard }}
         run: |
-          python -m pytest -p no:cacheprovider -rfEs -v --timeout=1300 --timeout-method=thread --durations=0 --durations-min=5 \
+          python -m pytest -p no:cacheprovider -rfEs -v -n auto --timeout=1300 --timeout-method=thread --durations=0 --durations-min=5 \
             -m integration ${{ matrix.leg.select }}
       - name: Phase 3 -- agent-bench (tools + no-op/BLAS optimizers, both modes, in-proc judge)
         if: ${{ !cancelled() && matrix.leg.id == 'tree' }}
@@ -814,7 +816,8 @@ jobs:
           python -m pytest -q -p no:cacheprovider -p tests.no_silent_skips -rfEs --timeout=1500 \
             tests/test_mpi_call.py \
             tests/test_mpi_correctness_oracle.py \
-            tests/test_mpi_scoring.py
+            tests/test_mpi_scoring.py \
+            tests/test_mpi_rank_seal.py
 
       # tests.no_silent_skips fails these steps on a skip: this job just installed MPI, so a skip
       # would hide a broken install.

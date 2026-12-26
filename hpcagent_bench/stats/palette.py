@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """One colour and one shape per entity, decided by its identity (its registered ``order``), so dropping a series
 never repaints the others. Shape is the MODEL and colour what the figure varies, except the packet figures
-(colour = model, shape = packet). One palette: ``tab20``, extended by ``tab20b``."""
+(colour = model, shape = packet). One palette: ``tab20``, extended by ``tab20b`` and ``tab20c``."""
 
 import colorsys
 import functools
@@ -26,6 +26,8 @@ __all__ = [
     "TAB20",
     "TAB20B",
     "TAB20B_ORDER",
+    "TAB20C",
+    "TAB20C_ORDER",
     "TAB20_ORDER",
     "Look",
     "color",
@@ -66,9 +68,13 @@ TAB20: str = "tab20"
 #: tab20 slots in DARK-FIRST order (tab20 is light/dark pairs): the ten saturated colours, then their light twins.
 TAB20_ORDER: tuple[int, ...] = (0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 1, 3, 5, 7, 9, 11, 13, 15, 17, 19)
 
-#: Slots 21-40 (never wrapping): tab20b, darkest shade of every hue first.
+#: Slots 21-40: tab20b, darkest shade of every hue first.
 TAB20B: str = "tab20b"
 TAB20B_ORDER: tuple[int, ...] = (0, 4, 8, 12, 16, 2, 6, 10, 14, 18, 1, 5, 9, 13, 17, 3, 7, 11, 15, 19)
+
+#: Slots 41-56: tab20c, darkest shade of every hue first, without its four greys (grey is the control's).
+TAB20C: str = "tab20c"
+TAB20C_ORDER: tuple[int, ...] = (0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15)
 
 
 #: The control's shape, reserved: no packet or harness is ever assigned it, and the control is drawn
@@ -89,10 +95,12 @@ def tab20_slot(slot: int) -> str:
 
 
 def hues() -> tuple[str, ...]:
-    """The categorical ramp: tab20 in :data:`TAB20_ORDER`, then tab20b in :data:`TAB20B_ORDER`."""
+    """The categorical ramp: tab20 in :data:`TAB20_ORDER`, then tab20b in :data:`TAB20B_ORDER`, then tab20c in
+    :data:`TAB20C_ORDER`."""
     return (
         *(tab20_slot(slot) for slot in TAB20_ORDER),
         *(colormap_slot(TAB20B, slot) for slot in TAB20B_ORDER),
+        *(colormap_slot(TAB20C, slot) for slot in TAB20C_ORDER),
     )
 
 

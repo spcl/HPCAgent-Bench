@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Inference only: one OpenAI-compatible endpoint via run_cluster.sh's --vllm-node role.
+# Inference only: one OpenAI-compatible endpoint, served as a job's inference role serves it (launch/engine.py).
 #   serve-only.sbatch                                      serve MODEL's env (default qwen38)
 #   MODEL=<m> SUBMIT=0 serve-only.sbatch                   print submission without submitting
 #   PREWARM=1 MODEL=<m> serve-only.sbatch                  run served shapes once, fill caches, exit
@@ -157,17 +157,18 @@ if [[ "${ACCESS}" == alps ]]; then
         "${VLLM_SERVED_MODEL}" >"${RUN_DIR}/hello.json"
 fi
 mkdir -p "${RUN_DIR}"
-# The flat env run_cluster.sh reads in the container; ACCESS=alps adds the key config and its server arguments.
+# The merged env this server runs on. ACCESS=alps replaces its server arguments.
 { printf '%s\n' "${BASE_FLAT}" "${SERVE_FLAT}" "${BENCH_FLAT}"; [[ -z "${SERVE_ENV}" ]] || cat -- "${SERVE_ENV}"
   printf 'GPUS_PER_NODE=%s\nINFERENCE_CE_ENV=%s\n' "${GPUS_PER_NODE:?}" "${INFERENCE_CE_ENV}"
   [[ "${ACCESS}" != alps ]] \
-      || printf 'INFERENCE_SGLANG_AUTH_CONFIG=%s\nSGLANG_EXTRA_ARGS="%s"\n' "${RUN_DIR}/sglang-auth.yaml" "${SGLANG_EXTRA_ARGS}"
+      || printf 'SGLANG_EXTRA_ARGS="%s"\n' "${SGLANG_EXTRA_ARGS}"
 } >"${RUN_DIR}/serve.env"
+freeze_job_run "${RUN_DIR}/serve.env" "${RUN_DIR}/run.json" || exit 2
+export HPCAGENT_BENCH_RUN="${RUN_DIR}/run.json"
 
-export CLUSTER_ENV_FILE="${RUN_DIR}/serve.env"
 export HPCAGENT_BENCH_REPO="${HPCAGENT_BENCH_REPO:-${REPO_DIR}}"
 export VLLM_MASTER_HOST="${nodes[0]}"
-# run_vllm_node reads pipeline nodes from here for side-by-side replicas.
+# plan-roles places the pipelines on these nodes.
 INFERENCE_NODELIST="$(IFS=,; printf '%s' "${nodes[*]}")"
 export INFERENCE_NODELIST
 BASE_URL="http://${VLLM_MASTER_HOST}:${VLLM_PORT}"
@@ -203,19 +204,27 @@ fi
 # Derived inference EDF: single-node/replica servers disable fabric hooks that fail local TP init.
 export RUN_ROOT RUN_DIR SHARED_HOST_DIR="${RUN_DIR}/shared" SHARED_MOUNT=/shared
 GENERATED_CACHE_HOST="${HPCAGENT_BENCH_GENERATED_CACHE_HOST:-${HPCAGENT_BENCH_REPO}/.cache/generated}"
-. "${SCRIPT_DIR}/container_runtime.sh"
-container_wrap vllm-node "${INFERENCE_CE_ENV}" "${INFERENCE_IMAGE:-}" || exit 2
-# run_cluster.sh compares this commit against the staged commit; derive it when unfused jobs lack it.
-: "${HPCAGENT_BENCH_SNAPSHOT_COMMIT:=$(git -C "${REPO_DIR}" rev-parse HEAD 2>/dev/null || true)}"
-export HPCAGENT_BENCH_SNAPSHOT_COMMIT
+mapfile -d '' -t CONTAINER_ARGV < <("${HPCAGENT_BENCH_HOST_PYTHON}" -m hpcagent_bench.launch container wrap \
+    --runtime="${CONTAINER_RUNTIME:-ce}" --role=vllm-node --ce-env="${INFERENCE_CE_ENV}" --image="${INFERENCE_IMAGE:-}" \
+    --inference-nodes="${INFERENCE_NODES}" --mode="${INFERENCE_MODE}" \
+    --gpu-flags="${CONTAINER_GPU_FLAGS:-}" --mounts="${CONTAINER_MOUNTS:-}" \
+    --memory="${HPCAGENT_BENCH_CONTAINER_MEMORY:-}" --cpus="${HPCAGENT_BENCH_CONTAINER_CPUS:-}")
+wait "$!" || exit 2
+STEP_CORES="$("${HPCAGENT_BENCH_HOST_PYTHON}" -m hpcagent_bench.launch container step-cores)" || exit 2
+# RUN_DIR/plan: each rank's command line, and the files the engine image runs. The key goes in by SGLang's config.
+plan=(--run "${RUN_DIR}/run.json" --engine-only)
+[[ "${ACCESS}" != alps ]] || plan+=(--auth-config "${RUN_DIR}/sglang-auth.yaml")
+"${HPCAGENT_BENCH_HOST_PYTHON}" -m hpcagent_bench.launch plan-roles "${plan[@]}" || exit 2
+mapfile -d '' -t ROLE_ENTRY < <("${HPCAGENT_BENCH_HOST_PYTHON}" -m hpcagent_bench.launch role-entry inference --run-dir="${RUN_DIR}")
+wait "$!" || exit 2
 
 # The step needs the node's physical cores (without --cpus-per-task it gets one); fused runs use their slice.
 srun --nodes="${INFERENCE_NODES}" --ntasks="${INFERENCE_NODES}" --ntasks-per-node=1 \
     ${HPCAGENT_BENCH_RUN_ID:+--nodelist="${SLURM_JOB_NODELIST}"} \
-    --cpus-per-task="$(node_step_cores)" --hint=nomultithread --exclusive --kill-on-bad-exit=1 \
-    --export=ALL "${CONTAINER_SRUN_ARGS[@]}" \
-    --output="${RUN_DIR}/server-%t.log" --error="${RUN_DIR}/server-%t.log" \
-    "${SCRIPT_DIR}/run_cluster.sh" --vllm-node &
+    --cpus-per-task="${STEP_CORES}" --hint=nomultithread --exclusive --kill-on-bad-exit=1 \
+    --export=ALL --output="${RUN_DIR}/server-%t.log" --error="${RUN_DIR}/server-%t.log" \
+    "${CONTAINER_ARGV[@]}" \
+    "${ROLE_ENTRY[@]}" &
 SERVER_PID=$!
 if [[ -n "${SERVE_POOL:-}" ]]; then
     # TERM may arrive during load: unpublish the pool file first so no episode targets a dead server.
@@ -278,7 +287,7 @@ if [[ "${PREWARM:-0}" == 1 ]]; then
     # Prewarm runs the served shapes once so aiter/Triton JIT kernels land in persistent caches, then exits.
     echo "prewarm: API up after ${api_up} s"
     gates="${HPCAGENT_BENCH_REPO}/containers/inference"
-    py="${HPCAGENT_BENCH_HOST_PYTHON:-python3}"
+    py="${HPCAGENT_BENCH_HOST_PYTHON}"
     rc=0
     "${py}" "${gates}/verify-tools-reasoning.py" --base "${BASE_URL}" --model "${VLLM_SERVED_MODEL}" || rc=1
     "${py}" "${gates}/accuracy-gate.py" --base "${BASE_URL}" --model "${VLLM_SERVED_MODEL}" || rc=1

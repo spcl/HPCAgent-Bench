@@ -1,3 +1,5 @@
+# Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """The library-node rewriter: replaces each registered numpy call assignment with its loop expansion."""
 
 import ast
@@ -273,6 +275,7 @@ class LibNodeRewriter(ast.NodeTransformer):
         "blas",
         "blas_complex",
         "blas_float",
+        "counters",
         "dim_aliases",
         "extent_values",
         "fft_library",
@@ -340,6 +343,8 @@ class LibNodeRewriter(ast.NodeTransformer):
         self.sort_library = sort_library
         #: Target renders np.linalg.solve as SOLVE_LIBRARY_MARKER (LAPACK ?gesv, numpyto_c only).
         self.lapack_library = lapack_library
+        #: Scratch-name counters of this translation unit (:attr:`ExpandContext.counters`).
+        self.counters: dict[str, int] = {}
         #: Target's "I render this numpy call myself" predicate. A call it claims is left
         #: UNEXPANDED so the emitter can use its own intrinsic -- Fortran's SUM/MAXVAL/NORM2 --
         #: instead of the loop nest every target would otherwise get. Default: claims nothing.
@@ -605,6 +610,7 @@ class LibNodeRewriter(ast.NodeTransformer):
             opmath=self.opmath,
             sort_library=self.sort_library,
             lapack_library=self.lapack_library,
+            counters=self.counters,
         )
         return expander(target, call.args, self.shape_table, ctx)
 

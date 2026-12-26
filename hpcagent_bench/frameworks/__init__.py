@@ -35,7 +35,6 @@ _LAZY_EXPORTS: dict[str, str] = {
     "TimedCompiledSDFG": "dace_framework",
     "TorchCudaEventTiming": "triton_framework",
     "metaschedule_trials": "tvm_framework",
-    "tvm_dtype_str": "tvm_framework",
 }
 
 

@@ -60,10 +60,10 @@ def floor_tokens(env: Mapping[str, str]) -> int | None:
     """The agents one server holds x ``KV_TOKENS_PER_AGENT``; None when the model sets no per-agent figure. A pp
     pipeline holds ``AGENTS_PER_PIPELINE``; a replicas setup's one server holds every agent of the job."""
     per_agent = int(env.get("KV_TOKENS_PER_AGENT") or 0)
-    agents = int(env.get("AGENTS_PER_PIPELINE") or 0) or int(env.get("AGENT_NODES") or 1) * int(
-        env.get("AGENTS_PER_NODE") or 1
-    )
-    return per_agent * agents if per_agent else None
+    if not per_agent:
+        return None
+    agents = int(env.get("AGENTS_PER_PIPELINE") or 0) or int(env.get("AGENT_NODES") or 1) * int(env["AGENTS_PER_NODE"])
+    return per_agent * agents
 
 
 def verdict(pool: int | None, floor: int | None) -> Verdict:
@@ -126,6 +126,10 @@ def watch(env: Mapping[str, str], run_dir: pathlib.Path, job: str, timeout: floa
             subprocess.run(["scancel", job], check=False)
             return 1
         time.sleep(POLL_SECONDS)
+    print(
+        f"kv-guard: WARNING: the server logs stated no KV pool within {timeout:.0f} s: the floor was not checked",
+        flush=True,
+    )
     return 0
 
 

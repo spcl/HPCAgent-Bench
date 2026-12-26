@@ -1,7 +1,8 @@
 # Extending private inference
 
 Contributor guide for `containers/inference/serve-private.sbatch` (launcher) and
-`containers/inference/alps-endpoint.sh` (client). Usage:
+`containers/inference/alps-endpoint.sh` (client). The `private_*` functions are in
+`containers/inference/private_endpoint.sh`. Usage:
 [`private-endpoint.md`](private-endpoint.md).
 
 ## 1. Contract
@@ -12,19 +13,19 @@ Every change keeps these properties. `tests/test_serve_private.py` covers the la
 | Property | Code | Test |
 |---|---|---|
 | Binds `127.0.0.1` (`tunnel`) or the node's `hsn0` IPv4 (`alps`) as the last argument; the file has no `0.0.0.0` literal, comments included | `use_access`, `server_argv` | `test_every_leg_of_each_preset_binds_loopback_last_on_the_command_line`, `test_alps_access_binds_every_leg_to_this_nodes_hsn0_address_last` |
-| Key file mode 600, owned by the user, 32+ characters; key reaches SGLang only via the `--config` YAML and vLLM only via `VLLM_API_KEY` set inside the server step from `api.key`; `API_KEY` is never exported, so `srun --export=ALL` cannot carry it | `read_key_file`, `write_secret`, `vllm_argv` | `test_each_preset_passes_the_key_only_through_a_file_in_a_mode_700_run_dir` |
-| SGLang leaves `/health*` and `/metrics*` open and checks the key only with one tokenizer worker, so `EXTRA_ARGS` may not set host, port, key, config, tokenizer workers or metrics, and metrics run only on loopback | `validate_extra_args`, `use_access` | `test_the_launcher_refuses_extra_args_that_name_the_host_port_key_config_tokenizer_workers_or_metrics`, `test_alps_access_serves_no_metrics` |
+| Key file mode 600, owned by the user, 32+ characters; key reaches SGLang only via the `--config` YAML and vLLM only via `VLLM_API_KEY` set inside the server step from `api.key`; `API_KEY` is never exported, so `srun --export=ALL` cannot carry it | `private_key`, `private_secrets`, `vllm_argv` | `test_each_preset_passes_the_key_only_through_a_file_in_a_mode_700_run_dir` |
+| SGLang leaves `/health*` and `/metrics*` open and checks the key only with one tokenizer worker, so `EXTRA_ARGS` may not set host, port, key, config, tokenizer workers or metrics, and metrics run only on loopback | `private_refuse_words`, `use_access` | `test_the_launcher_refuses_extra_args_that_name_the_host_port_key_config_tokenizer_workers_or_metrics`, `test_alps_access_binds_every_leg_to_this_nodes_hsn0_address_last` |
 | Every refusal happens before a file is written or weights load | call order at the end of the launcher | `assert_untouched` in each refusal test |
-| Run dir mode 700, ACLs removed; cleanup deletes `endpoint.json` first, then the three secret files | `make_private_dir`, `cleanup` | `test_alps_serve_mode_deletes_endpoint_json_with_the_secrets_when_the_job_exits` |
+| Run dir mode 700, ACLs removed; cleanup deletes `endpoint.json` first, then the three secret files | `private_dir`, `cleanup` | `test_alps_serve_mode_publishes_the_url_model_and_key_path_but_never_the_key` |
 | No connection line before an unkeyed request returns 401 and a keyed one 200 | `auth_checks`, `serve_leg` | none (`DRY_RUN` skips it): a `MODE=smoke` job is the test |
-| The client sends the key on curl's stdin and exports nothing until `/v1/models` lists the model and one chat returns a choice | `alps_endpoint` | `test_the_key_reaches_neither_curls_argv_nor_any_output`, the `*_exports_nothing*` tests |
+| The client sends the key on curl's stdin and exports nothing until `/v1/models` lists the model and one chat returns a choice | `alps_endpoint` | `test_a_live_endpoint_exports_its_url_model_and_key_and_the_key_reaches_neither_curls_argv_nor_any_output`, `test_a_wrong_key_exports_nothing_and_names_the_401` |
 
 ## 2. Launcher flow
 
 1. `use_preset` sets `PRESET_*`; key file, Triton cache and run root are named after the preset.
-2. Checks in order: `read_key_file`, `validate_extra_args`, `use_access`, `LEGS` parsing, weights under
+2. Checks in order: `private_key`, `private_refuse_words`, `use_access`, `LEGS` parsing, weights under
    `$HF_HOME/hub`, `gpu_arch_check.sh` (skipped under `DRY_RUN`).
-3. `make_private_dir`, then `write_secret` for `sglang-auth.yaml` (SGLang presets only), `api.key`, `auth.header`.
+3. `private_dir`, then `private_secrets` writes `sglang-auth.yaml`, `api.key` and `auth.header`.
 4. `MODE=smoke`: `run_leg` per entry: `start_leg` (one `srun --environment=<EDF>` step), `wait_ready`,
    `record_memory`, `auth_checks`, `tools_gate`, `load_probe`, `stop_server`.
 5. `MODE=serve`: `serve_leg` runs the first entry through `auth_checks`, then prints `tunnel_help`, or

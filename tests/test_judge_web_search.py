@@ -9,13 +9,16 @@ import subprocess
 import sys
 import threading
 import types
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, ClassVar
 
 import pytest
+from hpcagent_agent import run_config as agent_run_config
 
-from hpcagent_bench import paths
+from hpcagent_bench import config, paths
+from hpcagent_bench.harness import judge_web_search as ws
+from tests.conftest import RunFileWriter
 
 ROOT = paths.ROOT
 TOOL = ROOT / "hpcagent_bench" / "harness" / "judge_web_search.py"
@@ -82,67 +85,41 @@ class FakeHandler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
 
-def main() -> int:
+def test_web_search_tool_answers_via_fake_serpapi_crawl_and_llm(
+    run_config: RunFileWriter, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """hpcagent_bench/harness/judge_web_search.py end to end, against a local fake HTTP server and crawled pages."""
     server = ThreadingHTTPServer(("127.0.0.1", 0), FakeHandler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    port = server.server_address[1]
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    root = f"http://127.0.0.1:{server.server_address[1]}"
+    # The endpoint is the launcher's (env); the model a setup names wins over it.
+    run = run_config({"websearch.serpapi_url": f"{root}/search.json", "websearch.llm.model": "fake-vllm"})
+    for name, value in {
+        agent_run_config.RUN_ENV: str(run),
+        "SERPAPI_API_KEY": "fake",
+        "WEBSEARCH_LLM_BASE_URL": f"{root}/v1",
+        "WEBSEARCH_LLM_MODEL": "the-jobs-own-model",
+    }.items():
+        monkeypatch.setenv(name, value)
 
-    env = os.environ.copy()
-    env.update(
-        {
-            "SERPAPI_API_KEY": "fake",
-            "SERPAPI_URL": f"http://127.0.0.1:{port}/search.json",
-            "WEBSEARCH_LLM_BASE_URL": f"http://127.0.0.1:{port}/v1",
-            "WEBSEARCH_LLM_MODEL": "fake-vllm",
-            "WEBSEARCH_FAKE_CRAWL_JSON": json.dumps(
-                {
-                    "https://example.test/crawl4ai": "Crawl4AI provides AsyncWebCrawler and markdown output.",
-                    "https://example.test/vllm": "vLLM has OpenAI-compatible chat completions endpoints.",
-                }
-            ),
-        }
-    )
+    async def crawled(
+        results: Iterable[ws.SearchResult], query: str, max_pages: int, max_chars: int, settings: object
+    ) -> list[ws.CrawledPage]:
+        return [ws.CrawledPage(r.title, r.url, r.snippet, "AsyncWebCrawler", "", True, "") for r in results][:max_pages]
 
+    monkeypatch.setattr(ws, "crawl_with_crawl4ai", crawled)
+    words = ["--query", "How should web search work?", "--max-results", "2", "--max-pages", "2"]
+    monkeypatch.setattr(sys, "argv", ["judge_web_search.py", *words])
     try:
-        proc = subprocess.run(
-            [
-                sys.executable,
-                str(TOOL),
-                "--query",
-                "How should web search work?",
-                "--max-results",
-                "2",
-                "--max-pages",
-                "2",
-            ],
-            env=env,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        assert ws.main() == 0, capsys.readouterr().err
     finally:
         server.shutdown()
         server.server_close()
-
-    if proc.returncode != 0:
-        print(proc.stdout)
-        print(proc.stderr, file=sys.stderr)
-        return proc.returncode
-
-    payload = json.loads(proc.stdout)
+    payload = json.loads(capsys.readouterr().out)
     assert payload["query"] == "How should web search work?"
     assert "AsyncWebCrawler" in payload["answer"]
     assert len(payload["search_results"]) == 2
-    assert len(payload["crawled_pages"]) == 2
-    assert payload["crawled_pages"][0]["success"] is True
-    print("web_search fake SerpAPI/vLLM test passed")
-    return 0
-
-
-def test_web_search_tool_answers_via_fake_serpapi_crawl_and_llm() -> None:
-    """hpcagent_bench/harness/judge_web_search.py end to end, against a local fake HTTP server."""
-    assert main() == 0
+    assert [page["success"] for page in payload["crawled_pages"]] == [True, True]
 
 
 #: Every ``experiments/.env.*`` ships this empty (98/98 setups), so this is the config every experiment setup actually
@@ -153,17 +130,21 @@ UNPROVISIONED_ENV = {"SERPAPI_API_KEY": "", "WEBSEARCH_LLM_BASE_URL": "", "WEBSE
 @pytest.mark.parametrize(
     ("setting", "call"),
     [
-        pytest.param(UNPROVISIONED_ENV, lambda ws: ws.call_serpapi("how do I use crawl4ai", 3, 5.0), id="serpapi-key"),
+        pytest.param(
+            UNPROVISIONED_ENV,
+            lambda ws: ws.call_serpapi("how do I use crawl4ai", config.current().websearch.serpapi_url, 3, 5.0),
+            id="serpapi-key",
+        ),
         # The LLM synthesis leg is provisioning too: a setup with a SerpAPI key but no configured judge-local LLM is
         # just as unprovisioned as one with neither.
         pytest.param(
             {"WEBSEARCH_LLM_BASE_URL": "", "WEBSEARCH_LLM_MODEL": "fake-model"},
-            lambda ws: ws.call_llm("query", [], 5.0),
+            lambda ws: ws.call_llm("query", [], config.current().websearch.llm, 5.0),
             id="llm-base-url",
         ),
         pytest.param(
             {"WEBSEARCH_LLM_BASE_URL": "http://127.0.0.1:1/v1", "WEBSEARCH_LLM_MODEL": ""},
-            lambda ws: ws.call_llm("query", [], 5.0),
+            lambda ws: ws.call_llm("query", [], config.current().websearch.llm, 5.0),
             id="llm-model",
         ),
     ],
@@ -176,7 +157,6 @@ def test_missing_serpapi_key_raises_not_provisioned_not_a_bare_runtime_error(
     web_search = load_web_search()
     for key, value in setting.items():
         monkeypatch.setenv(key, value)
-    monkeypatch.delenv("SERPAPI_URL", raising=False)
     with pytest.raises(web_search.NotProvisionedError):
         call(web_search)
     # It IS a RuntimeError too: main()'s existing except clause must keep catching it.
@@ -184,7 +164,9 @@ def test_missing_serpapi_key_raises_not_provisioned_not_a_bare_runtime_error(
         call(web_search)
 
 
-def test_a_real_search_failure_is_still_a_plain_runtime_error(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_real_search_failure_is_still_a_plain_runtime_error(
+    monkeypatch: pytest.MonkeyPatch, run_config: RunFileWriter
+) -> None:
     """The distinction only means something if a genuine failure of a PROVISIONED search does NOT also raise
     ``NotProvisionedError`` -- else every 502 would misreport as a 503."""
     server = ThreadingHTTPServer(("127.0.0.1", 0), FakeHandler)
@@ -195,11 +177,11 @@ def test_a_real_search_failure_is_still_a_plain_runtime_error(monkeypatch: pytes
         FakeHandler.serpapi_payload = {"organic_results": []}
         web_search = load_web_search()
         monkeypatch.setenv("SERPAPI_API_KEY", "fake")
-        monkeypatch.setenv("SERPAPI_URL", f"http://127.0.0.1:{server.server_address[1]}/search.json")
+        run_config({"websearch.serpapi_url": f"http://127.0.0.1:{server.server_address[1]}/search.json"})
         monkeypatch.setenv("WEBSEARCH_LLM_BASE_URL", "http://127.0.0.1:1/v1")
         monkeypatch.setenv("WEBSEARCH_LLM_MODEL", "fake-model")
         with pytest.raises(RuntimeError) as excinfo:
-            web_search.run_web_search("query", max_results=3, timeout=5.0)
+            web_search.run_web_search("query", config.current().websearch, max_results=3, timeout=5.0)
         assert not isinstance(excinfo.value, web_search.NotProvisionedError)
     finally:
         FakeHandler.serpapi_payload = original_payload
@@ -213,13 +195,12 @@ def test_a_real_search_failure_is_still_a_plain_runtime_error(monkeypatch: pytes
         # A hand-run debugging path, same contract as the service: the distinction travels into the JSON error body, not
         # just the exit code.
         pytest.param(UNPROVISIONED_ENV, "not_provisioned", id="not-provisioned"),
-        pytest.param({"WEBSEARCH_MAX_RESULTS": "abc"}, None, id="bad-setting"),
+        pytest.param({agent_run_config.RUN_ENV: "/nonexistent/run.json"}, None, id="bad-setting"),
     ],
 )
 def test_cli_marks_a_not_provisioned_refusal_with_a_cause(setting: dict[str, str], cause: str | None) -> None:
     env = os.environ.copy()
     env.update(setting)
-    env.pop("SERPAPI_URL", None)
     proc = subprocess.run(
         [sys.executable, str(TOOL), "--query", "anything"], env=env, capture_output=True, text=True, check=False
     )
@@ -268,10 +249,9 @@ def test_a_failed_crawl_batch_is_refused_naming_the_pages_not_retried_page_by_pa
     )
     for name in ("crawl4ai", "crawl4ai.content_filter_strategy", "crawl4ai.markdown_generation_strategy"):
         monkeypatch.setitem(sys.modules, name, stub)
-    monkeypatch.delenv("WEBSEARCH_FAKE_CRAWL_JSON", raising=False)
     results = [ws.SearchResult(title="t", url="https://example.test/a", snippet="s")]
     with pytest.raises(
         RuntimeError, match=r"Crawl4AI failed on 1 page\(s\) \(https://example.test/a\): ConnectionError"
     ):
-        asyncio.run(ws.crawl_with_crawl4ai(results, "q", 1, 100))
+        asyncio.run(ws.crawl_with_crawl4ai(results, "q", 1, 100, config.current().websearch))
     assert calls == []

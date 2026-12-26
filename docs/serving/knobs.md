@@ -56,8 +56,8 @@ or a shorter context, the configured value is the effective one.
 - Read the resulting pool from the allocator's `KV size: X GB` line, never infer it from the flag.
 - `SGLANG_USE_AITER=1` switches aiter **ops**, not the attention backend. Keep it on: without it the
   ROCm path loses aiter's preshuffled paged-MQA kernel and forces `page_size` 1.
-- `run_cluster.sh` appends `--attention-backend aiter` unless `SGLANG_ATTENTION_BACKEND` is assigned
-  (see [README](README.md#6-how-configuration-becomes-flags)). An explicit backend **suppresses** a
+- `launch/engine.py` adds `--attention-backend` with `inference.sglang.attention_backend` (`aiter`), and an
+  empty value omits the flag (see [README](README.md#6-how-configuration-becomes-flags)). An explicit backend **suppresses** a
   model's own choice; a checkpoint whose architecture selects its own backend would lose it. Check a value against
   `python3 -m sglang.launch_server --help` inside the image first (an unknown value kills every rank),
   and read `attention_backend=` back from the server log.
@@ -78,7 +78,7 @@ experiment.
   backend (`--linear-attn-backend` offers triton and NVIDIA/Intel-only choices).
 
 **Kernel cache.** aiter compiles a module the first time a shape needs it, behind a lock file, and a
-build inside the container dies with it. `run_cluster.sh` keeps one cache per aiter build and GPU
+build inside the container dies with it. `launch/inference_node.py` keeps one cache per aiter build and GPU
 arch on scratch, `$JIT_CACHE_ROOT/.aiter/aiter-<version>-<gfx>` (`AITER_JIT_DIR`, and `AITER_ROOT_DIR`
 for template ops such as `pa_ragged`), seeded once from the image prebuild of the same arch. The first
 server compiles, every later server and node loads the `.so`: aiter installs a module by atomic copy
@@ -86,7 +86,7 @@ and serializes builders on the lock. A lock older than an hour is removed at lau
 never breaks a lock held by another host. `GPU_ARCHS` is the node's arch, so a serve-time build
 compiles one arch.
 
-**Cold boot.** `run_cluster.sh` sets `SGLANG_WARMUP_TIMEOUT=1800` (SGLang default 600 s); the warmup request
+**Cold boot.** `inference.sglang.warmup_timeout_s` sets `SGLANG_WARMUP_TIMEOUT=1800` (SGLang default 600 s); the warmup request
 compiles a cold aiter cache inside every model layer's readiness wait. To pay the compile once, outside an experiment:
 
 ```bash
@@ -139,8 +139,8 @@ call returned as prose instead of `tool_calls`. Nothing in the log says "parser"
 - **`NCCL_NET_GDR_LEVEL=LOC`** (not `NCCL_GDR_LEVEL`, not `0`). RCCL enables GPU-direct RDMA by itself, and on
   this fabric it silently corrupts cross-node sums and can fail its connect registering GPU memory. It must be set
   on the server command inside the container: the CSCS netstack hook overwrites the step's value with `PHB`
-  ([known issue 5](known-issues.md#5-8-fabric-and-memory)). `run_cluster.sh` does this for the layer's value;
-  under `serve-only.sbatch` the role step re-reads `serve.env` inside the container, which restores it.
+  ([known issue 5](known-issues.md#5-8-fabric-and-memory)). `inference.engine_env` is applied there, for a
+  job's own server and for `serve-only.sbatch` alike.
 - **Keep PyNCCL.** Disabling it breaks graph capture and drops decode from about 17 to 1.4 tok/s per
   request on the four-node shape.
 - **Check the plugin:** `grep -a "Using network" server-0.log` must say `AWS Libfabric`.
@@ -153,11 +153,11 @@ call returned as prose instead of `tool_calls`. Nothing in the log says "parser"
 |---|---|---|
 | `SGLANG_USE_AITER` | `1` | aiter ops; does not pick the attention backend |
 | `SGLANG_SET_CPU_AFFINITY` | `0` | SGLang's own pinning is rejected by the Slurm cgroup; dies on a `psutil` error |
-| `AITER_JIT_DIR`, `AITER_ROOT_DIR`, `GPU_ARCHS` | set by `run_cluster.sh` | the persistent aiter kernel cache and the arch it compiles for; see [aiter](#aiter-correctness-first-fallbacks-accepted) |
-| `SGLANG_WARMUP_TIMEOUT` | `1800` (`run_cluster.sh`) | the warmup request's read timeout, 600 s unset; a cold aiter cache compiles on that request |
-| `TRITON_CACHE_DIR` | persistent (`run_cluster.sh` derives it from `JIT_CACHE_ROOT`) | unset, every job re-JITs kernels during inference and generation stalls in bursts |
+| `AITER_JIT_DIR`, `AITER_ROOT_DIR`, `GPU_ARCHS` | set by `launch/inference_node.py` | the persistent aiter kernel cache and the arch it compiles for; see [aiter](#aiter-correctness-first-fallbacks-accepted) |
+| `SGLANG_WARMUP_TIMEOUT` | `1800` (`inference.sglang.warmup_timeout_s`) | the warmup request's read timeout, 600 s unset; a cold aiter cache compiles on that request |
+| `TRITON_CACHE_DIR` | persistent (`launch/engine.py` derives it from `JIT_CACHE_ROOT`) | unset, every job re-JITs kernels during inference and generation stalls in bursts |
 | `HF_HOME` | on `iopsstor` (`$FAST_SCRATCH`, default from `helpers/scripts/cache_env.sh`) | 11x faster than general scratch at 16 concurrent readers; `run_cluster.sh` stripes `$HF_HOME/hub` wide |
-| `NCCL_NET_GDR_LEVEL` | `LOC` (`layer.pp`, applied on the server command by `run_cluster.sh`) | multi-node only; GPU-direct RDMA off |
+| `NCCL_NET_GDR_LEVEL` | `PHB` (the image EDF) | multi-node only |
 | `TOKENIZERS_PARALLELISM` | `false` | silences a fork warning |
 
 ## Cheap flags worth setting everywhere (SGLang)

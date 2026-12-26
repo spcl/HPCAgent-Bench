@@ -1,3 +1,5 @@
+# Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Prove a served endpoint round-trips tool calls and reasoning content.
 
 Usage: python3 verify-tools-reasoning.py ... [--api-key-file FILE]; the key is sent as Authorization: Bearer

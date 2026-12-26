@@ -5,14 +5,19 @@ copy, once; every reader accepts only the current schema and names the command w
 
 import contextlib
 import csv
+import json
+import os
 import pathlib
 import sqlite3
+import stat
 
 import pytest
 
 from hpcagent_bench.cache_files import file_sha256
 from hpcagent_bench.harness import results_db, results_merge, results_rewrite, results_schema
+from hpcagent_bench.harness.artifacts import EPISODE_JSON, SCHEMA, WORKSPACE
 from hpcagent_bench.results import migrate
+from hpcagent_bench.support.zst import zst_tar
 from tests import results_seed
 
 LABEL = "setup.n0.p1.w1"
@@ -128,6 +133,29 @@ def test_the_migrated_copy_takes_a_triton_gpu_grade_and_keeps_its_rows_and_index
         conn.execute("UPDATE grades SET denominator = ?", (TRITON,))
         with pytest.raises(sqlite3.IntegrityError, match="CHECK"):
             conn.execute("UPDATE grades SET denominator = 'numpy'")
+
+
+def test_a_migrated_v1_2_0_file_takes_the_complex_request_kinds(tmp_path: pathlib.Path) -> None:
+    """The release's ``grade_requests`` CHECK lists neither kind, and a copy that kept it could record no such grade."""
+    ((table, old, new),) = migrate.WIDENED[47]
+    source = old_file(tmp_path / "old.db", 43)
+    insert = "INSERT INTO grade_requests (grade_id, position, kind) SELECT id, ?, ? FROM grades"
+    with contextlib.closing(sqlite3.connect(source)) as conn:
+        conn.execute("PRAGMA writable_schema = ON")
+        conn.execute("UPDATE sqlite_master SET sql = replace(sql, ?, ?) WHERE name = ?", (new, old, table))
+        cookie = int(conn.execute("PRAGMA schema_version").fetchone()[0])
+        conn.execute(f"PRAGMA schema_version = {cookie + 1}")
+        conn.execute("PRAGMA writable_schema = OFF")
+        conn.commit()
+    with contextlib.closing(sqlite3.connect(source)) as conn, pytest.raises(sqlite3.IntegrityError, match="CHECK"):
+        conn.execute(insert, (0, "unzip_complex"))
+
+    migrate.migrate_db(source, tmp_path / "out.db")
+
+    with contextlib.closing(sqlite3.connect(tmp_path / "out.db")) as conn:
+        conn.executemany(insert, enumerate(results_schema.GRADE_REQUEST_KINDS))
+        with pytest.raises(sqlite3.IntegrityError, match="CHECK"):
+            conn.execute(insert, (99, "bogus"))
 
 
 def test_a_check_with_neither_text_is_refused_and_leaves_no_output(tmp_path: pathlib.Path) -> None:
@@ -332,13 +360,16 @@ def test_the_command_writes_each_kind_to_the_out_directory_prints_sha256_and_nam
     old_file(tree / "results.db", 30)
     (tree / ".env.s").write_text("SETUP=s\nAGENT_EFFORT=high\n")
     (tree / "notes.txt").write_text("not data")
+    # An agent's relay leaves its socket in the run folder, and a link can outlive its target: both stopped the command.
+    os.mkfifo(tree / "1.sock")
+    (tree / "gone").symlink_to(tmp_path / "removed")
     out = tmp_path / "out"
 
     assert migrate.main(["migrate", str(tree), "--out", str(out)]) == 0
 
     printed = capsys.readouterr().out
     assert f"{file_sha256(out / 'data' / 'results.db')}  results  {out / 'data' / 'results.db'}" in printed
-    assert f"skipped {tree / 'notes.txt'}" in printed
+    assert all(f"skipped {tree / name}" in printed for name in ("notes.txt", "1.sock", "gone"))
     assert version_of(out / "data" / "results.db") == results_schema.SCHEMA_VERSION
     assert "HPCAGENT_BENCH_AGENT_EFFORT=high" in (out / "data" / ".env.s").read_text()
     assert not (out / "data" / "notes.txt").exists()
@@ -353,3 +384,49 @@ def test_an_out_directory_inside_an_input_is_refused(
     old_file(tree / "results.db", 30)
     assert migrate.main(["migrate", str(tree), "--out", str(tree / "out")]) == 1
     assert "fresh directory" in capsys.readouterr().err
+
+
+def test_two_inputs_that_would_write_one_file_are_refused_before_anything_is_written(
+    tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """# Reproducer: two jobs' ``results.db`` both went to ``<out>/results.db``, and the second replaced the first."""
+    sources = [tmp_path / job / "results.db" for job in ("jobA", "jobB")]
+    for source in sources:
+        source.parent.mkdir()
+        old_file(source, 30)
+    out = tmp_path / "out"
+
+    assert migrate.main(["migrate", str(sources[0]), str(sources[1]), "--out", str(out)]) == 1
+
+    error = capsys.readouterr().err
+    assert str(sources[0]) in error
+    assert str(sources[1]) in error
+    assert not out.exists()
+
+
+def test_a_sealed_schema_2_episode_folder_is_slimmed_into_a_writable_copy_and_stays_as_it_was(
+    tmp_path: pathlib.Path,
+) -> None:
+    """# Reproducer: ``copytree`` carried a sealed folder's read-only modes into the copy, and the slimming of the
+    copy raised PermissionError."""
+    episode = tmp_path / "episode"
+    episode.mkdir()
+    (tmp_path / "solution.c").write_text("int x;\n")
+    with zst_tar(episode / WORKSPACE, "w") as tar:
+        tar.add(tmp_path / "solution.c", "solution.c")
+    empty = {"folders": [], "harness": "claude", "record": None, "attempts": [], "files": {}, "members": {}}
+    (episode / EPISODE_JSON).write_text(
+        json.dumps({"schema": 2, "label": "s.n0.p0.w0", "setup": "s", "worker": "w0", **empty})
+    )
+    for path in (episode / WORKSPACE, episode / EPISODE_JSON):
+        path.chmod(0o444)
+    episode.chmod(0o555)
+    held = {path.name: (path.stat().st_mode, path.read_bytes()) for path in episode.iterdir()}
+    try:
+        migrate.migrate([episode], tmp_path / "out")
+
+        assert json.loads((tmp_path / "out" / "episode" / EPISODE_JSON).read_text())["schema"] == SCHEMA
+        assert {path.name: (path.stat().st_mode, path.read_bytes()) for path in episode.iterdir()} == held
+        assert stat.S_IMODE(episode.stat().st_mode) == 0o555
+    finally:
+        episode.chmod(0o755)

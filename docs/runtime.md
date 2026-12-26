@@ -3,7 +3,7 @@
 ## Install (no sudo)
 
 ```bash
-uv sync                                      # hpcagent_bench + the numpyto_* translators
+uv sync --extra dace-extended                # hpcagent_bench, the numpyto_* translators and DaCe extended
 uv sync --extra cpu   # or --extra amdgpu / --extra nvgpu: everything for that hardware
 uv sync --extra dev --extra gym              # tests and lint (pyright checks harness/gym_env.py, which imports gymnasium)
 uv run hpcagent-bench-install-apptainer      # unprivileged Apptainer into ~/.local, optional
@@ -79,10 +79,10 @@ the first step of the job. A `kind=srun_env` backend needs shell work: EDF rende
 
 ## Cluster launcher: one container seam
 
-The experiment launcher (`hpcagent_bench/cluster/run_cluster.sh` and `prepare_job.sh`) starts every role step and
-every in-container helper step through one function, `container_wrap <role> <ce-env> <image>`, defined in
-`hpcagent_bench/cluster/container_runtime.sh`. It fills `CONTAINER_SRUN_ARGS` and `CONTAINER_WRAP` for the runtime in
-`CONTAINER_RUNTIME`, so no caller branches on it:
+The experiment launcher (`hpcagent_bench/cluster/run_cluster.sh` and `hpcagent_bench/launch/prepare.py`) starts every role step and
+every in-container helper step through one command, `hpcagent-bench container wrap`
+(`hpcagent_bench/launch/container.py`). It prints the srun options and command prefix of a role's step for the runtime
+given as `--runtime` (the launchers pass `CONTAINER_RUNTIME`), so no caller branches on it:
 
 | `CONTAINER_RUNTIME` | the step is | image |
 |---|---|---|
@@ -96,7 +96,7 @@ or `read-only`) starts an AGENT step of docker or podman with `--read-only` and 
 as writable tmpfs (`rw,nosuid,nodev,exec`: the launch venv's binaries and the JIT's objects run and load from
 `/tmp`), and an apptainer agent with that scratch as binds (a SIF rootfs is immutable by default, so its table row
 names no rootfs flag). The Container Engine's agent is read-only unconditionally (`writable = false`, set by
-`derived_edf`), so the switch only ever hardens, never relaxes, and non-agent steps mount nothing of it. A value
+`container.derived_edf`), so the switch only ever hardens, never relaxes, and non-agent steps mount nothing of it. A value
 that is neither spelling refuses the agent step, and the effective mode is stamped per episode in the worker's
 `tokens.json` (`agent_rootfs`, the driver's `agent_rootfs_mode`) and from there in the results database
 (`episodes.agent_rootfs`, `user_version` 24).
@@ -114,7 +114,7 @@ All four apply one mount policy per role (the agent sees its tools and launch di
 checkout), keep host networking, and take site GPU flags verbatim from `CONTAINER_GPU_FLAGS`. MPI gangs
 (`JUDGE_GANG_NODES`) are Container Engine only: their ranks are fresh containers the batch shell starts through the
 gang relay with the Engine's fabric hooks (cxi, aws-ofi-nccl), which the other runtimes lack, so a rank would
-fall back to TCP; `container_gang_supported` refuses them with that reason. `tests/test_container_runtime.py` builds
+fall back to TCP; `container gang-check` refuses them with that reason. `tests/test_container_runtime.py` builds
 each runtime's command line without the runtime installed.
 
 ## HPC notes

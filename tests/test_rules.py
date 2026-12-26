@@ -30,6 +30,16 @@ def test_rule_5_refuses_nondeterministic_points_with_no_interval_columns() -> No
         rules.require_interval(ratios(), "speedup", "speedup_low", "speedup_high")
 
 
+def test_rule_4_asks_for_the_costs_of_the_ratios_a_table_holds() -> None:
+    """A row without a ratio owes no cost; a ratio's own cost may not come from such a row."""
+    nan = float("nan")
+    none = ratios(speedup=[nan, nan], baseline_ms=[nan, nan])
+    assert rules.require_costs(none, "speedup", ("baseline_ms",)) is none
+    borrowed = ratios(speedup=[2.0, nan], baseline_ms=[nan, 1.0])
+    with pytest.raises(rules.RuleViolation, match="entirely missing"):
+        rules.require_costs(borrowed, "speedup", ("baseline_ms",))
+
+
 def test_rule_5_refuses_a_table_where_no_plotted_point_has_an_interval() -> None:
     frame = ratios(speedup_low=[float("nan")] * 2, speedup_high=[float("nan")] * 2)
     with pytest.raises(rules.RuleViolation, match="empty interval"):

@@ -91,14 +91,14 @@ def det_(M: int) -> tuple[float, np.ndarray, dict[str, tuple[str, ...]]]:
     """Build + exec ``d = np.linalg.det(A)`` and return (d, A)."""
     rng = np.random.default_rng(2)
     A = rng.random((M, M)) + M * np.eye(M)  # well-conditioned
-    fla = {}
+    fla: dict[str, tuple[str, ...]] = {}
     stmts = ln.expand_linalg_det(
         ast.Name(id="d", ctx=ast.Store()),
         [ast.Name(id="A", ctx=ast.Load())],
         {"A": ("M", "M")},
         expand_ctx(fresh_local_allocs=fla),
     )
-    scope = {"A": A.copy(), "d": 0.0, "M": M, "__det_aw": np.zeros((M, M)), "abs": abs}
+    scope = {"A": A.copy(), "d": 0.0, "M": M, "__det_aw0": np.zeros((M, M)), "abs": abs}
     run_(stmts, scope)
     return scope["d"], A, fla
 
@@ -107,4 +107,4 @@ def test_linalg_det_matches_numpy() -> None:
     for M in (2, 3, 4, 5):
         d, A, fla = det_(M)
         assert np.isclose(d, np.linalg.det(A))
-        assert "__det_aw" in fla  # working buffer registered for alloc
+        assert "__det_aw0" in fla  # working buffer registered for alloc

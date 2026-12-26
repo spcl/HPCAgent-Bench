@@ -22,7 +22,6 @@ from hpcagent_bench.translators.numpyto_common.lib_nodes.blas import BLAS_GEMM_M
 from hpcagent_bench.translators.numpyto_common.lib_nodes.dims import DIM_IDENT_RE
 from hpcagent_bench.translators.numpyto_common.lib_nodes.fft import FFT_LIBRARY_MARKER, FFTN_LIBRARY_MARKER
 from hpcagent_bench.translators.numpyto_common.lib_nodes.helpers import const_or_name
-from hpcagent_bench.translators.numpyto_common.lib_nodes.linalg import reset_temp_counters
 from hpcagent_bench.translators.numpyto_common.lib_nodes.rewriter import LibNodeRewriter
 from hpcagent_bench.translators.numpyto_common.limits import FIXPOINT_ROUNDS, SHALLOW_ROUNDS
 from hpcagent_bench.translators.numpyto_common.lowering.calls import (
@@ -84,8 +83,6 @@ from hpcagent_bench.translators.numpyto_common.lowering.signature import (
     fold_shape_aliases,
     promote_free_names_to_params,
     promote_shape_symbols_to_params,
-    refuse_real_result_used_as_integer,
-    refuse_unbindable_argument_dtypes,
     retype_helper_temporaries,
     retype_int_helper_scalars,
 )
@@ -242,15 +239,22 @@ def required[T](value: T | None, what: str) -> T:
 
 
 def signature_float_dtype(kir: KernelIR) -> str:
-    """The kernel's compute float before run precision: storage-only ABI compute dtype; float32 when
-    every real float in the signature is float32/float16; else float64 (matches gemm choice).
+    """The kernel's compute float before run precision: storage-only ABI compute dtype; float32 when every float array of
+    the signature, real or complex, is single precision; else float64 (matches gemm choice). By-value scalars decide
+    only without such an array: a float32 run passes them as double, and a library call reads the arrays.
     """
     storage = {dtypes.compute_dtype(a.dtype) for a in kir.arrays if a.dtype and dtypes.is_storage_only(a.dtype)}
     if len(storage) == 1:
         return storage.pop()
-    reals = {dtypes.c_type(dtypes.compute_dtype(d.dtype)) for d in descs(kir.arrays, kir.scalars) if d.dtype}
-    reals &= {"_Float16", "float", "double"}
-    return "float32" if reals and reals <= {"_Float16", "float"} else "float64"
+    for group in (kir.arrays, kir.scalars):
+        floats = {
+            dtypes.c_type(dtypes.compute_dtype(dtypes.COMPLEX_REAL_COMPONENT.get(d.dtype, d.dtype)))
+            for d in descs(group)
+            if d.dtype
+        } & {"_Float16", "float", "double"}
+        if floats:
+            return "float32" if floats <= {"_Float16", "float"} else "float64"
+    return "float64"
 
 
 def kernel_float_dtype(kir: KernelIR) -> str:
@@ -1005,9 +1009,6 @@ def lp_lower_helpers(ctx: LoweringContext) -> None:
     for helper in ctx.original_kir.helpers:
         retype_int_helper_scalars(helper)
         retype_helper_temporaries(helper, ctx.kir)
-    for helper in ctx.original_kir.helpers:
-        refuse_unbindable_argument_dtypes(helper, [ctx.kir, *ctx.original_kir.helpers])
-        refuse_real_result_used_as_integer(helper, [ctx.kir, *ctx.original_kir.helpers])
     # A helper body calls its SIBLINGS, and its own IR lists none of them; hand the by-value
     # scalar ones down so the shape passes read such a call as rank 0 rather than elementwise.
     siblings = scalar_return_helpers(ctx)
@@ -1148,9 +1149,6 @@ def lower(
     ``np.linalg.solve`` as ``SOLVE_LIBRARY_MARKER``. :data:`LOWER_PHASES` is the ordered phase
     sequence over one shared :class:`LoweringContext`.
     """
-    # One lower() call == one translation unit, so this is where the lib_nodes scratch-name
-    # counters start over; leaving them running makes the text depend on emission order.
-    reset_temp_counters()
     ctx = LoweringContext(kir, copy.deepcopy(kir))
     ctx.native_call = native_call
     ctx.blas = blas

@@ -179,7 +179,7 @@ RUNNERS = {
         True,
         [anthropic_tool_call(COMMAND, (100, 40, 10)), DROP],
         [anthropic_text("done", (300, 50, 5))],
-        [(100, 40, 10, 0), (300, 50, 5, 0)],
+        [(100, 40, 10, None), (300, 50, 5, None)],
     ),
     "openai": Runner(
         "run_openai",
@@ -271,6 +271,10 @@ def test_a_dropped_call_resumes_with_the_cut_off_request_and_counts_each_call_on
     usage = [json.loads(line) for line in (tmp_path / "usage.jsonl").read_text(encoding="utf-8").splitlines()]
     fields = ("input", "cached_input", "output", "reasoning")
     assert [tuple(line[field] for field in fields) for line in usage] == runner.usage
+    # mini-swe-agent's trajectory stores the model settings, which held the key.
+    leaks = [path.name for path in tmp_path.iterdir() if path.is_file() and KEY in path.read_text(encoding="utf-8")]
+    assert leaks == []
+    assert set(StubModel.credentials) == {KEY}
 
 
 @pytest.mark.parametrize("name", ["anthropic", "openai"])

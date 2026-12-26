@@ -20,7 +20,7 @@ from hpcagent_agent.coded import Coded
 
 from hpcagent_bench import config
 from hpcagent_bench.results import studies
-from hpcagent_bench.stats import choices, population, theme
+from hpcagent_bench.stats import choices, population, rules, theme
 from hpcagent_bench.stats import style as plotstyle
 from hpcagent_bench.stats.figures import scaling
 from hpcagent_bench.stats.figures.series import TORCH_DIST_SETUP
@@ -141,6 +141,8 @@ def report(curves: list[scaling.Curve]) -> None:
         )
     for setup, kernel, mode, ranks, reason in missing:
         print(f"  no point: {setup} / {kernel} / {mode} at P={ranks}: {reason}", file=sys.stderr)
+    for setup, mode, ranks, kernels in scaling.aggregate_holes(curves):
+        print(f"  {setup} / {mode} at P={ranks}: {scaling.hole_reason(kernels)}", file=sys.stderr)
     for mode in scaling.MODES:
         common = scaling.common_kernels(curves, mode)
         all_kernels = {curve.kernel for curve in drawn if curve.mode == mode}
@@ -170,7 +172,7 @@ def draw(curves: list[scaling.Curve], args: Options, width: float, type_: plotst
         if fig is None:
             print(f"nothing drawable for --figure {figure.text}", file=sys.stderr)
             continue
-        written.append(plotstyle.save(fig, stem, fixed=True, print_size=type_ is plotstyle.PRINT_SCALE))
+        written.append(plotstyle.save(fig, stem, fixed=True, print_size=type_ == plotstyle.type_scale("print")))
     return written
 
 
@@ -182,7 +184,7 @@ def plot(options: Options) -> tuple[pathlib.Path, ...]:
     # One config resolution at entry: the placed width and type tier are plotting config, never flags.
     resolved = config.current()
     width = resolved.plotting.widths.double_column_in
-    type_ = plotstyle.PRINT_SCALE if resolved.plotting.defaults.scaling == "print" else plotstyle.AUTHOR_SCALE
+    type_ = plotstyle.type_scale("scaling")
     frame = load(options.observations, options.experiment, options.setups, not options.no_torch_dist)
     curves = scaling.curves(frame)
     if not curves:
@@ -198,7 +200,10 @@ def plot(options: Options) -> tuple[pathlib.Path, ...]:
 
     write_tables(curves, options.table)
     report(curves)
-    figures = tuple(stem.with_suffix(".pdf") for stem in draw(curves, options, width, type_))
+    try:
+        figures = tuple(stem.with_suffix(".pdf") for stem in draw(curves, options, width, type_))
+    except rules.FigureInputError as refused:
+        raise SystemExit(str(refused)) from refused
     for path in figures:
         print(f"figure -> {path} (+ .png)")
     return figures

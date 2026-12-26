@@ -1,3 +1,5 @@
+# Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Hoist ``A @ B`` subexpressions into temporaries the matmul expander can lower."""
 
 import ast
@@ -5,7 +7,13 @@ import copy
 from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
-from hpcagent_bench.translators.numpyto_common.ast_build import name_, range_for, store_, walk_nodes
+from hpcagent_bench.translators.numpyto_common.ast_build import (
+    name_,
+    range_for,
+    store_,
+    walk_nodes,
+    zero_accumulator,
+)
 from hpcagent_bench.translators.numpyto_common.ir import SparseArrayDesc
 from hpcagent_bench.translators.numpyto_common.lib_nodes.blas import (
     BLAS_GEMM_MARKER,
@@ -334,12 +342,11 @@ def scalar_dot_matmul(
     """1-D x 1-D slice operands (``A[i, :j] @ A[:j, j]``): a scalar dot-product accumulator."""
     temp_counter[0] += 1
     temp = f"__mm{temp_counter[0]}"
-    # Scalar temp -- caller declares it as ``double``.
     iter_var = f"__mml{temp_counter[0]}"
     sa = scalarize_at_iters(matmul.left, [name_(iter_var)], shape_table)
     sb = scalarize_at_iters(matmul.right, [name_(iter_var)], shape_table)
     stmts: list[ast.stmt] = [
-        ast.Assign(targets=[store_(temp)], value=const_(0.0)),
+        zero_accumulator(temp),
         range_for(
             iter_var,
             [l_ext[0]],

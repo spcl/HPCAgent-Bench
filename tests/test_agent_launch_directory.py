@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """An agent step runs from a per-job launch directory and loads its tools from the payload bound at launch."""
 
-import ast
 import json
 import os
 import pathlib
@@ -22,7 +21,6 @@ from tests.fresh_module import fresh
 REPO = paths.ROOT
 CLUSTER_DIR = REPO / "hpcagent_bench" / "cluster"
 RUN_CLUSTER = CLUSTER_DIR / "run_cluster.sh"
-LAUNCH_FILES_RE = re.compile(r"^AGENT_LAUNCH_FILES=\(([^)]*)\)$", re.MULTILINE)
 PROBLEMS = "problems-setup-c.jsonl"
 
 
@@ -32,18 +30,11 @@ def shell_function(name: str) -> str:
     return match.group(0)
 
 
-def launch_files() -> tuple[str, ...]:
-    match = LAUNCH_FILES_RE.search(RUN_CLUSTER.read_text())
-    assert match, "AGENT_LAUNCH_FILES not found in run_cluster.sh"
-    return tuple(match.group(1).split())
-
-
-def stager(script_dir: pathlib.Path, launch: pathlib.Path) -> list[str]:
-    """The batch shell's lines stage_agent_launch runs with: its launch files, directories and host interpreter."""
+def stager(launch: pathlib.Path) -> list[str]:
+    """The batch shell's lines stage_agent_launch runs with: its launch directory, run file and host interpreter."""
     return [
         "set -euo pipefail",
-        LAUNCH_FILES_RE.search(RUN_CLUSTER.read_text()).group(0),
-        f"SCRIPT_DIR={shlex.quote(str(script_dir))}",
+        f"ROLE_RUN_FILE={shlex.quote(os.environ[config.RUN_ENV])}",
         f"AGENT_LAUNCH_DIR={shlex.quote(str(launch))}",
         f"HPCAGENT_BENCH_HOST_PYTHON={shlex.quote(sys.executable)}",
         shell_function("host_python"),
@@ -51,10 +42,10 @@ def stager(script_dir: pathlib.Path, launch: pathlib.Path) -> list[str]:
     ]
 
 
-def stage(script_dir: pathlib.Path, launch: pathlib.Path, env_file: pathlib.Path, problems: str) -> None:
+def stage(launch: pathlib.Path, env_file: pathlib.Path, problems: str) -> None:
     script = "\n".join(
         [
-            *stager(script_dir, launch),
+            *stager(launch),
             f"stage_agent_launch {shlex.quote(str(env_file))} {shlex.quote(problems)}",
         ]
     )
@@ -68,23 +59,23 @@ def staged_checkout(tmp_path: pathlib.Path) -> tuple[pathlib.Path, pathlib.Path]
     env_file = tmp_path / ".env.setup-c"
     env_file.write_text("SETUP=setup-c\nPROBLEMS_FILE=problems-setup-c.jsonl\n")
     (tmp_path / PROBLEMS).write_text('{"id": 0, "kernel": "k", "language": "c", "task": "t"}\n')
-    stage(CLUSTER_DIR, launch, env_file, str(tmp_path / PROBLEMS))
+    stage(launch, env_file, str(tmp_path / PROBLEMS))
     return launch, env_file
 
 
-def test_the_launch_directory_holds_what_an_agent_step_executes_and_nothing_else(tmp_path: pathlib.Path) -> None:
+def test_the_launch_directory_holds_what_an_agent_step_reads_and_nothing_else(tmp_path: pathlib.Path) -> None:
     """A file staged here is readable by every agent of the job; another setup's .env or problems file names kernels
     and treatments this setup must not see."""
     scripts = tmp_path / "experiments"
     scripts.mkdir()
-    for name in (*launch_files(), ".env.other-setup", "problems-other-setup.jsonl", "submit-other.sh"):
+    for name in ("run_cluster.sh", ".env.other-setup", "problems-other-setup.jsonl", "submit-other.sh"):
         (scripts / name).write_text(f"# {name}\n")
     env_file = scripts / ".env.setup-c"
     env_file.write_text("SETUP=setup-c\n")
     (scripts / PROBLEMS).write_text("{}\n")
     launch = tmp_path / "launch"
-    stage(scripts, launch, env_file, str(scripts / PROBLEMS))
-    assert sorted(path.name for path in launch.iterdir()) == sorted((*launch_files(), ".env", "run.json", PROBLEMS))
+    stage(launch, env_file, str(scripts / PROBLEMS))
+    assert sorted(path.name for path in launch.iterdir()) == sorted((".env", "run.json", PROBLEMS))
 
 
 def test_restaging_the_same_job_replaces_the_launch_directory(tmp_path: pathlib.Path) -> None:
@@ -92,8 +83,6 @@ def test_restaging_the_same_job_replaces_the_launch_directory(tmp_path: pathlib.
     must exit 0 and leave the directory complete, with every file read-only."""
     scripts = tmp_path / "experiments"
     scripts.mkdir()
-    for name in launch_files():
-        (scripts / name).write_text(f"# {name}\n")
     env_file = scripts / ".env.setup-c"
     env_file.write_text("SETUP=setup-c\n")
     (scripts / PROBLEMS).write_text("{}\n")
@@ -105,7 +94,7 @@ def test_restaging_the_same_job_replaces_the_launch_directory(tmp_path: pathlib.
     launch = tmp_path / "runs" / ".agent-launch" / "7"
     script = "\n".join(
         [
-            *stager(scripts, launch),
+            *stager(launch),
             f"RUN_DIR={shlex.quote(str(run_dir))}",
             f"stage_agent_launch {shlex.quote(str(env_file))} {shlex.quote(str(scripts / PROBLEMS))}",
         ]
@@ -113,43 +102,13 @@ def test_restaging_the_same_job_replaces_the_launch_directory(tmp_path: pathlib.
     for attempt in range(2):
         done = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=False)
         assert done.returncode == 0, (attempt, done.stderr)
-    assert sorted(path.name for path in launch.iterdir()) == sorted(
-        (*launch_files(), ".env", "run.json", PROBLEMS, "setups")
-    )
+    assert sorted(path.name for path in launch.iterdir()) == sorted((".env", "run.json", PROBLEMS, "setups"))
     assert (launch / ".env").read_text().splitlines()[-1] == f"PROBLEMS_FILE={launch / PROBLEMS}"
     files = [path for path in launch.rglob("*") if path.is_file()]
     writable = [path.name for path in files if path.stat().st_mode & (stat.S_IWUSR | stat.S_IWGRP)]
     assert not writable, writable
-    stage(scripts, launch, env_file, "")
+    stage(launch, env_file, "")
     assert PROBLEMS not in {path.name for path in launch.iterdir()}
-
-
-def test_only_the_batch_shell_stages_the_launch_env() -> None:
-    """Staging is not safe to race (one rm -rf, one rename), so no role step may reach it: every --vllm-node,
-    --judge-node and --agent-node invocation exits before the one staging call."""
-    script = RUN_CLUSTER.read_text()
-    assert script.count('    stage_agent_launch "${ENV_FILE}"') == 1
-    assert script.index('case "${1:-}" in\n    --vllm-node)') < script.index('    stage_agent_launch "${ENV_FILE}"')
-
-
-def test_every_file_the_agent_step_reaches_beside_itself_is_staged() -> None:
-    """A file the agent step opens next to run_cluster.sh or agent_driver.py that is missing from the launch
-    directory fails only on a compute node, minutes into a job."""
-    staged = set(launch_files())
-    shell_refs = set(re.findall(r"\$\{SCRIPT_DIR\}/([\w.-]+)", shell_function("run_agent_node")))
-    python_refs = set()
-    for name in sorted(staged):
-        if name.endswith(".py"):
-            for node in ast.walk(ast.parse((CLUSTER_DIR / name).read_text())):
-                modules = (
-                    [alias.name for alias in node.names]
-                    if isinstance(node, ast.Import)
-                    else [node.module or ""]
-                    if isinstance(node, ast.ImportFrom) and node.level == 0
-                    else []
-                )
-                python_refs |= {f"{module}.py" for module in modules if (CLUSTER_DIR / f"{module}.py").is_file()}
-    assert shell_refs | python_refs <= staged, sorted((shell_refs | python_refs) - staged)
 
 
 def test_the_driver_reads_the_one_absolute_problems_path_the_stager_wrote(tmp_path: pathlib.Path) -> None:
@@ -202,7 +161,7 @@ def test_a_read_only_snapshot_env_is_staged_with_its_problems_line(tmp_path: pat
     env_file.chmod(0o400)
     (tmp_path / PROBLEMS).write_text("{}\n")
     launch = tmp_path / "launch"
-    stage(CLUSTER_DIR, launch, env_file, str(tmp_path / PROBLEMS))
+    stage(launch, env_file, str(tmp_path / PROBLEMS))
     assert (launch / ".env").read_text().splitlines()[-1] == f"PROBLEMS_FILE={launch / PROBLEMS}"
     assert not (launch / ".env").stat().st_mode & 0o222, "the staged env is still read-only once written"
 
@@ -221,7 +180,7 @@ def test_a_fused_waves_setups_are_staged_beside_the_env(tmp_path: pathlib.Path) 
     launch = tmp_path / "launch"
     script = "\n".join(
         [
-            *stager(CLUSTER_DIR, launch),
+            *stager(launch),
             f"RUN_DIR={shlex.quote(str(run_dir))}",
             f"stage_agent_launch {shlex.quote(str(env_file))} {shlex.quote(str(tmp_path / PROBLEMS))}",
         ]
@@ -246,7 +205,7 @@ def test_an_agent_step_gets_the_agent_keys_alone(tmp_path: pathlib.Path, run_con
     db_path, form = config.env_name("record.db_path"), config.env_name("cpf.form")
     env_file.write_text(f"SETUP=setup-c\n{db_path}=/judge/only.db\nexport {form}=x\n")
     launch = tmp_path / "launch"
-    stage(CLUSTER_DIR, launch, env_file, "")
+    stage(launch, env_file, "")
     staged = json.loads((launch / "run.json").read_text())["config"]
     assert staged["agent"]["claude"]["model"] == "probe-model"
     assert "db_path" not in staged["record"] and "limits" not in staged

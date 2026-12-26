@@ -25,7 +25,7 @@ __all__ = [
     "shipped_pages",
 ]
 
-#: Slots of the CPF ablation arms now declared by the papers/cpf workspace plugin. Kept empty so every packet
+#: Slots of the CPF ablation arms now declared by the cpf-workspace plugin. Kept empty so every packet
 #: registered after one (including the frozen `cpf-gpu-bare`) keeps the colour it drew in published figures.
 MOVED_PACKET_SLOTS: frozenset[int] = frozenset({27, 32, 34, 35, 37})
 

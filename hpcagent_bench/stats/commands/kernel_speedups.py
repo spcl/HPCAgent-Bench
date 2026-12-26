@@ -137,10 +137,9 @@ def plot(options: Options) -> tuple[pathlib.Path, ...]:
         raise SystemExit("no tag kernel named: pass --tag-file or a --canon-db with rows")
     observations = None
     if options.observations is not None:
-        observations = population.select_setups(
-            studies.read_observations(options.observations), options.experiment, options.setups
-        )
-        observations = cost.priced(observations, card)
+        # an episode that never started or never ended is no run: neither a failure nor a cost
+        ran = population.condition_rows(cost.priced(studies.read_observations(options.observations), card))
+        observations = population.select_setups(ran, options.experiment, options.setups)
     baseline = options.baseline
     if baseline is None:
         submitted = (

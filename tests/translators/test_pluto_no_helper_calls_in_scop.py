@@ -102,7 +102,7 @@ def test_the_transformed_output_compiles(kir_fn: Callable[[], KernelIR], name: s
 
 
 def array_helper_kir() -> KernelIR:
-    """A helper that RETURNS an array: the frontend keeps it as a function even with helpers inlined."""
+    """A helper that RETURNS an array, for the tests that leave its call standing."""
     return lower_src(
         "import numpy as np\n"
         "def twice(a, N):\n    b = np.empty(N)\n    for i in range(N):\n        b[i] = 2.0 * a[i]\n    return b\n"
@@ -115,6 +115,7 @@ def array_helper_kir() -> KernelIR:
     )
 
 
+@pytest.mark.usefixtures("uninlined_helpers")
 def test_a_kept_helper_is_defined_and_its_call_stays_outside_every_scop() -> None:
     kir = array_helper_kir()
     assert kir.helpers, "the helper is no longer kept; this test needs another kernel"
@@ -154,6 +155,7 @@ def matrix_helper_kir() -> KernelIR:
     )
 
 
+@pytest.mark.usefixtures("uninlined_helpers")
 def test_a_rank_2_array_reaches_a_kept_helper_as_a_flat_element_pointer() -> None:
     kir = matrix_helper_kir()
     assert kir.helpers, "the helper is no longer kept; this test needs another kernel"

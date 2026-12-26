@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """``hpcagent-bench collect bundle``: a manifest's run roots, DB roots and earlier tars become one folder of verified
 tars with an index, checksums and a README; a root is removed only when asked and only after its tar verifies; a
-packed run is packed again after its copy; a bundle resumes where it stopped."""
+packed run stays packed; a bundle resumes where it stopped."""
 
 import hashlib
 import pathlib
@@ -10,8 +10,18 @@ import pathlib
 import pytest
 
 from hpcagent_bench.harness import artifacts
-from hpcagent_bench.results import bundle
+from hpcagent_bench.results import bundle, transcripts
 from tests import test_artifacts
+
+#: The transcript files of the packed episode, in its worker directory.
+LOGS = {name.removeprefix(f"{test_artifacts.WORKER}/") for name in test_artifacts.LOGS}
+
+
+def restored(tar_file: pathlib.Path, tmp_path: pathlib.Path) -> pathlib.Path:
+    """The folder ``tar_file`` is unpacked into."""
+    with artifacts.zst_tar(tar_file, "r") as tar:
+        tar.extractall(tmp_path / "restored", filter="data")
+    return tmp_path / "restored"
 
 
 def write_manifest(path: pathlib.Path, entries: str) -> pathlib.Path:
@@ -31,7 +41,9 @@ def index_rows(out: pathlib.Path) -> dict[str, list[str]]:
     ("entry", "message"),
     [
         ('[[source]]\nphase = "p"\nname = "a"\nruns = "/x"\ntar = "/y"\n', "one of runs, db, tar"),
-        ('[[source]]\nphase = "p"\nruns = "/x"\n', "one of runs, db, tar"),
+        ('[[source]]\nphase = "p"\nruns = "/x"\n', r"source\.0\.name"),
+        ('[[source]]\nphase = "p"\nname = "a"\nruns = "/x"\nremove = "false"\n', r"source\.0\.remove"),
+        ('[[source]]\nphase = "p"\nname = "a"\nruns = "/x"\nremoved = false\n', r"source\.0\.removed"),
         ('[[source]]\nphase = "p"\nname = "a"\ntar = "/y.tar"\nremove = true\n', "never removed"),
         ('[[source]]\nphase = "p"\nname = "a"\nruns = "/x"\ncopy = false\n', "stays in place"),
         ('[[source]]\nphase = "p"\nname = "a"\nruns = "/x"\n[[source]]\nphase = "p"\nname = "a"\ndb = "/y"\n', "twice"),
@@ -41,15 +53,16 @@ def index_rows(out: pathlib.Path) -> dict[str, list[str]]:
 def test_a_manifest_names_each_source_once_by_exactly_one_kind(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, entry: str, message: str
 ) -> None:
-    """A source with two kinds or none, a removed earlier tar, a tar named twice and an unset variable are refused."""
+    """A source with two kinds or no name, a removed earlier tar, a tar named twice and an unset variable are refused.
+    So are a ``remove`` that is no boolean ("false" would delete the runs) and a misspelled key."""
     monkeypatch.delenv("HB_TEST_UNSET_ROOT", raising=False)
     with pytest.raises(SystemExit, match=message):
         bundle.load(write_manifest(tmp_path / "m.toml", entry))
 
 
 def test_a_packed_run_is_collected_and_left_packed(tmp_path: pathlib.Path) -> None:
-    """A packed run is unpacked for the copy and left as packed as it was: the run keeps only what ``runs pack
-    --remove-loose`` keeps, and the tar holds the episode's extract."""
+    """Collecting a packed run leaves it as packed as it was: the run keeps only what ``runs pack --remove-loose`` keeps,
+    and the tar holds the episode's extract where a loose episode has it, read from its log and its session."""
     run = test_artifacts.run_dir(tmp_path / "runs", "900")
     artifacts.pack_run(run, remove_loose=True)
     packed = test_artifacts.tree(run)
@@ -59,9 +72,8 @@ def test_a_packed_run_is_collected_and_left_packed(tmp_path: pathlib.Path) -> No
     out = tmp_path / "bundle"
     assert bundle.bundle(manifest, out) == []
     assert test_artifacts.tree(run) == packed
-    with artifacts.zst_tar(out / "p" / "r.tar.zst", "r") as tar:
-        names = tar.getnames()
-    assert any(name.endswith(f"{test_artifacts.WORKER}/transcript.extract.jsonl.zst") for name in names)
+    copied = restored(out / "p" / "r.tar.zst", tmp_path) / "r/runs/runs/900"
+    assert set(transcripts.sources_read(copied / test_artifacts.WORKER / transcripts.EXTRACT_NAME)) == LOGS
 
 
 def test_an_earlier_tar_is_linked_and_a_missing_source_fails_alone(tmp_path: pathlib.Path) -> None:
@@ -86,7 +98,8 @@ def test_an_earlier_tar_is_linked_and_a_missing_source_fails_alone(tmp_path: pat
 
 
 def test_a_packed_run_bundled_with_remove_is_removed_after_its_tar_verifies(tmp_path: pathlib.Path) -> None:
-    """``remove`` on a packed run: the root goes once its tar verifies; the tar holds the episode's extract."""
+    """``remove`` on a packed run: the root goes once its tar verifies. The tar was left with an empty extract and no
+    episode archive, so the logs were lost. It gives back every byte of the episode."""
     run = test_artifacts.run_dir(tmp_path / "runs", "900")
     artifacts.pack_run(run, remove_loose=True)
     manifest = bundle.load(
@@ -97,8 +110,27 @@ def test_a_packed_run_bundled_with_remove_is_removed_after_its_tar_verifies(tmp_
     out = tmp_path / "bundle"
     assert bundle.bundle(manifest, out) == []
     assert not (tmp_path / "runs").exists()
-    with artifacts.zst_tar(out / "p" / "r.tar.zst", "r") as tar:
-        assert any(name.endswith("transcript.extract.jsonl.zst") for name in tar.getnames())
+    copied = restored(out / "p" / "r.tar.zst", tmp_path) / "r/runs/runs/900"
+    assert set(transcripts.sources_read(copied / test_artifacts.WORKER / transcripts.EXTRACT_NAME)) == LOGS
+    whole = tmp_path / "episode"
+    artifacts.unpack_episode(copied / test_artifacts.EPISODE_DIR, whole)
+    assert test_artifacts.tree(whole) == test_artifacts.digests(test_artifacts.LOOSE | test_artifacts.ARCHIVED)
+
+
+def test_a_packed_run_with_a_damaged_archive_is_neither_bundled_nor_removed(tmp_path: pathlib.Path) -> None:
+    """An episode archive that is not what its index states fails its source by name, and ``remove`` leaves the root."""
+    run = test_artifacts.run_dir(tmp_path / "runs", "900")
+    (directory,) = artifacts.pack_run(run, remove_loose=True)
+    (directory / artifacts.LOGS).write_bytes(b"damaged")
+    before = test_artifacts.tree(run)
+    manifest = bundle.load(
+        write_manifest(
+            tmp_path / "m.toml", f'[[source]]\nphase = "p"\nname = "r"\nruns = "{tmp_path}/runs"\nremove = true\n'
+        )
+    )
+    (failure,) = bundle.bundle(manifest, tmp_path / "bundle")
+    assert f"{directory / artifacts.LOGS} sha256 differs from the index" in failure
+    assert test_artifacts.tree(run) == before
 
 
 def test_an_earlier_tar_with_copy_false_is_indexed_where_it_is(tmp_path: pathlib.Path) -> None:

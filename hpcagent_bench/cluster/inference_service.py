@@ -20,6 +20,9 @@ import pydantic
 from hpcagent_agent import network_policy
 from hpcagent_agent.coded import Coded
 from hpcagent_agent.driver import harnesses
+from hpcagent_agent.driver.driver_problems import PoolServer
+
+from hpcagent_bench import config
 
 __all__ = [
     "CLAUDE_KEY_VARIABLE",
@@ -34,7 +37,6 @@ __all__ = [
     "ModelList",
     "NodeProvenance",
     "PoolProvenance",
-    "PoolServer",
     "Provenance",
     "ServedEndpoint",
     "Service",
@@ -77,7 +79,7 @@ class Source(Coded):
     #: The keyed endpoint another job of ours serves (:class:`ServedEndpoint`, ``INFERENCE_ENDPOINT_FILE``).
     ENDPOINT = enum.auto()
     #: The servers of this allocation that publish to a pool directory (:class:`PoolServer`, ``INFERENCE_POOL_DIR``,
-    #: launch_fused.sbatch FUSED_REASSIGN): open, as a setup's own server is, and as many as the launcher starts.
+    #: fused launcher, scheduler.fused_reassign): open, as a setup's own server is, and as many as the launcher starts.
     POOL = enum.auto()
 
 
@@ -188,18 +190,19 @@ def key_envs(service: Service) -> tuple[str, ...]:
     return tuple(name.strip() for name in service.key_env.split(",") if name.strip())
 
 
-def proxied(api: Api, key_env: str, environ: Mapping[str, str]) -> bool:
+def agent_harness() -> str:
+    """``agent.harness`` of the job's run file (``$HPCAGENT_BENCH_RUN``): the launcher's shell exports no config
+    key, so the environment does not say it."""
+    return str(config.get("agent.harness") or harnesses.CLAUDE)
+
+
+def proxied(api: Api, key_env: str) -> bool:
     """Whether the claude harness reaches a service through the per-node LiteLLM proxies: an OpenAI-only service
     (the CLI speaks the Anthropic wire format alone), or several keys (one proxy per key). The proxies hold the keys,
     so no agent sees one, and an isolated agent reaches them as plain ``http://`` loopback endpoints."""
-    claude = (environ.get("HPCAGENT_BENCH_AGENT_HARNESS", "").strip() or harnesses.CLAUDE) == harnesses.CLAUDE
+    claude = agent_harness() == harnesses.CLAUDE
     slots = [name for name in key_env.split(",") if name.strip()]
     return claude and (api is Api.OPENAI or len(slots) > 1)
-
-
-#: The prefix of the variables the proxies read their keys from (``LITELLM_*`` reaches the agent node's container,
-#: and the agent driver withholds this prefix from every worker).
-PROXY_KEY_PREFIX = "LITELLM_UPSTREAM_KEY_"
 
 
 #: ``LITELLM_PORT`` when unset (run_cluster.sh's default).
@@ -240,17 +243,17 @@ def from_environ(environ: Mapping[str, str]) -> Service:
         spelling = Auth.parse(auth)
     except ValueError as exc:
         raise SystemExit(f"INFERENCE_SERVICE_AUTH={auth!r} is not an auth spelling: {exc}") from exc
-    port = int(environ.get("LITELLM_PORT", "").strip() or DEFAULT_PROXY_PORT) if proxied(wire, key_env, environ) else 0
+    port = int(environ.get("LITELLM_PORT", "").strip() or DEFAULT_PROXY_PORT) if proxied(wire, key_env) else 0
     resolved = Service(provider, base_url, model, tier, wire, spelling, key_env, port)
     # A service setup must declare zero inference nodes.
     nodes = environ.get("INFERENCE_NODES", "0").strip() or "0"
     if nodes != "0":
         raise SystemExit(f"a service setup starts no server; set INFERENCE_NODES=0, not {nodes}")
-    harness = environ.get("HPCAGENT_BENCH_AGENT_HARNESS", "").strip() or "claude"
+    harness = agent_harness()
     accepted = service_harnesses(resolved.api, environ)
     if harness not in accepted:
         raise SystemExit(
-            f"HPCAGENT_BENCH_AGENT_HARNESS={harness} cannot speak the {resolved.api.text} wire format this service serves; "
+            f"agent.harness={harness} cannot speak the {resolved.api.text} wire format this service serves; "
             f"expected one of {accepted}"
         )
     # Checked before any agent starts: a run of 401s leaves no measurement.
@@ -495,19 +498,6 @@ def check_network(service: Service, environ: Mapping[str, str]) -> None:
 
 
 POOL_DIR_KEY = "INFERENCE_POOL_DIR"
-
-
-class PoolServer(pydantic.BaseModel):
-    """``<pool>/servers/<run id>.json``: one live server of a pool, written once every replica answered."""
-
-    model_config = pydantic.ConfigDict(extra="forbid", frozen=True)
-
-    replicas: tuple[str, ...]
-    served_model: str
-    model: str
-    engine: str
-    ce_env: str
-    run_id: str
 
 
 def write_pool_server(pool: pathlib.Path, environ: Mapping[str, str]) -> pathlib.Path:

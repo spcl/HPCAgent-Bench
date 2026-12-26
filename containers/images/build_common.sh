@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 # The build library: build.sh, build_and_verify.sbatch, verify_image.sbatch and registry.sh source it,
 # and every <image>/image.sh calls its helpers.
 #
@@ -127,6 +129,8 @@ ce_layer_registry() {
 
 # Sets CACHE_ARGS: the spack binary buildcache and uv wheel cache as build mounts. The Dockerfiles
 # use each when mounted and skip it otherwise, so CE_BUILD_CACHE=0 leaves CACHE_ARGS empty.
+# The uv cache is a fresh folder of this build under UV_BUILD_CACHE, which build.sh removes at its end: a scratch
+# cleanup deletes single old files, and a wheel that lost one fails the build hours in.
 #   ce_cache_args <spack cache name under SCRATCH> <uv cache name under SCRATCH>
 ce_cache_args() {
     CACHE_ARGS=()
@@ -135,10 +139,11 @@ ce_cache_args() {
         return 0
     fi
     SPACK_BUILDCACHE="${SPACK_BUILDCACHE:-${SCRATCH:?}/$1}"
-    UV_BUILD_CACHE="${UV_BUILD_CACHE:-${SCRATCH:?}/$2}"
-    mkdir -p "${SPACK_BUILDCACHE}" "${UV_BUILD_CACHE}"
-    CACHE_ARGS=(-v "${SPACK_BUILDCACHE}:/spack-buildcache:rw" -v "${UV_BUILD_CACHE}:/uv-cache:rw")
-    printf 'spack buildcache %s\nuv cache %s\n' "${SPACK_BUILDCACHE}" "${UV_BUILD_CACHE}"
+    local uv_caches="${UV_BUILD_CACHE:-${SCRATCH:?}/$2}"
+    mkdir -p "${SPACK_BUILDCACHE}" "${uv_caches}"
+    CE_UV_CACHE="$(mktemp -d "${uv_caches}/build.XXXXXX")" || return 2
+    CACHE_ARGS=(-v "${SPACK_BUILDCACHE}:/spack-buildcache:rw" -v "${CE_UV_CACHE}:/uv-cache:rw")
+    printf 'spack buildcache %s\nuv cache %s\n' "${SPACK_BUILDCACHE}" "${CE_UV_CACHE}"
 }
 
 # A private podman store for a node another podman may use (a login node), inherited by every
@@ -723,7 +728,7 @@ ce_render_edf() {
     [[ $# -eq 0 ]] || shift
     # shellcheck source=../../helpers/scripts/cache_env.sh
     . "${CE_REPO_DIR}/helpers/scripts/cache_env.sh"
-    mounts="$(hpcagent_bench_edf_mounts)"
+    mounts="$(hpcagent_bench_site edf-mounts)"
     local mount
     for mount in "$@"; do mounts+=", \"${mount}\""; done
     # A site compiler's prefix, only once it is installed.

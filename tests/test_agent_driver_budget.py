@@ -14,6 +14,7 @@ from types import ModuleType
 import pytest
 from hpcagent_agent.driver import agent_driver, driver_launch, driver_prompt, driver_records, driver_sandbox, token_fold
 
+from tests.conftest import RunFileWriter
 from tests.fresh_module import fresh
 from tests.problem_facts import problem as problem_line
 
@@ -52,12 +53,11 @@ def assistant_line(message_id: str, usage_block: dict, block: str = "text") -> s
 
 
 def test_the_prompt_states_both_token_limits_and_never_the_clock(
-    driver: ModuleType, monkeypatch: pytest.MonkeyPatch
+    driver: ModuleType, monkeypatch: pytest.MonkeyPatch, run_config: RunFileWriter
 ) -> None:
     """Both token limits are told: scicomp40 agents that guessed their budget quit or shipped placeholders."""
     monkeypatch.setenv("AGENT_TIMEOUT_SECONDS", "36000")
-    monkeypatch.setenv("AGENT_MAX_TOKENS", "100000000")
-    monkeypatch.setenv("AGENT_MAX_OUTPUT_TOKENS", "5000000")
+    run_config({"agent.max_tokens": 100_000_000, "agent.max_output_tokens": 5_000_000})
     problem = problem_line(0, "gemm", "Optimize gemm in c.")
     prompt = driver_prompt.render_prompt(problem, pathlib.Path(driver.__file__).resolve().parents[2], "")
     assert driver_records.budget_text(5_000_000, 100_000_000) in prompt
@@ -85,27 +85,20 @@ def test_a_run_without_the_search_tool_is_told_it_has_no_internet(
 # the env-var contract
 
 
-@pytest.mark.parametrize(
-    ("variable", "raw", "expected"),
-    [
-        *[
-            pytest.param("AGENT_TIMEOUT_SECONDS", raw, want, id=f"seconds-{raw}")
-            for raw, want in [(None, 0.0), ("", 0.0), ("0", 0.0), ("3600", 3600.0), ("junk", 0.0)]
-        ],
-        *[
-            pytest.param("AGENT_MAX_TOKENS", raw, want, id=f"tokens-{raw}")
-            for raw, want in [(None, 0), ("", 0), ("0", 0), ("10000000", 10000000), ("junk", 0)]
-        ],
-    ],
-)
+@pytest.mark.parametrize(("raw", "expected"), [(None, 0.0), ("", 0.0), ("0", 0.0), ("3600", 3600.0), ("junk", 0.0)])
 def test_budget_seconds_reads_the_env(
-    driver: types.ModuleType, monkeypatch: pytest.MonkeyPatch, variable: str, raw: str | None, expected: float
+    driver: types.ModuleType, monkeypatch: pytest.MonkeyPatch, raw: str | None, expected: float
 ) -> None:
-    readers = {"AGENT_TIMEOUT_SECONDS": driver_records.budget_seconds, "AGENT_MAX_TOKENS": driver_records.budget_tokens}
-    monkeypatch.delenv(variable, raising=False)
+    monkeypatch.delenv("AGENT_TIMEOUT_SECONDS", raising=False)
     if raw is not None:
-        monkeypatch.setenv(variable, raw)
-    assert readers[variable]() == expected
+        monkeypatch.setenv("AGENT_TIMEOUT_SECONDS", raw)
+    assert driver_records.budget_seconds() == expected
+
+
+@pytest.mark.parametrize("limit", [0, 10_000_000])
+def test_the_token_budgets_are_the_run_files(driver: types.ModuleType, run_config: RunFileWriter, limit: int) -> None:
+    run_config({"agent.max_tokens": limit, "agent.max_output_tokens": limit + 1})
+    assert (driver_records.budget_tokens(), driver_records.budget_output_tokens()) == (limit, limit + 1)
 
 
 # token accounting
@@ -115,6 +108,26 @@ def delta_line(message_id: str, output_tokens: int) -> str:
     """One streamed ``message_delta`` in the CLI's envelope, naming its message as the CLI does."""
     event = {"type": "message_delta", "usage": {"output_tokens": output_tokens}}
     return json.dumps({"type": "stream_event", "event": event, "api_message_id": message_id})
+
+
+@pytest.mark.parametrize("on_the_turn", [0, 1, 500], ids=["vllm_sglang", "anthropic_partial", "anthropic_whole"])
+def test_the_consumed_fold_counts_each_replys_streamed_output_once(on_the_turn: int) -> None:
+    """vLLM and SGLang report ``output_tokens`` 0 on the ``assistant`` event and the reply's output only in its
+    ``message_delta``; an endpoint that reports it on the event too is counted once. The delta names no message and
+    may arrive polls after its ``message_start``; a request a resume finds open keeps its output in the total."""
+    start = {"type": "message_start", "message": {"id": "m1", "usage": usage(input_tokens=1000)}}
+    delta = {"type": "message_delta", "usage": {"output_tokens": 500}}
+    lines = [
+        json.dumps({"type": "stream_event", "event": start}),
+        assistant_line("m1", usage(input_tokens=1000, output_tokens=on_the_turn)),
+        json.dumps({"type": "stream_event", "event": delta}),
+    ]
+    assert token_fold.accumulate_total_tokens(lines, {}) == 1500
+    polled: dict[str, int] = {}
+    assert [token_fold.accumulate_total_tokens([line], polled) for line in lines] == [0, 1000 + on_the_turn, 1500]
+    resumed = json.dumps({"type": "system", "subtype": token_fold.RESUME_SUBTYPE})
+    assert token_fold.accumulate_total_tokens([resumed], polled) == 1500
+    assert (token_fold.lost_total(polled), token_fold.billed_total(polled)) == (1500, 0)
 
 
 def test_the_output_fold_counts_generated_tokens_only(driver: types.ModuleType) -> None:
@@ -147,9 +160,9 @@ def test_a_runner_usage_file_counts_output_and_reasoning(driver: types.ModuleTyp
 
 
 def test_an_exceeded_output_budget_is_the_token_budget_end(
-    driver: types.ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+    driver: types.ModuleType, run_config: RunFileWriter, tmp_path: pathlib.Path
 ) -> None:
-    monkeypatch.setenv("AGENT_MAX_OUTPUT_TOKENS", "100")
+    run_config({"agent.max_output_tokens": 100})
     state = {"tokens": 0, "exceeded": False, "submitted": False, "output_tokens": 101, "output_exceeded": True}
     with (tmp_path / "log").open("w") as log:
         rc = driver_prompt.watched_returncode(0, state, tmp_path / "marker", log, 0, 0)
@@ -167,7 +180,8 @@ def test_turns_accumulate_and_the_last_usage_per_id_wins(driver: types.ModuleTyp
         assistant_line("msg_2", usage(input_tokens=2000, cache_read=500, output_tokens=300)),
     ]
     assert token_fold.accumulate_total_tokens(later, seen) == 1250 + 2800
-    assert seen == {"msg_1": 1250, "msg_2": 2800}
+    turns = {key: value for key, value in seen.items() if not key.startswith(token_fold.TURN_OUTPUT_KEY)}
+    assert turns == {"msg_1": 1250, "msg_2": 2800}
 
 
 @pytest.mark.parametrize(
@@ -186,7 +200,7 @@ def test_usage_total_treats_missing_and_junk_fields_as_zero(
 ) -> None:
     """A usage block from an older CLI, or one served without caching, still counts what it has; a block with no
     numeric field at all is None -- a line to ignore, not a turn costing zero."""
-    assert token_fold.usage_total(block) == expected
+    assert token_fold.Usage.model_validate(block).total() == expected
 
 
 def test_non_assistant_and_malformed_lines_are_skipped(driver: types.ModuleType) -> None:
@@ -205,7 +219,7 @@ def test_non_assistant_and_malformed_lines_are_skipped(driver: types.ModuleType)
         '{"type": "result", "subtype": "success"}',
     ]
     assert token_fold.accumulate_total_tokens(lines, seen) == 1042
-    assert seen == {"msg_1": 1042}
+    assert seen == {"msg_1": 1042, token_fold.TURN_OUTPUT_KEY + "msg_1": 42, token_fold.LEG_REPORTED_KEY: 1}
 
 
 # tokens.json: the task's totals over every attempt (T1-T2)
@@ -426,11 +440,11 @@ def test_only_the_tail_is_read_and_a_partial_first_line_is_skipped(
     assert driver_records.read_new_lines(live, 0) == (0, [])  # the agent has written nothing yet
     live.write_text('{"a": 1}\n{"b": 2}\n{"c": ', encoding="utf-8")
     offset, lines = driver_records.read_new_lines(live, 0)
-    assert lines == ['{"a": 1}', '{"b": 2}']
+    assert lines == ['{"a": 1}\n', '{"b": 2}\n']
     with live.open("a", encoding="utf-8") as handle:
         handle.write("3}\n")
     offset, lines = driver_records.read_new_lines(live, offset)
-    assert lines == ['{"c": 3}']
+    assert lines == ['{"c": 3}\n']
     assert driver_records.read_new_lines(live, offset) == (offset, [])
 
 

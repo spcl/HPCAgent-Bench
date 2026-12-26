@@ -14,23 +14,23 @@ own module.
 
 from hpcagent_bench.stats.figures.efficacy.draw import figure_dot_row, figure_setup_dots
 from hpcagent_bench.stats.figures.efficacy.layout import (
-    DEFAULT_CONFIG,
     MEASURES,
-    PAPER_CONFIG,
     FigureConfig,
     Measure,
     SetupRow,
+    default_config,
+    paper_config,
     setup_rows,
 )
 
 __all__ = [
-    "DEFAULT_CONFIG",
     "MEASURES",
-    "PAPER_CONFIG",
     "FigureConfig",
     "Measure",
     "SetupRow",
+    "default_config",
     "figure_dot_row",
     "figure_setup_dots",
+    "paper_config",
     "setup_rows",
 ]

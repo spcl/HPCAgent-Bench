@@ -74,6 +74,9 @@ A blank cell means the column does not apply to that row kind unless the table b
 | `tokens_output` | the final attempt's output tokens | no token total |
 | `tokens_crashed` | effective tokens of the attempts before the final one that the cost counts | none recorded |
 | `tokens_void` | effective tokens of the attempts before the final one lost to infrastructure: never in the cost ([token_accounting.md](token_accounting.md#cause-of-an-attempt)) | recorded before causes |
+| `tokens_crashed_fresh_input`, `tokens_crashed_cached_input`, `tokens_crashed_output` | `tokens_crashed` split as the cost is, so every cost card can price it | recorded before `user_version` 44 |
+| `tokens_void_fresh_input`, `tokens_void_cached_input`, `tokens_void_output` | `tokens_void` split the same way | recorded before `user_version` 44 |
+| `tokens_compaction_estimate` | the part of the final attempt's fresh input that is estimated: compactions of a process killed before it reported them | recorded before 1.2.1: empty, such a compaction is missing from the tokens |
 | `episode_cause` | what ended the final attempt: `agent`, `limit`, `infra` (`unclassified` on an older record; [matched_limits.md](matched_limits.md#cause-of-an-attempt)) | recorded before causes |
 | `episode_attempts` | attempts the task ran: 1 + crash relaunches | |
 | `episode_final_attempt_start_ms` | epoch ms the final attempt started; judge rows before it are dropped | never relaunched, or recorded before the stamp |

@@ -1,3 +1,5 @@
+# Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Sorting and order statistics: sort, argsort, median, searchsorted."""
 
 import ast
@@ -33,11 +35,26 @@ SORT_LIBRARY_MARKER = "__sort_library"
 
 
 def make_sort_routine(buf: str, n: ast.expr, prefix: str) -> list[ast.stmt]:
-    """In-place ascending insertion sort over ``buf[0:n]`` (rendered as plain
-    loops -- every backend supports them; shared by median / future
-    percentile / quantile). ``prefix`` namespaces the loop / temp vars."""
+    """In-place ascending insertion sort over ``buf[0:n]`` with NaN last, as numpy sorts (rendered as plain
+    loops -- every backend supports them; shared by median / future percentile / quantile). The O(n^2) form is for a
+    target without a library sort (DaCe). ``prefix`` namespaces the loop / temp vars."""
     i, j, key = f"{prefix}_i", f"{prefix}_j", f"{prefix}_key"
-    # key = buf[i]; j = i - 1; while j >= 0 and buf[j] > key: buf[j+1]=buf[j]; j-=1; buf[j+1]=key
+    at_j = ast.Subscript(value=name_(buf), slice=name_(j), ctx=ast.Load())
+    # buf[j] sorts after key: it is larger, or it is NaN and key is not.
+    after_key = ast.BoolOp(
+        op=ast.Or(),
+        values=[
+            ast.Compare(left=copy.deepcopy(at_j), ops=[ast.Gt()], comparators=[name_(key)]),
+            ast.BoolOp(
+                op=ast.And(),
+                values=[
+                    ast.Compare(left=copy.deepcopy(at_j), ops=[ast.NotEq()], comparators=[copy.deepcopy(at_j)]),
+                    ast.Compare(left=name_(key), ops=[ast.Eq()], comparators=[name_(key)]),
+                ],
+            ),
+        ],
+    )
+    # key = buf[i]; j = i - 1; while j >= 0 and buf[j] sorts after key: buf[j+1]=buf[j]; j-=1; buf[j+1]=key
     inner = [
         ast.Assign(targets=[store_(key)], value=ast.Subscript(value=name_(buf), slice=name_(i), ctx=ast.Load())),
         ast.Assign(targets=[store_(j)], value=ast.BinOp(left=name_(i), op=ast.Sub(), right=const_(1))),
@@ -46,11 +63,7 @@ def make_sort_routine(buf: str, n: ast.expr, prefix: str) -> list[ast.stmt]:
                 op=ast.And(),
                 values=[
                     ast.Compare(left=name_(j), ops=[ast.GtE()], comparators=[const_(0)]),
-                    ast.Compare(
-                        left=ast.Subscript(value=name_(buf), slice=name_(j), ctx=ast.Load()),
-                        ops=[ast.Gt()],
-                        comparators=[name_(key)],
-                    ),
+                    after_key,
                 ],
             ),
             body=[
@@ -83,10 +96,11 @@ def make_sort_routine(buf: str, n: ast.expr, prefix: str) -> list[ast.stmt]:
 def expand_median(
     target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]], ctx: ExpandContext
 ) -> list[ast.stmt]:
-    """``np.median(a)`` (full, flattened) -> copy + insertion-sort + pick the
-    middle element (mean of the two middles for an even count).
+    """``np.median(a)`` (full, flattened) -> copy + sort (the library sort where the target has one, else an
+    insertion sort) + pick the middle element (mean of the two middles for an even count; NaN when the array
+    holds one, as the sort puts NaN last).
 
-    A scratch buffer ``__md_buf`` of the operand's total size holds the sorted
+    A scratch buffer ``__md_buf<k>`` of the operand's total size holds the sorted
     copy so the input is not mutated."""
     a = first_name(args)
     if a is None:
@@ -100,7 +114,7 @@ def expand_median(
     if shape is None:
         raise NotImplementedError("np.median: operand shape unknown")
     total = shape[0] if len(shape) == 1 else "(" + ") * (".join(shape) + ")"
-    buf = "__md_buf"
+    buf = f"__md_buf{ctx.next_index('median')}"
     ctx.fresh_local_allocs[buf] = (total,)
     n_node = const_or_name(total)
     # Flat copy a -> buf.
@@ -121,7 +135,17 @@ def expand_median(
         )
     ]
     copy_loops = wrap_for_loops(cp_iters, list(shape), copy_body)
-    sort = make_sort_routine(buf, n_node, "__md")
+    sort = (
+        [
+            ast.Expr(
+                value=ast.Call(
+                    func=name_(SORT_LIBRARY_MARKER), args=[name_(buf), name_(buf), const_(0), n_node], keywords=[]
+                )
+            )
+        ]
+        if ctx.sort_library
+        else make_sort_routine(buf, n_node, "__md")
+    )
     half = ast.BinOp(left=copy.deepcopy(n_node), op=ast.FloorDiv(), right=const_(2))
     mid = ast.Subscript(value=name_(buf), slice=copy.deepcopy(half), ctx=ast.Load())
     mid_lo = ast.Subscript(
@@ -140,7 +164,11 @@ def expand_median(
         ),
         orelse=mid,
     )
-    store = ast.Assign(targets=[store_(target.id)], value=pick)
+    last = ast.Subscript(
+        value=name_(buf), slice=ast.BinOp(left=copy.deepcopy(n_node), op=ast.Sub(), right=const_(1)), ctx=ast.Load()
+    )
+    has_nan = ast.Compare(left=copy.deepcopy(last), ops=[ast.NotEq()], comparators=[copy.deepcopy(last)])
+    store = ast.Assign(targets=[store_(target.id)], value=ast.IfExp(test=has_nan, body=last, orelse=pick))
     return [*copy_loops, *sort, store]
 
 

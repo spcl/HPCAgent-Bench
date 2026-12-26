@@ -1,3 +1,5 @@
+# Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Build inputs of the GH200 vLLM serving image, sourced by ../build.sh: aarch64 only, always latest.
 
 # A core dump lands in the crashing process's CWD (the checkout) and Slurm propagates the

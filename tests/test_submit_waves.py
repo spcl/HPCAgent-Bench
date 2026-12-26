@@ -128,7 +128,7 @@ def submit_three_setups(tmp_path: pathlib.Path, **env: str) -> subprocess.Comple
     """submit_waves over three 4-node setups ``s1 s2 s3`` under MAX_NODES=8 after job 77, with the chain stub."""
     bash_stub(tmp_path / "bin", "sbatch", CHAIN_SBATCH)
     for name in ("s1", "s2", "s3"):
-        (tmp_path / f".env.{name}").write_text("INFERENCE_NODES=2\nAGENT_NODES=1\nJUDGE_NODES=1\n")
+        (tmp_path / f".env.{name}").write_text("INFERENCE_NODES=2\nAGENT_NODES=1\nAGENTS_PER_NODE=40\nJUDGE_NODES=1\n")
     return run_bash(
         tmp_path,
         "WAVE_ENVS=(.env.s1 .env.s2 .env.s3) WAVE_SETUPS=(s1 s2 s3) WAVE_WALLTIMES=(01:00:00 01:00:00 01:00:00)\n"
@@ -377,34 +377,6 @@ def test_a_queue_guard_without_slurm_has_no_queue_to_check(tmp_path: pathlib.Pat
     done = run_bash(tmp_path, f"refuse_if_queue_references {tmp_path}/.env.x")
     assert done.returncode == 0
     assert done.stderr == ""
-
-
-@pytest.mark.parametrize(
-    ("body", "ok", "message"),
-    [
-        ("date -d '@4102444800' '+%Y-%m-%dT%H:%M:%S'", True, ""),
-        ("exit 1", False, "squeue -h -j 77 -o %e failed"),
-        ("echo 4102444800", False, "date -d cannot parse it as an end time"),
-    ],
-    ids=["end_time", "squeue_failed", "unparseable_answer"],
-)
-def test_job_end_epoch_never_guesses_an_unreadable_end(
-    tmp_path: pathlib.Path, body: str, ok: bool, message: str
-) -> None:
-    """The shared squeue probe prints an epoch only when it can parse one; every failure is non-zero with the
-    command and the value it returned named."""
-    bash_stub(tmp_path / "bin", "squeue", body)
-    done = run_bash(
-        tmp_path,
-        f". {REPO / 'helpers' / 'scripts' / 'slurm_time.sh'}\n"
-        'if epoch=$(job_end_epoch 77 2>&1); then echo "epoch=${epoch}"; else echo "refused: ${epoch}"; fi',
-    )
-    assert done.returncode == 0, done.stderr
-    if ok:
-        assert done.stdout.strip() == "epoch=4102444800", done.stderr
-    else:
-        assert done.stdout.strip().startswith("refused: "), done.stdout
-        assert message in done.stdout, done.stdout
 
 
 def test_a_pin_that_cannot_read_its_file_leaves_it_alone(tmp_path: pathlib.Path) -> None:

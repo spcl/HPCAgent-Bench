@@ -379,7 +379,7 @@ assert f"{plugins.PACKET_MCP_ENV}=sample" in packets.packet_lines(packet, None, 
 entry = plugins.mcp_launches(packet.mcp, sys.executable)["sample"]
 
 async def main():
-    params = StdioServerParameters(command=entry["command"], args=entry["args"], env=entry["env"] or None)
+    params = StdioServerParameters(command=entry.command, args=entry.args, env=entry.env or None)
     async with stdio_client(params) as (read, write), ClientSession(read, write) as session:
         await session.initialize()
         print((await session.call_tool("shout", {"text": "hi"})).content[0].text)

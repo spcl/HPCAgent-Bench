@@ -33,4 +33,4 @@ def test_an_override_replaces_the_core_tool_only_for_its_packet(monkeypatch: pyt
     # A preview override stays unserved in blind mode.
     entry = registry.Tool("score", registry.Spec("plugin", NoArgs), plugin_run, core=False, preview=True)
     blind = registry.Setup.read({registry.PACKET_TOOLS_ENV: "score", "AGENT_SUBMISSION_MODE": "blind"})
-    assert registry.offered(entry, blind) is blind.preview_served
+    assert registry.offered(entry, blind) is False

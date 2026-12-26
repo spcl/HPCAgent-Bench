@@ -5,7 +5,7 @@
 import dataclasses
 import pathlib
 
-from hpcagent_bench.translators.numpyto_common.ir import KernelIR, apply_precision
+from hpcagent_bench.translators.numpyto_common.ir import COMPLEX_DTYPES, KernelIR, apply_precision
 from hpcagent_bench.translators.numpyto_common.naming import entry_symbol, native_base, short_for
 
 __all__ = ["EmitRequest", "native_names", "with_precision"]
@@ -32,8 +32,21 @@ class EmitRequest:
 
 
 def with_precision(kir: KernelIR, precision: str) -> KernelIR:
-    """``kir`` at ``precision`` (applied on the IR, so the emitted source is precision-monomorphic)."""
-    return apply_precision(kir, precision) if precision else kir
+    """``kir`` at ``precision`` (applied on the IR, so the emitted source is precision-monomorphic); without one, at
+    the precision its signature declares (:func:`narrow_complex_locals`)."""
+    return apply_precision(kir, precision) if precision else narrow_complex_locals(kir)
+
+
+def narrow_complex_locals(kir: KernelIR) -> KernelIR:
+    """``kir`` with complex64 temporaries when every complex array it is handed is complex64. The lowering types a
+    complex temporary complex128, and numpy keeps complex64 through arithmetic, ``fft`` and ``linalg``: a library call
+    would read one buffer of each width."""
+    handed = {array.dtype for array in kir.arrays if array.dtype in COMPLEX_DTYPES}
+    if handed == {"complex64"}:
+        for name, dtype in kir.local_dtypes.items():
+            if dtype == "complex128":
+                kir.local_dtypes[name] = "complex64"
+    return kir
 
 
 def native_names(request: EmitRequest) -> tuple[str, str, str]:

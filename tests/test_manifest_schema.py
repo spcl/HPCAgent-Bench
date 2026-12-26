@@ -4,6 +4,7 @@
 :class:`~hpcagent_bench.spec.BenchSpec` and :class:`~hpcagent_bench.spec_parse.ConfigKnob`."""
 
 import pathlib
+from collections.abc import Callable
 
 import pytest
 from pydantic import ValidationError
@@ -246,3 +247,30 @@ def test_replace_validates_the_changed_fields() -> None:
         gemm.replace(level="1")
     assert gemm.replace(level=2).level == 2
     assert gemm.level == 1
+
+
+@pytest.mark.parametrize(
+    ("edit", "refusal"),
+    [
+        (lambda raw: raw.update(rtol=1e-3), r"<manifest>: per-kernel 'rtol' is not allowed"),
+        (lambda raw: raw.update(atol=1e-3), r"<manifest>: per-kernel 'atol' is not allowed"),
+        (lambda raw: raw.update(init={"func_name": "f"}), r"init: init\.func_name is derived"),
+    ],
+    ids=["rtol", "atol", "init.func_name"],
+)
+def test_a_derived_key_is_refused_by_the_schema_with_its_reason(
+    edit: Callable[[dict[str, object]], object], refusal: str
+) -> None:
+    """The tolerance and the initializer name are derived, so a manifest declaring one fails validation (every path
+    that validates, ``from_dict`` too) with the reason, not an 'unknown manifest field'."""
+    raw = gemm_raw()
+    edit(raw)
+    with pytest.raises(ValueError, match=refusal) as err:
+        BenchSpec.from_yaml(raw, source=str(GEMM))
+    assert "unknown manifest field" not in str(err.value)
+
+
+def test_a_manifest_that_is_not_a_mapping_does_not_load_as_empty() -> None:
+    """``load_yaml`` used to read a list or a scalar document as ``{}`` and leave the refusal to a later step."""
+    with pytest.raises(ValueError):
+        spec_parse.load_yaml("- a\n- b\n")

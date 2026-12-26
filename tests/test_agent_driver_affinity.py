@@ -101,9 +101,7 @@ def test_the_node_is_dealt_over_the_agents_it_runs_not_the_pool_it_declares() ->
         if isinstance(node, ast.Call)
         and isinstance(node.func, ast.Attribute)
         and node.func.attr == "submit"
-        and node.args
-        and isinstance(node.args[0], ast.Name)
-        and node.args[0].id == "run_agent"
+        and any(isinstance(arg, ast.Name) and arg.id == "run_agent" for arg in node.args)
     ]
     assert len(submits) == 1, f"expected one run_agent submit, found {len(submits)}"
     divisor = submits[0].args[-1]

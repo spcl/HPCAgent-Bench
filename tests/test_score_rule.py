@@ -144,14 +144,14 @@ def load_plot_script() -> types.ModuleType:
     return efficacy_command
 
 
-@pytest.mark.parametrize("recorded", [None, "s-v1", "s-v5", score_rule.SCORE_RULE])
+@pytest.mark.parametrize("recorded", [None, "s-v1", "s-v5", score_rule.SCORE_RULE, score_rule.RAW_RULE])
 def test_a_family_csv_under_another_score_rule_is_refused(recorded: str | None) -> None:
-    """Stars from an older family table over current points would mix two scores in one figure; a table under the
-    current rule is accepted."""
+    """Stars from an older family table over current points would mix two scores in one figure; a table over
+    credited scores would test another number than the drawn raw ratio. One over raw ratios is accepted."""
     table = pd.DataFrame({"setup_a": ["a"], "setup_b": ["b"]})
     if recorded is not None:
         table[score_rule.SCORE_RULE_COLUMN] = recorded
-    if recorded == score_rule.SCORE_RULE:
+    if recorded == score_rule.RAW_RULE:
         load_plot_script().same_rule(table, pathlib.Path("pairs.csv"))
         return
     with pytest.raises(SystemExit, match="scored under"):

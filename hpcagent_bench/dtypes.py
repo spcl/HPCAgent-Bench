@@ -21,6 +21,7 @@ from hpcagent_bench.translators.numpyto_common.dtypes import (
     DTypeInfo,
     c_type,
     canonical,
+    complex_dtype_for,
     compute_dtype,
     ctype_for,
     ctype_for_scalar_kind,
@@ -60,7 +61,17 @@ __all__ = [
     "storage_dtype",
     "storage_typedef",
     "value_range",
+    "working_dtype",
 ]
+
+
+def working_dtype(declared: str, run_float: str) -> str:
+    """The element type of an array a manifest declares ``declared``, in a run at ``run_float``. ``float64`` and
+    ``complex128`` name the working precision, as they do in every translator, so they follow a float32 run. Any other
+    type is the array's own, and a run in a storage format leaves both as declared."""
+    if run_float != "float32" or declared not in ("float64", "complex128"):
+        return declared
+    return run_float if declared == "float64" else complex_dtype_for(run_float)
 
 
 def is_float_dtype(dtype: "np.typing.DTypeLike") -> bool:

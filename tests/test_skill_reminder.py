@@ -189,7 +189,7 @@ def test_a_staged_page_decides_its_own_reminder(driver: ModuleType) -> None:
     page.write_text("---\nname: divide-and-conquer\nreminder: none\n---\nbody\n", encoding="utf-8")
     assert driver_records.skill_reminder(task, "c") == ""
     page.write_text("---\nname: divide-and-conquer\nreminder: bogus\n---\nbody\n", encoding="utf-8")
-    with pytest.raises(ValueError, match=r"reminder='bogus'"):
+    with pytest.raises(ValueError, match=r"reminder\n.*'bogus'"):
         driver_records.skill_reminder(task, "c")
 
 

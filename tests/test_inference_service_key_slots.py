@@ -11,9 +11,12 @@ import subprocess
 import types
 
 import pytest
+import yaml
+from hpcagent_agent import node
 from hpcagent_agent.driver import driver_env
 
 from hpcagent_bench import paths
+from tests.conftest import RunFileWriter
 from tests.fresh_module import fresh
 
 #: Key values no other string in these cases spells, so a leak search cannot match by accident.
@@ -69,10 +72,11 @@ def test_a_missing_key_of_any_slot_fails_before_any_agent_starts(service: types.
         service.from_environ(setup)
 
 
-def test_a_runner_harness_cannot_split_keys(service: types.ModuleType) -> None:
+def test_a_runner_harness_cannot_split_keys(service: types.ModuleType, run_config: RunFileWriter) -> None:
     """Only the claude harness reaches a service through the proxies; a runner holds one key."""
+    run_config({"agent.harness": "miniswe"})
     with pytest.raises(SystemExit, match="only the claude harness"):
-        service.from_environ(keyed_setup(HPCAGENT_BENCH_AGENT_HARNESS="miniswe"))
+        service.from_environ(keyed_setup())
 
 
 def test_a_single_key_anthropic_service_stays_direct(service: types.ModuleType) -> None:
@@ -95,15 +99,26 @@ def test_no_key_value_reaches_the_exported_block(service: types.ModuleType) -> N
 
 
 def test_the_proxy_configs_read_each_key_from_the_environment() -> None:
-    """run_cluster.sh writes a LiteLLM config per slot that names the key's variable, never its value."""
-    script = RUN_CLUSTER.read_text()
-    assert "api_key: os.environ/LITELLM_UPSTREAM_KEY_${slot}" in script
+    """An agent node writes a LiteLLM config per slot that names the key's variable, never its value."""
+    config = yaml.safe_load(node.service_config("m", "openai", "https://svc/v1", 3))
+    (model,) = config["model_list"]
+    assert model["litellm_params"] == {
+        "model": "openai/m",
+        "api_base": "https://svc/v1",
+        "api_key": "os.environ/LITELLM_UPSTREAM_KEY_3",
+    }
     # LiteLLM >= 1.106 refuses to start without a master key; the proxies take the job's random one.
-    assert "master_key: os.environ/VLLM_API_KEY" in script
+    assert config["general_settings"]["master_key"] == "os.environ/VLLM_API_KEY"
     # Without these LiteLLM 1.106 sends the claude CLI's calls to the Responses API, which an OpenAI-compatible service
     # need not serve, and streams them without usage.
-    assert "use_chat_completions_url_for_anthropic_messages: true" in script
-    assert "always_include_stream_usage: true" in script
+    assert config["litellm_settings"]["use_chat_completions_url_for_anthropic_messages"] is True
+    assert config["general_settings"]["always_include_stream_usage"] is True
+
+
+def test_an_anthropic_service_gets_its_session_header_and_the_path_litellm_completes() -> None:
+    config = yaml.safe_load(node.service_config("m", "anthropic", "https://svc/v1", 0))
+    assert config["model_list"][0]["litellm_params"]["api_base"] == "https://svc"
+    assert config["general_settings"]["forward_client_headers_to_llm_api"] is True
 
 
 def test_no_worker_inherits_a_proxy_key() -> None:

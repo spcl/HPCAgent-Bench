@@ -16,20 +16,24 @@ from hpcagent_bench.api import RunConfig
 from hpcagent_bench.cpf import cache as cpf_cache
 from hpcagent_bench.cpf import prerender as cpf_prerender
 from hpcagent_bench.cpf.cache import Verification, Verified
-from tests.conftest import JudgeFactory, run_env
+from tests.conftest import JudgeFactory, RunFileWriter, run_env
 from tests.cpf_forms import cache_with, form_key
 from tests.test_canonical_parallel_form import get_form
-from tests.test_materialize_shared import SCRIPT as MATERIALIZE
-from tests.test_materialize_shared import problems_file, repo_fixture  # noqa: F401 (the repo fixture)
+from tests.test_materialize_shared import (  # noqa: F401 (the repo fixture)
+    materialize,
+    problems_file,
+    repo_fixture,
+    staging,
+)
 
 KERNEL = "loop_level_reasoning/argmax_value/argmax_value"
 #: The packet-env name packets.yaml sets ``cpf.verified_only`` with.
 KNOB = config.env_name("cpf.verified_only")
 
 
-def verified_dropin(cache: pathlib.Path) -> dict[str, str]:
-    """The environment of a step whose run file serves the drop-in from ``cache`` under ``cpf.verified_only``."""
-    return run_env({"cpf.dropin_dir": str(cache), "cpf.verified_only": True})
+def verified_dropin(cache: pathlib.Path) -> dict[str, object]:
+    """The config keys of a setup that serves the drop-in from ``cache`` under ``cpf.verified_only``."""
+    return {"cpf.dropin_dir": str(cache), "cpf.verified_only": True}
 
 
 def verify(cache: pathlib.Path, kernel: str = "argmax_value") -> None:
@@ -66,22 +70,6 @@ def test_stage_starts_a_failed_render_from_the_reference(tmp_path: pathlib.Path)
     assert stage(cache, tmp_path / "dest") == 1, "without the knob a failed render still stops the launch"
 
 
-def run_materialize(
-    repo: pathlib.Path, shared: pathlib.Path, problems: pathlib.Path, **setup: str
-) -> subprocess.CompletedProcess[str]:
-    env = {key: value for key, value in os.environ.items() if key != "AGENT_LANGUAGE"}
-    env.update(setup, HPCAGENT_BENCH_IMAGE_PYTHON=sys.executable)
-    return subprocess.run(
-        [str(MATERIALIZE), str(repo), str(shared), str(problems)], capture_output=True, text=True, env=env, check=False
-    )
-
-
-def materialize(repo: pathlib.Path, shared: pathlib.Path, problems: pathlib.Path, **setup: str) -> str:
-    result = run_materialize(repo, shared, problems, **setup)
-    assert result.returncode == 0, result.stderr
-    return result.stdout
-
-
 def announcing(path: pathlib.Path) -> pathlib.Path:
     """A problems file whose task text announces the argmax_value drop-in (make_problems.py's form_staged)."""
     record = {"id": 0, "kernel": KERNEL, "task": "opt", "request_actions": {}, "form_staged": True}
@@ -95,32 +83,39 @@ def task_files(shared: pathlib.Path) -> dict[str, bytes]:
 
 
 def test_a_kernel_without_a_verified_form_is_staged_exactly_as_the_control(
-    tmp_path: pathlib.Path, repo: pathlib.Path
+    tmp_path: pathlib.Path, repo: pathlib.Path, run_config: RunFileWriter
 ) -> None:
     """Same folder, same bytes as the control: the setup differs from it only on kernels whose form verified."""
     cache = cache_with(tmp_path, "argmax_value")
     problems = problems_file(tmp_path / "problems.jsonl", [KERNEL])
     materialize(repo, tmp_path / "control", problems)
-    out = materialize(repo, tmp_path / "treated", problems, **verified_dropin(cache))
+    run_config(verified_dropin(cache))
+    out = materialize(repo, tmp_path / "treated", problems).stdout
     assert "argmax_value's task text announces no form; it starts from the reference" in out
     assert task_files(tmp_path / "treated") == task_files(tmp_path / "control")
 
 
-def test_an_announced_form_that_no_longer_verifies_stops_the_launch(tmp_path: pathlib.Path, repo: pathlib.Path) -> None:
+def test_an_announced_form_that_no_longer_verifies_stops_the_launch(
+    tmp_path: pathlib.Path, repo: pathlib.Path, run_config: RunFileWriter
+) -> None:
     """The task text was written at submit; a form re-graded since would leave the agent told of a form it lacks."""
     cache = cache_with(tmp_path, "argmax_value")
     problems = announcing(tmp_path / "problems.jsonl")
-    result = run_materialize(repo, tmp_path / "treated", problems, **verified_dropin(cache))
+    run_config(verified_dropin(cache))
+    result = staging(repo, tmp_path / "treated", problems)
     assert result.returncode == 3, result.stdout
     assert "announces a form that no longer verifies" in result.stderr
     assert not (tmp_path / "treated/tasks/argmax_value").exists()
 
 
-def test_a_verified_form_is_still_the_drop_in(tmp_path: pathlib.Path, repo: pathlib.Path) -> None:
+def test_a_verified_form_is_still_the_drop_in(
+    tmp_path: pathlib.Path, repo: pathlib.Path, run_config: RunFileWriter
+) -> None:
     cache = cache_with(tmp_path, "argmax_value")
     verify(cache)
     problems = announcing(tmp_path / "problems.jsonl")
-    materialize(repo, tmp_path / "treated", problems, **verified_dropin(cache))
+    run_config(verified_dropin(cache))
+    materialize(repo, tmp_path / "treated", problems)
     assert (
         task_files(tmp_path / "treated")["argmax_value_reference.c"] == b"// cpf: proven: all\n// argmax_value form\n"
     )
@@ -142,7 +137,7 @@ def problem(cache: pathlib.Path, packet: str = "cpf-cpu") -> dict[str, object]:
 
 
 def test_the_task_text_announces_the_form_only_where_it_is_staged(tmp_path: pathlib.Path) -> None:
-    """The problem line carries the decision (form_staged) that materialize_shared.sh stages by."""
+    """The problem line carries the decision (form_staged) that launch/materialize.py stages by."""
     cache = cache_with(tmp_path, "argmax_value")
     line = problem(cache)
     assert "Canonical Parallel Form (CPF)" not in str(line["task"]), "an unverified kernel starts from the reference"

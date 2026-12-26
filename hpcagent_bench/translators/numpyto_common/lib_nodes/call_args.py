@@ -1,3 +1,5 @@
+# Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Argument parsing for numpy calls: axis/keepdims, keyword-or-positional slots, einsum and tensordot specs."""
 
 import ast
@@ -189,8 +191,8 @@ def tensordot_axes(node: ast.expr, ra: int, rb: int) -> tuple[list[int], list[in
     """
     if isinstance(node, ast.Constant) and isinstance(node.value, int):
         k = node.value
-        if k > ra or k > rb:
-            raise NotImplementedError(f"tensordot axes={k} exceeds operand rank ({ra}, {rb})")
+        if not 0 <= k <= min(ra, rb):
+            raise NotImplementedError(f"tensordot axes={k} is outside 0..min of the operand ranks ({ra}, {rb})")
         return list(range(ra - k, ra)), list(range(k))
     if isinstance(node, (ast.Tuple, ast.List)) and len(node.elts) == 2:
 
@@ -229,22 +231,33 @@ def tensordot_axes(node: ast.expr, ra: int, rb: int) -> tuple[list[int], list[in
 
 
 def pad_widths(pad_arg: ast.expr | None, n_axes: int) -> list[tuple[ast.expr, ast.expr]] | None:
-    """Per-axis ``(before, after)`` pad widths for an ``np.pad`` call: scalar ``R`` pads every
-    axis ``(R, R)``; a tuple holds per-axis pairs (bare int -> ``(v, v)``). Returns a length-
-    ``n_axes`` list of AST pairs or ``None``.
+    """Per-axis ``(before, after)`` pad widths for an ``np.pad`` call, with numpy's broadcast rules.
+
+    A scalar ``R`` or ``(R,)`` pads every axis ``(R, R)``. A flat pair ``(b, a)`` is before ``b`` and after ``a``
+    on EVERY axis, as is a single nested pair ``((b, a),)``. ``n_axes`` nested pairs are one pair per axis.
+    Returns a length-``n_axes`` list of AST pairs, or ``None`` for a form numpy itself rejects.
     """
     if isinstance(pad_arg, (ast.Constant, ast.Name)):
         return [(pad_arg, pad_arg) for unused in range(n_axes)]
-    if isinstance(pad_arg, (ast.Tuple, ast.List)) and len(pad_arg.elts) == n_axes:
-        out = []
-        for e in pad_arg.elts:
-            if isinstance(e, (ast.Tuple, ast.List)) and len(e.elts) == 2:
-                out.append((e.elts[0], e.elts[1]))
-            elif isinstance(e, (ast.Constant, ast.Name)):
-                out.append((e, e))
-            else:
-                return None
-        return out
+    if not isinstance(pad_arg, (ast.Tuple, ast.List)):
+        return None
+    elts = pad_arg.elts
+    if all(isinstance(e, (ast.Constant, ast.Name)) for e in elts):
+        if len(elts) == 1:
+            return [(elts[0], elts[0]) for unused in range(n_axes)]
+        if len(elts) == 2:
+            return [(elts[0], elts[1]) for unused in range(n_axes)]
+        return None
+    pairs: list[tuple[ast.expr, ast.expr]] = []
+    for e in elts:
+        if isinstance(e, (ast.Tuple, ast.List)) and len(e.elts) == 2:
+            pairs.append((e.elts[0], e.elts[1]))
+        else:
+            return None
+    if len(pairs) == 1:
+        return [pairs[0] for unused in range(n_axes)]
+    if len(pairs) == n_axes:
+        return pairs
     return None
 
 

@@ -11,7 +11,7 @@ import numpy as np
 import pandas as pd
 
 from hpcagent_bench import study_tags
-from hpcagent_bench.stats import population, summary
+from hpcagent_bench.stats import population, summary, theme
 from hpcagent_bench.stats.significance import Conclusion, Finding
 
 __all__ = [
@@ -55,9 +55,10 @@ SPEEDUP_OVER: population.KernelPolicy = population.KernelPolicy.SOLVED
 
 
 def speedup_mask(paired: pd.DataFrame, over: population.KernelPolicy = SPEEDUP_OVER) -> "np.ndarray":
-    """The rows of :func:`paired_kernels`' frame a speedup aggregate is taken over."""
+    """The rows of :func:`paired_kernels`' frame a speedup aggregate is taken over. A kernel whose outcome nobody knows
+    on a side (``*_unknown``) is no failure, so ``served`` does not enter it at 1x: it leaves it out."""
     if over == population.KernelPolicy.SERVED:
-        return np.ones(len(paired), dtype=bool)
+        return ~(paired.control_unknown.astype(bool) | paired.treated_unknown.astype(bool)).to_numpy(dtype=bool)
     return (paired.control_solved.astype(bool) & paired.treated_solved.astype(bool)).to_numpy(dtype=bool)
 
 
@@ -87,6 +88,8 @@ class Series:
     token_kernels: int
     #: The paired per-kernel treated/control speedup ratios behind ``x``, as log2 values for its violin.
     x_samples: tuple[float, ...] = ()
+    #: ``x`` over the credited scores, beside the raw ratios ``x`` is taken over.
+    x_credited: float = math.nan
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -106,6 +109,8 @@ class SetupPoint:
     #: Kernels this setup answered correctly, of the ``served`` ones of its pair: the success rate.
     solved: int = 0
     served: int = 0
+    #: Those of ``served`` whose outcome nobody knows (``population_answers.unknown_kernels``): not counted solved.
+    unknown: int = 0
     #: The setup's absolute speedups over ``timed``, as log2 values for its violin.
     x_samples: tuple[float, ...] = ()
     #: The setup's positive raw token spends over ``priced`` for its absolute-cost violin.
@@ -126,11 +131,16 @@ def per_kernel_ci(values: "np.ndarray") -> tuple[float, float, float]:
 
 
 def setup_point(
-    speedup: "pd.Series", tokens: "pd.Series", priced: "np.ndarray", timed: "np.ndarray", solved: "pd.Series"
+    speedup: "pd.Series",
+    tokens: "pd.Series",
+    priced: "np.ndarray",
+    timed: "np.ndarray",
+    solved: "pd.Series",
+    unknown: "pd.Series",
 ) -> SetupPoint:
     """One setup's geomean speedup over the ``timed`` kernels, its PER-KERNEL token spend over the
     ``priced`` ones (a token total on BOTH sides, so the two setups of a pair are costed over one
-    population), and how many of the pair's kernels it solved."""
+    population), and how many of the pair's kernels it solved and how many have an unknown outcome."""
     values = speedup.to_numpy(dtype=float)[timed]
     speed = summary.geomean_interval(values) if values.size else None
     spends = tokens.to_numpy(dtype=float)[priced]
@@ -146,6 +156,7 @@ def setup_point(
         token_kernels=int(priced.sum()),
         solved=int(np.sum(solved)),
         served=len(tokens),
+        unknown=int(np.sum(unknown)),
         x_samples=tuple(np.log2(values[np.isfinite(values) & (values > 0.0)]).tolist()),
         y_samples=tuple(spends[np.isfinite(spends) & (spends > 0.0)].tolist()),
     )
@@ -241,12 +252,12 @@ def family_sizes(stats: pd.DataFrame) -> tuple[int, int]:
 
 
 def interval_note(statistic: str) -> str:
-    """ONE axis's own interval -- fixed text, so the key carries it once however many columns draw
+    """ONE axis's own interval at the configured confidence, so the key carries it once however many columns draw
     it.
 
     The estimator is NOT named here. "95% log-t CI" on two of five legend rows was the densest text
     in the figure, and which interval it is belongs in the caption beside the test it came from."""
-    return f"{statistic}, 95% CI"
+    return f"{statistic}, {100.0 * theme.confidence():g}% CI"
 
 
 def drawn_symbols(stats: pd.DataFrame) -> Significance:

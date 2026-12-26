@@ -100,7 +100,7 @@ The hook also sets values no EDF touches: `NCCL_NET_PLUGIN=ofi`, `NCCL_SOCKET_IF
 Three settings differ from CSCS's on purpose:
 
 - `FI_PROVIDER` stays unset. The image runs MPICH, which inherits it, and `MPI_Init` aborts
-  (`tests/test_edf_contract.py::test_mpich_does_not_inherit_a_libfabric_provider`). CSCS's
+  (`tests/test_edf_contract.py::test_an_edf_starts_the_launch_hook_and_never_undoes_it`). CSCS's
   [Beverin vLLM tutorial](https://docs.cscs.ch/tutorials/ml/vllm-sglang-amdgpus/) sets `FI_PROVIDER=cxi` for a
   container without MPI.
 - `FI_MR_CACHE_MONITOR=disabled` on the AMD EDFs. `userfaultfd` is not shown to work on Beverin, and the Beverin
@@ -109,6 +109,6 @@ Three settings differ from CSCS's on purpose:
   are used, and that the artifacts are "fully tested and supported only on GH200 vClusters".
 
 An agent role's EDF switches the comm hooks off at run time and drops `NCCL_NET`
-(`container_runtime.sh`); the other lines are harmless there. The serving EDFs are separate
+(`launch/container.py`); the other lines are harmless there. The serving EDFs are separate
 ([serving/known-issues.md](serving/known-issues.md)): they keep `FI_CXI_DEFAULT_TX_SIZE=32768`, and the server
 command sets `NCCL_NET_GDR_LEVEL=LOC`, because a value in the step environment loses to the hook.

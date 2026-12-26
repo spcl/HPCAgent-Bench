@@ -1,10 +1,13 @@
+# Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """``np.einsum`` lowered to an explicit loop nest."""
 
 import ast
 
-from hpcagent_bench.translators.numpyto_common.ast_build import const_int, name_
+from hpcagent_bench.translators.numpyto_common.ast_build import name_
 from hpcagent_bench.translators.numpyto_common.emit_helpers.numpy_names import numpy_call_attr
 from hpcagent_bench.translators.numpyto_common.lib_nodes import parse_einsum_subscripts
+from hpcagent_bench.translators.numpyto_common.lib_nodes.call_args import tensordot_axes as lib_tensordot_axes
 from hpcagent_bench.translators.numpyto_common.numpy_desugar.hoist import HoistForm, ValueHoist
 from hpcagent_bench.translators.numpyto_common.numpy_desugar.kinds import KIND_RANK, dtype_kind
 from hpcagent_bench.translators.numpyto_common.numpy_desugar.ranks import expr_rank
@@ -117,22 +120,14 @@ EINSUM_HOIST = HoistForm(frozenset({"einsum"}), (), hoist_einsum)
 
 
 def tensordot_axes(value: ast.Call, rank_a: int, rank_b: int) -> tuple[list[int], list[int]] | None:
-    """The axes of ``a`` and of ``b`` that ``np.tensordot(a, b, axes)`` contracts, non-negative; None when not literal."""
+    """The axes of ``a`` and of ``b`` that ``np.tensordot(a, b, axes)`` contracts, non-negative; None when the axes
+    are not a literal :func:`lib_nodes.tensordot_axes` accepts (the call then stays for the backend to render)."""
     kw = {k.arg: k.value for k in value.keywords}
     axes = kw["axes"] if "axes" in kw else (value.args[2] if len(value.args) > 2 else ast.Constant(value=2))
-    count = const_int(axes)
-    if count is not None:
-        return list(range(rank_a - count, rank_a)), list(range(count))
-    if not (isinstance(axes, (ast.Tuple, ast.List)) and len(axes.elts) == 2):
+    try:
+        return lib_tensordot_axes(axes, rank_a, rank_b)
+    except NotImplementedError:
         return None
-    pair = []
-    for side, rank in zip(axes.elts, (rank_a, rank_b), strict=True):
-        listed = side.elts if isinstance(side, (ast.Tuple, ast.List)) else [side]
-        found = [const_int(e) for e in listed]
-        if any(v is None or not -rank <= v < rank for v in found):
-            return None
-        pair.append([v % rank for v in found if v is not None])
-    return (pair[0], pair[1]) if len(pair[0]) == len(pair[1]) else None
 
 
 def hoist_tensordot(node: ast.expr, hoist: ValueHoist) -> ast.expr | None:

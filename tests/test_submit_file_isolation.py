@@ -178,7 +178,7 @@ def run_submit_setup_job_probe(
     call's argv, and return (the agent job's argv, submit_setup_job's own stdout line for it, the argv of every
     other sbatch call)."""
     env_file = tmp_path / ".env.some-setup"
-    env_file.write_text("INFERENCE_NODES=2\nAGENT_NODES=1\nJUDGE_NODES=1\n" + env_text)
+    env_file.write_text("INFERENCE_NODES=2\nAGENT_NODES=1\nAGENTS_PER_NODE=40\nJUDGE_NODES=1\n" + env_text)
     calls = tmp_path / "sbatch-calls"
     calls.mkdir()
     bash_stub(
@@ -186,7 +186,7 @@ def run_submit_setup_job_probe(
         "sbatch",
         f'n=$(ls "{calls}" | wc -l); printf "%s\\n" "$@" > "{calls}/$n"\n'
         f'mkdir -p "{tmp_path}/sbatch-envs"; printf "REPO=%s PYTHON=%s\\n" "$HPCAGENT_BENCH_REPO" '
-        f'"${{HPCAGENT_BENCH_PYTHON-unset}}" > "{tmp_path}/sbatch-envs/$n"\nprintf "99900$n\\n"\n',
+        f'"${{HPCAGENT_BENCH_HOST_PYTHON-unset}}" > "{tmp_path}/sbatch-envs/$n"\nprintf "99900$n\\n"\n',
     )
     probe = tmp_path / "probe.sh"
     probe.write_text(
@@ -266,11 +266,11 @@ def test_pack_after_0_chains_nothing_after_the_agent_job(tmp_path: pathlib.Path)
 
 
 def test_the_fused_job_runs_every_setup_on_one_allocation_and_packs_its_runs(tmp_path: pathlib.Path) -> None:
-    """scheduler.fused (the default): two setups become two lines of one launch_fused.sbatch job, as wide as both and
+    """The default launch mode, allocation: two setups become two lines of one launch_fused.sbatch job, as wide as both and
     as long as the longer, after the prep jobs; each line waits for its own whole wall clock."""
     for name, nodes in (("a", 1), ("b", 2)):
         (tmp_path / f".env.{name}").write_text(
-            f"INFERENCE_NODES={nodes}\nAGENT_NODES=1\nJUDGE_NODES=1\nRUN_ROOT=${{SCRATCH:?}}/runs/exp\n"
+            f"INFERENCE_NODES={nodes}\nAGENT_NODES=1\nAGENTS_PER_NODE=40\nJUDGE_NODES=1\nRUN_ROOT=${{SCRATCH:?}}/runs/exp\n"
         )
     calls = tmp_path / "sbatch-calls"
     calls.mkdir()
@@ -300,6 +300,11 @@ def test_the_fused_job_runs_every_setup_on_one_allocation_and_packs_its_runs(tmp
         "EXPERIMENT": "exp",
         "PACK_AFTER": "1",
         "FUSED_MIN_LEFT_SECONDS": "3600",
+        "FUSED_START_MARGIN_SECONDS": "600",
+        "FUSED_POLL_SECONDS": "30",
+        "FUSED_RELEASE_GRACE_SECONDS": "1800",
+        "FUSED_REASSIGN": "0",
+        "FUSED_INBOX": "",
     }
     result = subprocess.run(
         [BASH, str(probe)], env=env, cwd=tmp_path, capture_output=True, text=True, timeout=60, check=False
@@ -308,7 +313,9 @@ def test_the_fused_job_runs_every_setup_on_one_allocation_and_packs_its_runs(tmp
     launcher, pack = ((calls / str(n)).read_text().splitlines() for n in range(2))
     instances = pathlib.Path(launcher[-1])
     assert launcher[-2] == str(CLUSTER_DIR / "launch_fused.sbatch")
-    assert {"--nodes=7", "--time=05:00:00", "--dependency=afterany:77:78", "--job-name=fused-exp"} <= set(launcher)
+    # The longest walltime plus the start margin; the launcher's settings sit beside the lines.
+    assert (instances.parent / "fused.json").is_file()
+    assert {"--nodes=7", "--time=05:10:00", "--dependency=afterany:77:78", "--job-name=fused-exp"} <= set(launcher)
     assert [line.split()[:4] for line in instances.read_text().splitlines()] == [
         ["a", "3", str(tmp_path), "FUSED_LINE_MIN_LEFT=7200"],
         ["b", "4", str(tmp_path), "FUSED_LINE_MIN_LEFT=18000"],
@@ -321,7 +328,7 @@ def plan_probe(tmp_path: pathlib.Path, body: str) -> subprocess.CompletedProcess
     """Two staged setups, and a plan_fused call in a sourced submit_common.sh."""
     for name, nodes in (("a", 1), ("b", 2)):
         (tmp_path / f".env.{name}").write_text(
-            f"INFERENCE_NODES={nodes}\nAGENT_NODES=1\nJUDGE_NODES=1\nRUN_ROOT=${{SCRATCH:?}}/runs/exp\n"
+            f"INFERENCE_NODES={nodes}\nAGENT_NODES=1\nAGENTS_PER_NODE=40\nJUDGE_NODES=1\nRUN_ROOT=${{SCRATCH:?}}/runs/exp\n"
         )
     probe = tmp_path / "plan-probe.sh"
     probe.write_text(
@@ -345,6 +352,11 @@ def plan_probe(tmp_path: pathlib.Path, body: str) -> subprocess.CompletedProcess
             "SCRATCH": str(tmp_path),
             "EXPERIMENT": "exp",
             "FUSED_MIN_LEFT_SECONDS": "3600",
+            "FUSED_START_MARGIN_SECONDS": "600",
+            "FUSED_POLL_SECONDS": "30",
+            "FUSED_RELEASE_GRACE_SECONDS": "1800",
+            "FUSED_REASSIGN": "0",
+            "FUSED_INBOX": "",
         },
         cwd=tmp_path,
         capture_output=True,

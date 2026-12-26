@@ -20,6 +20,7 @@ def scaled_source(selector: str, guard: str) -> str:
     )
 
 
+@pytest.mark.usefixtures("uninlined_helpers")
 @pytest.mark.parametrize(
     ("selector", "guard"), [("None", "w is None"), ("'double'", "w == 'double'")], ids=["none", "string"]
 )
@@ -56,6 +57,7 @@ REDUCE_SRC = (
 )
 
 
+@pytest.mark.usefixtures("uninlined_helpers")
 def test_a_by_value_helper_called_with_a_string_selector_is_emitted_without_that_argument() -> None:
     c = kept_c_source(REDUCE_SRC, ["x"], ["out"], {"x": "(n,)", "out": "(1,)"})
     assert "reduce_all(" in c
@@ -74,6 +76,7 @@ TWO_MODES = REDUCE_SRC.replace(
 )
 
 
+@pytest.mark.usefixtures("uninlined_helpers")
 def test_two_calls_of_a_by_value_helper_with_different_selectors_keep_one_helper_each() -> None:
     c = kept_c_source(TWO_MODES, ["x"], ["out"], {"x": "(n,)", "out": "(1,)"})
     assert "reduce_all(" in c

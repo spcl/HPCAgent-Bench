@@ -39,7 +39,8 @@ bump() {
             --upgrade-package dace-extended --upgrade-package dace-relayout) || restore
     for name in "${distribution[@]}"; do
         version="$(locked "${name}")"
-        sed -i "s/\"${name}>=[0-9.]*\"/\"${name}>=${version}\"/" "${root}/pyproject.toml"
+        # Each bound of the package, with or without an extra (dace-relayout, dace-relayout[dace-extended]).
+        sed -i -E "s/\"(${name}(\[[a-z,-]+\])?)>=[0-9.]*\"/\"\1>=${version}\"/" "${root}/pyproject.toml"
         grep -q "\"${name}>=${version}\"" "${root}/pyproject.toml" || restore
         echo "${name}>=${version}"
     done

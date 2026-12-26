@@ -40,6 +40,16 @@ class ExpandContext:
     opmath: bool
     sort_library: bool
     lapack_library: bool
+    #: Scratch-name counters of this translation unit, shared by every expander call of one rewriter (see
+    #: :meth:`next_index`).
+    counters: dict[str, int]
+
+    def next_index(self, key: str) -> int:
+        """The next number of the scratch-name family ``key`` (0, 1, ...). A fixed name would alias two buffers of
+        different sizes; the counter lives on the rewriter, so the names do not depend on earlier translations."""
+        index = self.counters.get(key, 0)
+        self.counters[key] = index + 1
+        return index
 
 
 #: ``(target, call_args, shape_table, ctx) -> statements``. The target is a Name, or a Name or Subscript for the

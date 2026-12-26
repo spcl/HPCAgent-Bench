@@ -27,6 +27,7 @@ from hpcagent_bench.api import RunConfig
 from hpcagent_bench.categories import Preset
 from hpcagent_bench.harness import results_db, results_schema, routes, service, service_requests
 from hpcagent_bench.harness.judge_wire import JudgeError
+from hpcagent_bench.launch import container
 from hpcagent_bench.registry import Kind
 from hpcagent_bench.vocabulary import PacketDef
 from tests.own_process import REPO, checkout_env
@@ -305,6 +306,18 @@ def test_a_plugins_children_start_in_the_openmp_context_of_the_runtime_it_names(
     assert os.environ.get("LD_LIBRARY_PATH") == before
 
 
+def test_a_plugins_child_reads_the_setup_its_request_is_scoped_to() -> None:
+    """A fused judge scopes each request to its setup. The child read the job's run file, so a plugin saw another
+    setup's request allowances."""
+    before = os.environ.get(config.RUN_ENV)
+
+    with config.scoped({"requests.allow": ["layout"]}), plugins.openmp_environment("notinstalled"):
+        run = json.loads(pathlib.Path(os.environ[config.RUN_ENV]).read_text(encoding="utf-8"))
+
+    assert run["config"]["requests"]["allow"] == ["layout"]
+    assert os.environ.get(config.RUN_ENV) == before
+
+
 def test_a_flavor_optimizer_names_the_plugin_that_declares_it(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -554,7 +567,7 @@ def test_a_plugin_route_on_the_public_api_loads_in_a_process_that_imports_the_se
     (folder / "routes").mkdir()
     (folder / "routes" / "probe.py").write_text(ROUTE_ON_PLUGIN_API, encoding="utf-8")
     manifest = folder / "plugin.yaml"
-    manifest.write_text(manifest.read_text(encoding="utf-8") + "api: 1\n", encoding="utf-8")
+    manifest.write_text(manifest.read_text(encoding="utf-8") + "api: 2\n", encoding="utf-8")
     env = checkout_env(agent_plugins.PLUGIN_DIRS_ENV) | {agent_plugins.USER_PLUGIN_DIRS_ENV: str(tmp_path)}
     code = (
         "import sys\n"
@@ -611,11 +624,21 @@ def test_entries_key_the_container_paths_by_manifest_name(tmp_path: pathlib.Path
     )
     (tmp_path / "plain-name").mkdir()
     (tmp_path / "plain-name" / "plugin.yaml").write_text("name: plainname\n", encoding="utf-8")
-    (lines,) = [
-        plugins.entries_lines(pathlib.Path("/mount"), [tmp_path / "checkout" / "plugin"], [tmp_path / "plain-name"])
-    ]
+    lines = agent_plugins.entries(
+        pathlib.Path("/mount"), [tmp_path / "checkout" / "plugin"], user=[tmp_path / "plain-name"]
+    )
     assert lines[0] == (f"{tmp_path / 'checkout'}:/mount/manifestname:/mount/manifestname/plugin/folder-name")
     assert lines[1] == f"{tmp_path / 'plain-name'}:/mount/plainname:/mount/plainname"
+
+
+def test_a_launch_refuses_a_user_plugin_folder_that_is_gone(tmp_path: pathlib.Path) -> None:
+    """The job would run without the plugin the experiment names."""
+    launch = container.Launch(
+        runtime="",
+        env={"HPCAGENT_BENCH_REPO": str(tmp_path), agent_plugins.USER_PLUGIN_DIRS_ENV: str(tmp_path / "gone")},
+    )
+    with pytest.raises(container.ContainerError, match="gone: no plugin.yaml here"):
+        container.plugin_dirs(launch)
 
 
 def test_check_names_what_would_only_fail_at_cluster_launch(tmp_path: pathlib.Path) -> None:
@@ -733,8 +756,8 @@ def test_a_route_module_without_an_api_pin_is_refused(tmp_path: pathlib.Path) ->
     (folder / "plugin.yaml").write_text("name: routed\n", encoding="utf-8")
     with pytest.raises(ValueError, match="api: required"):
         worktree_agent().read(folder)
-    (folder / "plugin.yaml").write_text("name: routed\napi: 1\n", encoding="utf-8")
-    assert worktree_agent().read(folder).manifest.api == 1
+    (folder / "plugin.yaml").write_text("name: routed\napi: 2\n", encoding="utf-8")
+    assert worktree_agent().read(folder).manifest.api == 2
 
 
 def test_two_plugins_cannot_ship_the_same_override(tmp_path: pathlib.Path) -> None:

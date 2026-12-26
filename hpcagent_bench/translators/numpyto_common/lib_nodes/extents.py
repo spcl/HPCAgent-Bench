@@ -1,3 +1,5 @@
+# Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Iteration extent of array-valued expressions and numpy broadcasting over them."""
 
 import ast
@@ -44,6 +46,7 @@ __all__ = [
     "CTOR_FILL",
     "EXPR_EXTENT",
     "INT_PRESERVING_ELEMENTWISE",
+    "INT_PRESERVING_OPS",
     "NP_CALL_EXTENT",
     "UNHANDLED",
     "CallSize",
@@ -862,6 +865,17 @@ def index_array_extent(ax: ast.expr, shape_table: ShapeTable) -> Extent | None:
     return None
 
 
+def refuse_bound_past_axis(hi: ast.expr, axis_len: ast.expr) -> None:
+    """Refuse a slice bound that is statically past the end of its axis (``n + K`` with ``K > 0``, or a larger integer
+    constant). numpy would clamp it, so no extent spelled from the bound as written is right."""
+    over = const_int(simplify_sub(hi, axis_len))
+    hi_value, len_value = const_int(hi), const_int(axis_len)
+    if (over is not None and over > 0) or (hi_value is not None and len_value is not None and hi_value > len_value):
+        raise NotImplementedError(
+            f"slice bound {ast.unparse(hi)} is past the end of an axis of length {ast.unparse(axis_len)}"
+        )
+
+
 def slice_count(ax: ast.Slice, axis_len: ast.expr | None) -> ast.expr | None:
     """Element count of slice ``ax`` over length ``axis_len``: ``hi - lo`` or ``ceil((hi-lo)/|k|)``
     for stride k; None when unresolvable or for a bounded reverse slice (numpy flips defaults).
@@ -870,6 +884,8 @@ def slice_count(ax: ast.Slice, axis_len: ast.expr | None) -> ast.expr | None:
     hi = resolve_negative(ax.upper, axis_len) if ax.upper is not None else axis_len
     if hi is None or lo is None:
         return None
+    if ax.upper is not None and axis_len is not None:
+        refuse_bound_past_axis(hi, axis_len)
     if (
         isinstance(hi, ast.Constant)
         and isinstance(lo, ast.Constant)
@@ -1034,17 +1050,58 @@ def as_float64(node: ast.expr) -> ast.expr:
     return ast.Call(func=ast.Attribute(value=name_("np"), attr="float64", ctx=ast.Load()), args=[node], keywords=[])
 
 
-def provably_integer(node: ast.expr, local_dtypes: dict[str, str]) -> bool:
-    """True when ``node``'s value is certainly integer (int Constant, or Name/element tagged
-    integer). Stricter than :func:`is_integer_expr`: untagged names are not assumed integer.
-    """
+#: Binary operators whose result is an integer when both operands are. ``/`` is absent on
+#: purpose: numpy true division is float even on two ints (see lp_promote_true_division).
+INT_PRESERVING_OPS = (
+    ast.Add,
+    ast.Sub,
+    ast.Mult,
+    ast.FloorDiv,
+    ast.Mod,
+    ast.Pow,
+    ast.LShift,
+    ast.RShift,
+    ast.BitAnd,
+    ast.BitOr,
+    ast.BitXor,
+)
+
+
+def provably_integer(
+    node: ast.expr, assumed: set[str], local_dtypes: dict[str, str], array_dtypes: dict[str, str]
+) -> bool:
+    """``node`` is an INTEGER value given the names ``assumed`` integer: int literals, reads of
+    integer arrays, integer-preserving operators over integers, ``int(x)`` / ``len(x)``, calls of the integer helpers
+    ``assumed`` names."""
     if isinstance(node, ast.Constant):
         return isinstance(node.value, int) and not isinstance(node.value, bool)
     if isinstance(node, ast.Name):
-        dt = local_dtypes.get(node.id)
-        return dt is not None and dtypes.is_integer(dt)
+        return node.id in assumed
     if isinstance(node, ast.Subscript):
-        return provably_integer(node.value, local_dtypes)
+        base = node.value
+        while isinstance(base, ast.Subscript):
+            base = base.value
+        if not isinstance(base, ast.Name):
+            return False
+        dt = local_dtypes.get(base.id) or array_dtypes.get(base.id)
+        return dt is not None and dtypes.is_integer(dt)
+    if isinstance(node, ast.BinOp):
+        return (
+            isinstance(node.op, INT_PRESERVING_OPS)
+            and provably_integer(node.left, assumed, local_dtypes, array_dtypes)
+            and provably_integer(node.right, assumed, local_dtypes, array_dtypes)
+        )
+    if isinstance(node, ast.UnaryOp):
+        return isinstance(node.op, (ast.USub, ast.UAdd, ast.Invert)) and provably_integer(
+            node.operand, assumed, local_dtypes, array_dtypes
+        )
+    if isinstance(node, ast.IfExp):
+        return provably_integer(node.body, assumed, local_dtypes, array_dtypes) and provably_integer(
+            node.orelse, assumed, local_dtypes, array_dtypes
+        )
+    # int(x) / len(x) are integer whatever the argument is, and so is a call of a helper that answers with one.
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+        return node.func.id in ("int", "len") or node.func.id in assumed
     return False
 
 
@@ -1053,7 +1110,8 @@ def all_integer_operands(args: Sequence[ast.expr], local_dtypes: dict[str, str] 
     promote the result to an integer dtype. An absent dtype table answers False."""
     if not local_dtypes or not args:
         return False
-    return all(provably_integer(a, local_dtypes) for a in args)
+    tagged = {name for name, dt in local_dtypes.items() if dtypes.is_integer(dt)}
+    return all(provably_integer(a, tagged, local_dtypes, {}) for a in args)
 
 
 #: Elementwise ufuncs whose numpy result dtype is the promoted operand dtype (an
@@ -1117,20 +1175,23 @@ def broadcast_children(children: Sequence[ast.expr], shape_table: ShapeTable) ->
 
 
 def resolve_negative(node: ast.expr, axis_len: ast.expr | None) -> ast.expr | None:
-    """Resolve a slice bound: negative int -> ``axis_len - K``."""
+    """Resolve a slice bound: negative int (a ``Constant`` or the ``UnaryOp(USub)`` the parser makes of ``-K``)
+    -> ``axis_len - K``, or ``None`` when the axis length is unknown."""
+    neg: int | None = None
     if isinstance(node, ast.Constant) and isinstance(node.value, int) and node.value < 0:
-        if axis_len is None:
-            return None
-        return ast.BinOp(left=axis_len, op=ast.Sub(), right=const_(-node.value))
-    if (
+        neg = -node.value
+    elif (
         isinstance(node, ast.UnaryOp)
         and isinstance(node.op, ast.USub)
         and isinstance(node.operand, ast.Constant)
         and isinstance(node.operand.value, int)
-        and axis_len is not None
     ):
-        return ast.BinOp(left=axis_len, op=ast.Sub(), right=const_(node.operand.value))
-    return node
+        neg = node.operand.value
+    if neg is None:
+        return node
+    if axis_len is None:
+        return None
+    return ast.BinOp(left=axis_len, op=ast.Sub(), right=const_(neg))
 
 
 def sliced_index_rank(axes: Sequence[ast.expr]) -> int | None:

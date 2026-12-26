@@ -59,16 +59,19 @@ def test_the_ramp_is_tab20_dark_first_and_every_slot_is_distinct() -> None:
     """One global palette, matplotlib's tab20, taken dark half first: reading tab20 straight through spends the
     second colour of a figure on a pale wash of its first."""
     ramp = palette.hues()
-    assert len(set(ramp)) == len(ramp) == 40
+    assert len(set(ramp)) == len(ramp) == 56
     assert ramp[:3] == (palette.tab20_slot(0), palette.tab20_slot(2), palette.tab20_slot(4))
     assert sorted(palette.TAB20_ORDER) == list(range(20))
     # slot 21 onward is tab20b, darkest shade of each of its five hues first
     assert ramp[20:22] == (palette.colormap_slot(palette.TAB20B, 0), palette.colormap_slot(palette.TAB20B, 4))
     assert sorted(palette.TAB20B_ORDER) == list(range(20))
+    # slot 41 onward is tab20c without its greys, which read as the control
+    assert ramp[40:42] == (palette.colormap_slot(palette.TAB20C, 0), palette.colormap_slot(palette.TAB20C, 4))
+    assert sorted(palette.TAB20C_ORDER) == list(range(16))
 
 
 def test_no_registered_packet_shares_a_slot_with_another() -> None:
-    """Forty slots (tab20, then tab20b) for every packet, so nothing wraps and no packet needs an override."""
+    """Fifty-six slots (tab20, tab20b, then tab20c) for every packet, so nothing wraps and no packet needs an override."""
     leads = palette.hue_order("packets")
     assert len({palette.color(p) for p in leads}) == len(leads)
 
@@ -94,7 +97,7 @@ def test_an_unregistered_entity_is_stable_and_warns(
 
 
 def test_two_entities_sharing_a_colour_in_one_figure_warn(caplog: pytest.LogCaptureFixture) -> None:
-    """The ramp still wraps for a kind with more entities than its forty slots, and wrapping is only safe while the
+    """The ramp still wraps for a kind with more entities than its slots, and wrapping is only safe while the
     wrapped pair never share a figure."""
     with caplog.at_level("WARNING"):
         palette.warn_on_collision({"cpf-cpu": palette.color("cpf-cpu"), "twin": palette.color("cpf-cpu")}, "packet")
@@ -119,7 +122,7 @@ PUBLISHED_PACKET_COLORS = {
     "cpf-cpu+lang-skills": "#ffa250",
     "divide-and-conquer+profiling": "#af766a",
     "caveman": "#1f77b4",
-    # cpf-cpu-bare moved to the papers/cpf workspace plugin and draws in its new slot there, not a shipped one.
+    # cpf-cpu-bare moved to the cpf-workspace plugin and draws in its new slot there, not a shipped one.
     "cpf-gpu-bare": "#d6616b",
 }
 

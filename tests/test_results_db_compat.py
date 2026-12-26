@@ -31,8 +31,10 @@ def schema_objects(conn: sqlite3.Connection) -> set[tuple[str, str]]:
 
 
 def altered_since(version: int) -> set[str]:
-    """The tables :data:`migrate.ADDED` gave a column after user_version ``version``."""
-    return {
+    """The tables :data:`migrate.ADDED` gave a column, or :data:`migrate.WIDENED` a constraint, after user_version
+    ``version``."""
+    widened = {change[0] for added, changes in migrate.WIDENED.items() if added > version for change in changes}
+    return widened | {
         statement.split()[2]
         for added, statements in migrate.ADDED.items()
         if added > version

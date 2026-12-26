@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Base envs render flat from protocol.yaml and the site experiments.yaml, and each submission gets its own snapshot."""
 
+import json
 import os
 import pathlib
 import re
@@ -9,11 +10,12 @@ import shutil
 import subprocess
 import sys
 
+import pydantic
 import pytest
 import yaml
 from hpcagent_agent import yaml_file
 
-from hpcagent_bench import paths
+from hpcagent_bench import config, paths
 from hpcagent_bench.harness.task import Language
 from tests.env_render import BASES, env_spec, rendered
 
@@ -72,7 +74,7 @@ def test_a_model_layer_chain_lists_each_parent_once_before_its_child() -> None:
 
 def test_a_missing_parent_fails_loudly() -> None:
     with pytest.raises(SystemExit, match="extends unknown layer gone"):
-        env_spec.layer_chain(env_spec.Layer(extends=("gone",), env={"A": 1}), "model.x")
+        env_spec.layer_chain(env_spec.Layer(extends=("gone",), config={"agent.workers": 1}), "model.x")
 
 
 def test_an_unknown_model_or_experiment_fails_loudly() -> None:
@@ -126,10 +128,11 @@ def test_a_fortran_base_extends_its_c_base_and_keeps_every_key() -> None:
 def test_a_model_layer_wins_over_the_experiment_and_a_models_entry_over_both() -> None:
     """qwen38pp's layer (via layer.pp) beats an experiment's env; a models entry beats the layer, and a child
     experiment's models entry beats its parent's."""
+    mla = {"inference.engine_env": {"SGLANG_ROCM_FUSED_DECODE_MLA": "7"}}
     spec = spec_of(
-        t={"env": {"SGLANG_ROCM_FUSED_DECODE_MLA": "7"}},
-        u={"env": {"SGLANG_ROCM_FUSED_DECODE_MLA": "7"}, "models": {"qwen38pp": {"INFERENCE_NODES": "9"}}},
-        v={"extends": "u", "models": {"qwen38pp": {"INFERENCE_NODES": "5"}}},
+        t={"config": mla},
+        u={"config": mla, "models": {"qwen38pp": {"inference.nodes": 9}}},
+        v={"extends": "u", "models": {"qwen38pp": {"inference.nodes": 5}}},
     )
     assert env_spec.render("t:qwen38pp", spec)["SGLANG_ROCM_FUSED_DECODE_MLA"] == "0"
     assert env_spec.render("t:qwen38", spec)["SGLANG_ROCM_FUSED_DECODE_MLA"] == "7"
@@ -138,6 +141,8 @@ def test_a_model_layer_wins_over_the_experiment_and_a_models_entry_over_both() -
 
 
 BUDGET_KEYS = ("AGENT_TIMEOUT_SECONDS", "AGENT_MAX_TOKENS", "AGENT_MAX_OUTPUT_TOKENS")
+#: The same budget as config keys.
+BUDGET_CONFIG = ("agent.timeout_s", "agent.max_tokens", "agent.max_output_tokens")
 
 
 @pytest.mark.parametrize("experiment", sorted(env_spec.load_spec()))
@@ -151,94 +156,105 @@ def test_an_experiments_budget_is_the_same_for_every_model(experiment: str) -> N
         assert {key: values[key] for key in BUDGET_KEYS} == {key: track[key] for key in BUDGET_KEYS}, model
 
 
-#: The token limits: one for every experiment, model and hardware, set in common only.
-TOKEN_KEYS = ("AGENT_MAX_TOKENS", "AGENT_MAX_OUTPUT_TOKENS")
+#: The token limits: one for every experiment, model and hardware, defaulted in config.yaml only.
+TOKEN_KEYS = ("agent.max_tokens", "agent.max_output_tokens")
 
 
 def test_no_model_layer_or_models_entry_sets_a_budget() -> None:
-    """The wall clock lives on the experiment only, the token limits on common only: a model-level budget would split
-    a track by model."""
-    assert all(str(env_spec.PROTOCOL.common.get(key, "")).isdigit() for key in TOKEN_KEYS)
-    assert not set(env_spec.PROTOCOL.tuner.env) & set(BUDGET_KEYS), "tuner"
+    """The wall clock lives on the experiment only, the token limits default in config.yaml only: a model-level budget
+    would split a track by model."""
+    assert all(isinstance(config.default_value(key), int) for key in TOKEN_KEYS)
+    assert not set(env_spec.PROTOCOL.tuner.config) & set(BUDGET_CONFIG), "tuner"
     for name, preset in env_spec.PROTOCOL.requests.items():
-        assert not set(preset) & set(BUDGET_KEYS), f"requests.{name}"
+        assert not set(preset.config) & set(BUDGET_CONFIG), f"requests.{name}"
     for name, layer in env_spec.LAYERS.items():
-        assert not set(layer.env) & set(BUDGET_KEYS), f"layer.{name}"
+        assert not set(layer.config) & set(BUDGET_CONFIG), f"layer.{name}"
     for name, model in env_spec.SITE.model.items():
-        assert not set(model.env) & set(BUDGET_KEYS), f"model.{name}"
+        assert not set(model.config) & set(BUDGET_CONFIG), f"model.{name}"
     for name, hardware in env_spec.SITE.hardware.items():
-        entries = [(name, hardware.env), *((f"{name}.models.{m}", e) for m, e in hardware.models.items())]
+        entries = [(name, hardware.config), *((f"{name}.models.{m}", e) for m, e in hardware.models.items())]
         for where, entry in entries:
-            assert not set(entry) & set(BUDGET_KEYS), f"hardware.{where}"
+            assert not set(entry) & set(BUDGET_CONFIG), f"hardware.{where}"
     spec = env_spec.load_spec()
-    overriding = {name for name, experiment in spec.items() if set(experiment.env) & set(TOKEN_KEYS)}
+    overriding = {name for name, experiment in spec.items() if set(experiment.config) & set(TOKEN_KEYS)}
     assert overriding == {"fxlong"}, "experiments that override a token limit"
     for name, experiment in spec.items():
         for model, entry in experiment.models.items():
-            assert not set(entry) & set(BUDGET_KEYS), f"{name}.models.{model}"
+            assert not set(entry) & set(BUDGET_CONFIG), f"{name}.models.{model}"
 
 
 def test_an_experiment_that_overrides_a_token_limit_is_recorded_so() -> None:
     """docs/matched_limits.md, "One way to set a limit": the record names where the limits came from."""
     spec = spec_of(
-        t={"env": {"AGENT_TIMEOUT_SECONDS": "100"}},
-        u={"env": {"AGENT_TIMEOUT_SECONDS": "100", "AGENT_MAX_TOKENS": "1"}},
+        t={"config": {"agent.timeout_s": 100}},
+        u={"config": {"agent.timeout_s": 100, "agent.max_tokens": 1}},
     )
     common, override = env_spec.render("t:qwen38", spec), env_spec.render("u:qwen38", spec)
     assert (common[env_spec.LIMITS_SOURCE_ENV], override[env_spec.LIMITS_SOURCE_ENV]) == ("common", "experiment")
+    assert env_spec.config_of("u:qwen38", spec)[env_spec.LIMITS_SOURCE_KEY] == "experiment"
+
+
+def test_an_experiment_cannot_stamp_the_limits_source_itself() -> None:
+    """The render derives it from the limits, so a table that sets it would record a source the limits do not show."""
+    spec = spec_of(t={"config": {"record.limits_source": "common"}})
+    with pytest.raises(SystemExit, match="stamped by the render"):
+        env_spec.render("t:qwen38", spec)
 
 
 @pytest.mark.parametrize("key", sorted(env_spec.LIMIT_OVERRIDE_KEYS))
 def test_no_table_may_change_an_episodes_limits_after_its_experiment_set_them(key: str) -> None:
-    """Limits are fixed per experiment: a rerun under scaled limits is no setting, in common or an experiment."""
-    with pytest.raises(SystemExit, match="limits are fixed per experiment"):
-        env_spec.env_of({key: "2x"}, "common", protocol=True)
-    with pytest.raises(SystemExit, match="limits are fixed per experiment"):
-        env_spec.load_spec(site_of(f"experiment: {{t: {{env: {{{key}: 2x}}}}}}"))
+    """Limits are fixed per experiment: a rerun under scaled limits is no setting, in any table of a site file."""
+    for table in (f"experiment: {{t: {{config: {{{key}: 2x}}}}}}", f"site: {{{key}: 2x}}"):
+        with pytest.raises(pydantic.ValidationError, match="limits are fixed per experiment"):
+            site_of(table)
 
 
 @pytest.mark.parametrize(
-    ("env", "message"),
+    ("entry", "message"),
     [
-        ({"AGENT_CRASH_RELAUNCH": "retry"}, "resume or fresh"),
-        ({"AGENT_CRASH_ATTEMPTS": "x"}, "a whole number"),
-        ({"AGENT_CRASH_ATTEMPTS": "5"}, "1 to 4"),
-        ({"AGENT_CRASH_ATTEMPTS": "0"}, "1 to 4"),
-        ({"CLAUDE_CODE_MAX_OUTPUT_TOKENS": "32k"}, "a whole number"),
-        ({"AGENT_AUTO_SUBMIT": "always"}, "best_scored or off"),
+        ({"agent.crash_relaunch": "retry"}, "'resume' or 'fresh'"),
+        ({"agent.crash_attempts": "x"}, "valid integer"),
+        ({"agent.crash_attempts": 5}, "less than or equal to 4"),
+        ({"agent.crash_attempts": 0}, "greater than or equal to 1"),
+        ({"agent.claude.max_output_tokens": "32k"}, "valid integer"),
+        ({"agent.auto_submit": "always"}, "'best_scored' or 'off'"),
     ],
 )
-def test_a_run_protocol_value_is_checked_at_render(env: dict[str, str], message: str) -> None:
-    spec = spec_of(t={"env": {"AGENT_TIMEOUT_SECONDS": "100", **env}})
-    with pytest.raises(SystemExit, match=message):
-        env_spec.render("t:qwen38", spec)
+def test_a_run_protocol_value_is_checked_when_the_file_loads(entry: dict[str, object], message: str) -> None:
+    """A wrong type or a value out of range fails naming the key, before any render."""
+    key = next(iter(entry))
+    with pytest.raises(pydantic.ValidationError, match=rf"{re.escape(key)}: .*{message}"):
+        spec_of(t={"config": {"agent.timeout_s": 100, **entry}})
 
 
 def test_a_models_entry_never_sets_a_run_protocol_key() -> None:
-    with pytest.raises(SystemExit, match=r"sets AGENT_MAX_TOKENS: only common"):
-        env_spec.load_spec(site_of("experiment: {a: {models: {qwen38: {AGENT_MAX_TOKENS: 1}}}}"))
+    with pytest.raises(SystemExit, match=r"sets agent.max_tokens: only experiment.<name>.config"):
+        env_spec.load_spec(site_of("experiment: {a: {models: {qwen38: {agent.max_tokens: 1}}}}"))
 
 
 @pytest.mark.parametrize(
-    "key",
+    ("key", "value"),
     [
-        "AGENT_CRASH_RELAUNCH",
-        "AGENT_CRASH_ATTEMPTS",
-        "CLAUDE_CODE_MAX_OUTPUT_TOKENS",
-        "AGENT_AUTO_SUBMIT",
+        ("agent.crash_relaunch", "fresh"),
+        ("agent.crash_attempts", 1),
+        ("agent.claude.max_output_tokens", 1000),
+        ("agent.auto_submit", "off"),
     ],
 )
-def test_a_hardware_or_model_table_never_sets_a_run_protocol_key(monkeypatch: pytest.MonkeyPatch, key: str) -> None:
-    """Only common and experiment.<name>.env set the protocol: a hardware.*, hardware.*.models.* or models.* entry
-    naming one is refused where it is read."""
-    hardware = site_of(f"hardware: {{h: {{env: {{{key}: 1}}}}, s: {{models: {{qwen38: {{{key}: 1}}}}}}}}")
+def test_a_hardware_or_model_table_never_sets_a_run_protocol_key(
+    monkeypatch: pytest.MonkeyPatch, key: str, value: object
+) -> None:
+    """The defaults are config.yaml's and only experiment.<name>.config overrides them: a hardware.*, hardware.*.models.*
+    or models.* entry naming one is refused where it is read."""
+    text = json.dumps(value)
+    hardware = site_of(f"hardware: {{h: {{config: {{{key}: {text}}}}}, s: {{models: {{qwen38: {{{key}: {text}}}}}}}}}")
     monkeypatch.setattr(env_spec, "SITE", hardware)
-    with pytest.raises(SystemExit, match=rf"hardware\.h sets {key}"):
+    with pytest.raises(SystemExit, match=rf"hardware\.h sets {re.escape(key)}"):
         env_spec.hardware_env("h", None)
-    with pytest.raises(SystemExit, match=rf"hardware\.s\.models\.qwen38 sets {key}"):
+    with pytest.raises(SystemExit, match=rf"hardware\.s\.models\.qwen38 sets {re.escape(key)}"):
         env_spec.hardware_env("s", "qwen38")
-    with pytest.raises(SystemExit, match=rf"models\.qwen38 sets {key}"):
-        env_spec.env_of({key: "1"}, "models.qwen38")
+    with pytest.raises(SystemExit, match=rf"models\.qwen38 sets {re.escape(key)}"):
+        env_spec.table_config({key: value}, "models.qwen38")
 
 
 @pytest.mark.parametrize(
@@ -246,7 +262,7 @@ def test_a_hardware_or_model_table_never_sets_a_run_protocol_key(monkeypatch: py
     [
         ("common: {X: 1}", r"experiments\.yaml:\n  common: Extra inputs are not permitted"),
         ("requests: {default: {X: 1}}", r"experiments\.yaml:\n  requests: Extra inputs are not permitted"),
-        ("layer: {served: {env: {X: 1}}}", r"layer: redefines the layers \['served'\] of protocol.yaml"),
+        ("layer: {served: {config: {agent.workers: 1}}}", r"layer: redefines the layers \['served'\] of protocol.yaml"),
     ],
     ids=["common", "requests", "bench-layer"],
 )
@@ -258,12 +274,14 @@ def test_a_site_file_never_redefines_the_bench_protocol(site: str, message: str,
         env_spec.check_site(env_spec.PROTOCOL, yaml_file.load(path, env_spec.TypeAdapter(env_spec.Site)))
 
 
-def test_a_site_key_renders_over_common_and_a_protocol_key_there_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
-    """site sits between common and the experiment, and may not set a run-protocol key."""
-    monkeypatch.setattr(env_spec, "SITE", env_spec.SITE.model_copy(update={"site": {"JUDGE_PORT": 9900}}))
+def test_a_site_key_renders_over_the_defaults_and_a_protocol_key_there_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """site sits between config.yaml and the experiment, and may not set a run-protocol key."""
+    monkeypatch.setattr(env_spec, "SITE", env_spec.SITE.model_copy(update={"site": {"judge.port": 9900}}))
     assert env_spec.render("experiment")["JUDGE_PORT"] == "9900"
-    monkeypatch.setattr(env_spec, "SITE", env_spec.SITE.model_copy(update={"site": {"AGENT_MAX_TOKENS": 1}}))
-    with pytest.raises(SystemExit, match=r"site sets AGENT_MAX_TOKENS"):
+    monkeypatch.setattr(env_spec, "SITE", env_spec.SITE.model_copy(update={"site": {"agent.max_tokens": 1}}))
+    with pytest.raises(SystemExit, match=r"site sets agent.max_tokens"):
         env_spec.render("experiment")
 
 
@@ -271,15 +289,33 @@ def test_a_site_key_renders_over_common_and_a_protocol_key_there_is_refused(monk
     ("text", "field"),
     [
         ("experiment: {experiment: {typo: 1}}", "experiment.experiment.typo"),
-        ("experiment: {experiment: {env: {not-a-key: 1}}}", "experiment.experiment.env.not-a-key"),
-        ("experiment: {experiment: {env: {RATIO: 1.5}}}", "experiment.experiment.env.RATIO"),
+        ("experiment: {experiment: {config: {not-a-key: 1}}}", "experiment.experiment.config: .*not-a-key: no such"),
+        ("experiment: {experiment: {config: {judge.port: 1.5}}}", "experiment.experiment.config: .*judge.port: "),
+        (
+            "experiment: {experiment: {config: {inference.mdoe: pp}}}",
+            "experiment.experiment.config: .*inference.mdoe: ",
+        ),
+        (
+            "experiment: {experiment: {config: {inference.mode: both}}}",
+            "experiment.experiment.config: .*inference.mode: ",
+        ),
+        ("experiment: {experiment: {env: {INFERENCE_MODE: pp}}}", "experiment.experiment.env"),
         ("experiment: {Experiment_X: {env: {}}}", "experiment.Experiment_X"),
         ("model: {m: {name: Only a name}}", "model.m"),
     ],
-    ids=["unknown-field", "bad-key", "float-value", "bad-name", "name-without-checkpoint"],
+    ids=[
+        "unknown-field",
+        "bad-key",
+        "float-value",
+        "misspelled-key",
+        "bad-value",
+        "env-form",
+        "bad-name",
+        "name-without-checkpoint",
+    ],
 )
 def test_the_spec_refuses_what_it_cannot_render_naming_the_field(text: str, field: str, tmp_path: pathlib.Path) -> None:
-    """An env value is text, a whole number, a flag or a list of words: a float has no shell text of its own."""
+    """A config key is a config.yaml leaf and its value the leaf's type; the old `env:` form is no field any more."""
     path = tmp_path / "experiments.yaml"
     path.write_text(text)
     with pytest.raises(yaml_file.YamlFileError, match=rf"experiments\.yaml:\n  {field}"):
@@ -303,13 +339,13 @@ def test_a_name_the_site_does_not_declare_is_refused_naming_the_field(text: str,
 def test_a_ladder_and_server_arguments_export_as_the_double_quoted_words_a_job_sources() -> None:
     """The files hold a list and a plain string: the exported lines are the quoted forms the jobs always read."""
     qwen, pipeline = env_spec.render("experiment:qwen38"), env_spec.render("experiment:qwen38pp")
-    assert qwen["HPCAGENT_BENCH_AGENT_EFFORT_LADDER"] == '"low medium xhigh"'
-    assert pipeline["HPCAGENT_BENCH_AGENT_EFFORT_LADDER"] == '""'
+    assert qwen["HPCAGENT_BENCH_AGENT_EFFORT_LADDER"] == "low,medium,xhigh"
+    assert pipeline["HPCAGENT_BENCH_AGENT_EFFORT_LADDER"] == "", "no ladder is the empty text"
     assert qwen["SGLANG_EXTRA_ARGS"].startswith('"--chat-template ${HPCAGENT_BENCH_REPO}/containers/')
     assert qwen["SGLANG_EXTRA_ARGS"].endswith('--enable-cache-report"')
-    assert env_spec.render("t:qwen38", spec_of(t={"env": {"EMPTY": ""}}))["EMPTY"] == "", (
-        "an empty text is assigned empty"
-    )
+    assert (
+        env_spec.render("t:qwen38", spec_of(t={"models": {"qwen38": {"inference.model": ""}}}))["VLLM_MODEL"] == ""
+    ), "an empty text is assigned empty"
 
 
 def test_a_model_with_a_display_name_takes_its_figure_slot_in_file_order() -> None:
@@ -325,21 +361,69 @@ def test_a_model_with_a_display_name_takes_its_figure_slot_in_file_order() -> No
 
 
 def test_an_env_value_is_written_as_shell_text_once() -> None:
-    """A flag, a number, a list of words, a text with and without whitespace: the exported line reads back as the
-    value."""
+    """A flag, a number, a text with and without whitespace: the exported line reads back as the value."""
     shell = env_spec.shell_text
-    assert [shell(value) for value in (True, False, 40, ("low", "medium"), (), "a b", "plain", "")] == [
+    assert [shell(value) for value in (True, False, 40, "a b", "plain", "")] == [
         "true",
         "false",
         "40",
-        '"low medium"',
-        '""',
         '"a b"',
         "plain",
         "",
     ]
     assert shell('say "hi" now') == '"say \\"hi\\" now"'
     assert shell("--chat-template ${HPCAGENT_BENCH_REPO}/x") == '"--chat-template ${HPCAGENT_BENCH_REPO}/x"'
+
+
+def test_a_config_value_is_written_as_launch_text_once() -> None:
+    """The launcher freezes the transport text into the run file and a script reads the legacy text: a list is comma
+    separated, a map is JSON in single quotes, a whole float has no ``.0``, a flag is true or 1."""
+    transport, legacy = env_spec.transport_text, env_spec.legacy_text
+    assert [transport(value) for value in (None, True, 7200.0, 0.5, ["load", "layout"], [], "a b")] == [
+        "",
+        "true",
+        "7200",
+        "0.5",
+        "load,layout",
+        "",
+        '"a b"',
+    ]
+    assert transport({"A": "1"}) == """'{"A":"1"}'"""
+    assert (legacy(True), legacy(False), legacy(None)) == ("1", "0", "")
+
+
+def test_a_render_stamps_the_config_it_names_and_lands_in_the_run_file(tmp_path: pathlib.Path) -> None:
+    """The map a render names reaches a run file's ``config`` as typed values: the launcher evaluates each transport
+    line as a sourcing shell does (submit.sh setup_run_file) and freezes the result."""
+    from hpcagent_bench import run_file
+
+    lines = tmp_path / "render.env"
+    lines.write_text(env_spec.as_text(env_spec.render("experiment:qwen38pp")))
+    evaluated = subprocess.run(
+        [
+            bash(),
+            "-c",
+            'set +u; while IFS= read -r line; do key="${line%%=*}"; '
+            '[[ "${line}" == *=* && "${key}" =~ ^HPCAGENT_BENCH_[A-Z0-9_]+$ ]] || continue; '
+            'eval "${line}"; printf "%s=%s\\n" "${key}" "${!key}"; done < "$1"',
+            "bash",
+            str(lines),
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    resolved = tmp_path / "resolved.env"
+    resolved.write_text(evaluated)
+    values = run_file.resolved_values(resolved)
+    named = env_spec.config_of("experiment:qwen38pp")
+    assert set(named) <= set(values), sorted(set(named) - set(values))
+    for key, value in named.items():
+        if not (isinstance(value, str) and "${" in value):
+            assert values[key] == value, key
+    assert values["inference.engine_env"]["NCCL_NET_GDR_LEVEL"] == "LOC"
+    assert values["inference.nodes"] == 4
+    assert values["requests.allow"] == []
 
 
 def test_an_experiment_extending_an_unknown_experiment_fails_loudly() -> None:
@@ -428,19 +512,19 @@ def test_the_job_gets_the_snapshot_not_the_setup_env(tmp_path: pathlib.Path) -> 
 
 
 #: vLLM-only knobs: the engine-core handshake deadline vllm.envs reads, which sglang.launch_server never does.
-VLLM_ONLY_KNOBS = ("VLLM_ENGINE_READY_TIMEOUT_S",)
+VLLM_ONLY_KNOBS = ("inference.engine_ready_timeout_s",)
 
 
 @pytest.mark.parametrize("model", sorted(env_spec.SITE.model))
 def test_a_model_layer_sets_no_knob_its_engine_or_readers_ignore(model: str) -> None:
-    """A knob nothing reads implies a deadline that does not exist: a vLLM-only variable on an SGLang model, or a
-    VLLM_READY_TIMEOUT_SECONDS beside the AGENT_READY_TIMEOUT_SECONDS every reader takes first (serve-only.sbatch,
-    the agent driver)."""
-    own = env_spec.SITE.model[model].env
-    rendered_layers: dict[str, str] = {}
+    """A knob nothing reads implies a deadline that does not exist: a vLLM-only key on an SGLang model, or an
+    inference.ready_timeout_s beside the agent.ready_timeout_s every reader takes first (serve-only.sbatch, the agent
+    driver)."""
+    own = env_spec.SITE.model[model].config
+    layered: dict[str, object] = {}
     for where, layer in env_spec.layer_chain(env_spec.SITE.model[model], f"model.{model}"):
-        rendered_layers.update(env_spec.env_of(layer.env, where))
-    if rendered_layers.get("INFERENCE_ENGINE") == "sglang":
+        layered = env_spec.merged(layered, env_spec.table_config(layer.config, where))
+    if layered.get("inference.engine") == "sglang":
         assert not set(VLLM_ONLY_KNOBS) & own.keys()
-    if "AGENT_READY_TIMEOUT_SECONDS" in own:
-        assert "VLLM_READY_TIMEOUT_SECONDS" not in own
+    if "agent.ready_timeout_s" in own:
+        assert "inference.ready_timeout_s" not in own

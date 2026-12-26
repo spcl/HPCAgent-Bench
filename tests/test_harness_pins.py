@@ -12,6 +12,7 @@ import sys
 import tomllib
 
 import pytest
+from hpcagent_agent.driver.harnesses import RUNNERS, TUNER
 
 from hpcagent_bench import paths
 from tests.fresh_module import module_at
@@ -225,3 +226,15 @@ def test_a_setup_may_override_a_runner_interpreter_without_editing_the_driver(na
         os.environ.pop(variable, None)
         if previous is not None:
             os.environ[variable] = previous
+
+
+def test_the_package_a_harness_version_is_read_from_is_locked() -> None:
+    """The driver compares ``agent.harness_version`` with this package's version: a name no lock holds is never
+    installed, so every setup naming a version would be stopped."""
+    for name, harness in RUNNERS.items():
+        if name == TUNER:
+            continue
+        assert harness.version is not None, name
+        lock = HARNESS / "openhands" / "uv.lock" if name == "openhands" else ROOT / "uv.lock"
+        locked = {package["name"] for package in tomllib.loads(lock.read_text(encoding="utf-8"))["package"]}
+        assert harness.version()[-1] in locked, name

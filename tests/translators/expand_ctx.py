@@ -28,4 +28,5 @@ def expand_ctx(
         opmath=False,
         sort_library=False,
         lapack_library=False,
+        counters={},
     )

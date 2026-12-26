@@ -1,3 +1,5 @@
+# Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Joining arrays: hstack, concatenate, stack."""
 
 import ast
@@ -114,9 +116,7 @@ def expand_concatenate(
     """
     prelude: list[ast.stmt] = []
     if args and isinstance(args[0], (ast.Tuple, ast.List)):
-        prelude, elts = materialize_operands(
-            args[0].elts, shape_table, "__cc_", local_dtypes=ctx.local_dtypes, fresh_local_allocs=ctx.fresh_local_allocs
-        )
+        prelude, elts = materialize_operands(args[0].elts, shape_table, "__cc_", ctx)
         args = [ast.Tuple(elts=list(elts), ctx=ast.Load()), *list(args[1:])]
     names, shapes, axis = concat_operands_axis(args, ctx.keywords, shape_table)
     operand_names = named_operands(names, "np.concatenate")  # materialisation above spilled the rest

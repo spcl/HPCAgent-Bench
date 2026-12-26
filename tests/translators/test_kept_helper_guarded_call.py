@@ -26,6 +26,7 @@ def counted(body: str) -> str:
     return f"import numpy as np\n{COUNTING_HELPER}def f(x, cnt, out):\n cnt[0] = 0.0\n for i in range(8):\n{body}\n"
 
 
+@pytest.mark.usefixtures("uninlined_helpers")
 def test_a_value_helper_in_the_second_operand_stays_under_its_guard() -> None:
     c = kept_c_source(
         source(SCALAR_HELPER, "if i > 0 and pos(x[i - 1]) > 1.0:\n   out[i] = 1.0"), ["x"], ["out"], SHAPES
@@ -33,6 +34,7 @@ def test_a_value_helper_in_the_second_operand_stays_under_its_guard() -> None:
     assert re.search(r"i\s*>\s*0\)?\s*&&[^;{]*pos\(", c), c
 
 
+@pytest.mark.usefixtures("uninlined_helpers")
 def test_a_value_helper_in_a_conditional_branch_stays_in_its_branch() -> None:
     c = kept_c_source(source(SCALAR_HELPER, "out[i] = pos(x[i]) if i > 0 else 0.0"), ["x"], ["out"], SHAPES)
     assert re.search(r"\?\s*[^;]*pos\(", c), c
@@ -131,6 +133,7 @@ def test_a_call_in_the_test_of_a_conditional_expression_nested_in_the_first_oper
     assert "__hcall1 = bump(cnt)" in hoisted(src)
 
 
+@pytest.mark.usefixtures("uninlined_helpers")
 @pytest.mark.parametrize(
     "statement",
     [
@@ -145,6 +148,7 @@ def test_a_helper_with_out_parameters_in_a_conditionally_evaluated_position_is_r
         kept_c_source(source(ARRAY_HELPER, statement), ["x"], ["out"], SHAPES)
 
 
+@pytest.mark.usefixtures("uninlined_helpers")
 def test_a_helper_with_out_parameters_in_a_while_condition_is_refused() -> None:
     src = (
         f"import numpy as np\n{ARRAY_HELPER}"
@@ -158,6 +162,7 @@ def test_a_helper_with_out_parameters_in_a_while_condition_is_refused() -> None:
         kept_c_source(src, ["x"], ["out"], SHAPES)
 
 
+@pytest.mark.usefixtures("uninlined_helpers")
 def test_a_helper_with_out_parameters_in_the_first_operand_is_still_lifted() -> None:
     c = kept_c_source(
         source(ARRAY_HELPER, "if np.sum(dbl(x)) > 1.0 and i > 0:\n   out[i] = 1.0"), ["x"], ["out"], SHAPES

@@ -16,7 +16,7 @@ import sys
 #: The line every shell entry point must carry, and the comment that says why it is there.
 GUARD = "ulimit -c 0"
 #: Guard spellings: ``ulimit -c 0``, or ``ulimit -S -c 0`` so the hard limit stays for
-#: :data:`hpcagent_bench.core_dumps.JUDGE`.
+#: :func:`hpcagent_bench.core_dumps.keep_for_judge`.
 GUARDED = re.compile(r"\bulimit\s+(?:-S\s+)?-c\s+0\b")
 #: A launcher may source the ONE floor in site_env.sh (site_dir.sh sources it back) or call it
 #: directly instead of spelling another `ulimit -c` that would destroy the hard limit.

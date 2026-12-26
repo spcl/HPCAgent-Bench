@@ -13,7 +13,7 @@ from matplotlib.text import Annotation
 
 from hpcagent_bench.stats import labels, rules, theme
 
-__all__ = ["RATE_TICKS", "rate_axis", "rate_label", "rate_marks"]
+__all__ = ["RATE_TICKS", "bounds_label", "rate_axis", "rate_label", "rate_marks"]
 
 #: The shared ticks of a rate axis, in percent.
 RATE_TICKS: tuple[float, ...] = (0.0, 25.0, 50.0, 75.0, 100.0)
@@ -24,6 +24,11 @@ def rate_label(fraction: float) -> str:
     if not 0.0 <= fraction <= 1.0:
         raise rules.FigureInputError(f"rate {fraction!r} is outside [0, 1]")
     return f"{fraction * 100.0:.0f}%"
+
+
+def bounds_label(low: float, high: float) -> str:
+    """A rate known only to lie in ``[low, high]`` as a whole-percent label, one number when the two agree."""
+    return rate_label(low) if low == high else f"{rate_label(low).removesuffix('%')}-{rate_label(high)}"
 
 
 def rate_axis(ax: Axes, label: str = "Solved Rate", ticks: Sequence[float] = RATE_TICKS) -> None:

@@ -14,7 +14,8 @@
 # beside (not over) the live image, and run mpi_two_node_check.sbatch under the role's EDF.
 # Usage: ROLE=judge sbatch -A <account> -p mi300 containers/images/published_mpi_check.sbatch
 #        ROLE=judge-cuda sbatch -A <account> -p normal containers/images/published_mpi_check.sbatch
-# Appends one result line per run to $CE_IMAGES/published-check/mpi-two-node.log. Set REPO in fused jobs.
+# Appends one result line per run to $CE_IMAGES/published-check/mpi-two-node.log and keeps the run's output beside it.
+# Set REPO in fused jobs.
 set -uo pipefail
 ulimit -c 0
 export PATH="${HOME}/.local/bin:${PATH}"
@@ -54,9 +55,11 @@ echo "${tag}: registry serves ${served}; ${match}"
 
 # The production EDF with only its image swapped for the pull: the mounts and environment are the ones users get.
 work="$(mktemp -d "${SCRATCH:-/tmp}/published-mpi.XXXXXX")"
+trap 'rm -rf "${work:?}"' EXIT
 sed -E "s|^image = .*|image = \"${out}\"|" "${edf_src}" > "${work}/${edf_name}-published.toml"
 grep -q "^image = \"${out}\"" "${work}/${edf_name}-published.toml" || { echo "EDF ${edf_src} has no image line" >&2; exit 2; }
-EDF="${work}/${edf_name}-published.toml" bash "${here}/mpi_two_node_check.sbatch"
+EDF="${work}/${edf_name}-published.toml" bash "${here}/mpi_two_node_check.sbatch" 2>&1 \
+    | tee "${dir}/${tag}-${SLURM_JOB_ID}.out"
 rc=$?
 verdict=PASS
 (( rc == 0 )) || verdict="FAIL(rc=${rc})"

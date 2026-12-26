@@ -4,6 +4,7 @@
 yield a runnable program; each case skips when its compiler is not installed."""
 
 import pathlib
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -275,3 +276,20 @@ def test_hopper_and_newer_gpus_build_for_their_arch_specific_target() -> None:
     assert sut("sm_100") == "-gencode arch=compute_100a,code=sm_100a"
     assert sut("sm_80") == "-arch=sm_80", "pre-Hopper GPUs have no arch-specific target"
     assert flags.compose_cuda("sm_90").endswith(" -gencode arch=compute_90a,code=sm_90a")
+
+
+# Reproducer: with predictive commoning GCC 12 to 16 lost writes of a loop without conflicts in rare runs,
+# "#pragma omp parallel for simd" over A[i] = 1; A[N + i] = 2, and a correct submission looked like one with a race
+@pytest.mark.parametrize(
+    ("exe", "baseline"),
+    [("gcc", flags.CPU_BASELINE_GCC), ("g++", flags.CPU_BASELINE_GCC), ("gfortran", flags.CPU_BASELINE_GFORTRAN)],
+    ids=["gcc", "g++", "gfortran"],
+)
+def test_a_gcc_build_leaves_out_the_optimization_that_loses_writes(exe: str, baseline: str) -> None:
+    """Asked of the compiler, so a later flag that turns it on again is seen."""
+    if shutil.which(exe) is None:
+        pytest.skip(f"{exe} absent")
+    asked = [exe, *shlex.split(baseline), "-Q", "--help=optimizers"]
+    listed = subprocess.run(asked, capture_output=True, text=True, check=True).stdout
+    state = next(line.split() for line in listed.splitlines() if line.split()[:1] == ["-fpredictive-commoning"])
+    assert state[1] == "[disabled]"

@@ -1,3 +1,5 @@
+# Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Sparse layouts: pick the configuration and expand a logical sparse array into its buffers."""
 
 import ast

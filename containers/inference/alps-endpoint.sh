@@ -1,3 +1,5 @@
+# Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 # shellcheck shell=bash
 # Source from a job on another Alps cluster to use the ACCESS=alps endpoint served by serve-private.sbatch:
 #   source <checkout>/containers/inference/alps-endpoint.sh <beverin run dir>/endpoint.json

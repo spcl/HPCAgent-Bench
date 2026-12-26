@@ -1,3 +1,5 @@
+# Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Shape-expression arithmetic: exact integer simplification and inlined scalar-dimension locals."""
 
 import ast
@@ -43,23 +45,15 @@ def resolve_shape_attr_tokens(tokens: tuple[str, ...], parsed_seed: dict[str, tu
 
 
 def binding_counts(fn: ast.FunctionDef) -> dict[str, int]:
-    """How often each name is bound in ``fn`` (tuple targets unpacked); an augmented assignment
-    counts twice, so an updated name is never single-assignment."""
+    """How often each name is stored or deleted in ``fn``, whatever the binding form (tuple and ``for`` targets,
+    ``with``, comprehension and walrus included). An augmented assignment counts twice, as it reads the name it
+    rebinds, so an updated name is never single-assignment."""
     counts: dict[str, int] = {}
-
-    def count(tgt: ast.expr, inc: int) -> None:
-        if isinstance(tgt, ast.Name):
-            counts[tgt.id] = counts.get(tgt.id, 0) + inc
-        elif isinstance(tgt, (ast.Tuple, ast.List)):
-            for e in tgt.elts:
-                count(e, inc)
-
-    for stmt in walk_nodes(fn):
-        if isinstance(stmt, ast.AugAssign):
-            count(stmt.target, 2)
-        elif isinstance(stmt, ast.Assign):
-            for t in stmt.targets:
-                count(t, 1)
+    for node in walk_nodes(fn):
+        if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+            counts[node.id] = counts.get(node.id, 0) + 1
+        elif isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Name):
+            counts[node.target.id] = counts.get(node.target.id, 0) + 1
     return counts
 
 

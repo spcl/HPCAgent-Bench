@@ -21,7 +21,6 @@ ROLE="${ROLE:?set ROLE to an images.env role}"
 REPO="${REPO:-${SLURM_SUBMIT_DIR:?submit from the checkout root or set REPO}}"
 # shellcheck source=build_common.sh
 source "${REPO}/containers/images/build_common.sh"
-# shellcheck source=../../helpers/scripts/cache_env.sh
 # HPCAGENT_BENCH_DATA_ROOTS for selfcontained_check.py; export here because ce_render_edf runs in a subshell.
 # shellcheck source=../../helpers/scripts/cache_env.sh
 source "${REPO}/helpers/scripts/cache_env.sh"
@@ -32,7 +31,7 @@ PLATFORM="$(ce_image "${ROLE}" platform)"
 PARTITION="${SLURM_JOB_PARTITION:-$(ce_image "${ROLE}" partition || echo -)}"
 preload=""
 [[ ",$(ce_image "${ROLE}" flags || true)," =~ ,preload=([^,]+), ]] && preload="${BASH_REMATCH[1]}"
-# An agent role also gets the checkout's pins over the image's, as container_runtime.sh agent_ro_binds does.
+# An agent role also gets the checkout's pins over the image's, as launch/container.py agent_binds does.
 case "${PROFILE}" in
     *agent*) agent_mount=("${REPO}/agent:/opt/hpcagent-bench-agent"
                           "${REPO}/uv.lock:/opt/hpcagent-bench/uv.lock"
@@ -45,8 +44,10 @@ esac
 step=(srun --nodes=1 --ntasks=1 "--cpus-per-task=${SLURM_CPUS_PER_TASK:-${SLURM_CPUS_ON_NODE:-1}}")
 EDF="${SCRATCH}/.tmp/verify-${SLURM_JOB_ID:-$$}-${ROLE}.toml"
 mkdir -p "$(dirname "${EDF}")"
+# The probes are read from the checkout, which may lie outside every data root the template mounts.
 # Probes run from `/`, so a `dace` directory in a CWD cannot shadow the image's own.
 ce_render_edf "$(ce_image "${ROLE}" template)" "${IMAGE}" "${PARTITION}" "${preload}" "${agent_mount[@]}" \
+    "${REPO}:${REPO}" \
     | sed -e 's|^workdir = .*|workdir = "/"|' > "${EDF}"
 trap 'rm -f "${EDF}"' EXIT
 
@@ -142,7 +143,10 @@ fi
 tools_rc=0
 if [[ ${#agent_mount[@]} -gt 0 ]]; then
     echo "=== tools: the checkout's agent and judge tools load in this image ==="
-    "${step[@]}" --environment="${EDF}" python3 "${REPO}/containers/images/tools_launch_check.py" \
+    # A launch always names the plugin folders: the bound agent tree carries none.
+    manifests=("${REPO}"/plugins/*/plugin.yaml)
+    HPCAGENT_BENCH_PLUGIN_DIRS="$(IFS=:; echo "${manifests[*]%/plugin.yaml}")" \
+        "${step[@]}" --environment="${EDF}" python3 "${REPO}/containers/images/tools_launch_check.py" \
         --agent-dir /opt/hpcagent-bench-agent \
         --judge-web-search "${REPO}/hpcagent_bench/harness/judge_web_search.py" || tools_rc=$?
 fi

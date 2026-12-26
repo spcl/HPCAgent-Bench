@@ -3,6 +3,7 @@
 """Consumers of the kernel speedups figure: the exclusion rules, the pairing rule, and the tables."""
 
 import dataclasses
+import json
 import logging
 import math
 import pathlib
@@ -11,7 +12,7 @@ import pandas as pd
 import pytest
 from PIL import Image
 
-from hpcagent_bench.stats import canon, palette, rules, setup_names, style, summary
+from hpcagent_bench.stats import canon, palette, rules, setup_names, style, summary, theme
 from hpcagent_bench.stats.figures import kernel_speedups, per_kernel
 
 
@@ -423,7 +424,7 @@ def test_figure_prints_at_text_width_and_names_its_summary_statistic(llr40_canon
     kernel_ticks = [label.get_text() for label in fig.axes[0].get_xticklabels()]
     tick_length = fig.axes[0].xaxis.get_major_ticks()[0].tick1line.get_markersize()
     annotations = [text.get_text() for text in fig.axes[0].texts]
-    assert width == pytest.approx(style.DOUBLE_COLUMN_WIDTH)
+    assert width == pytest.approx(theme.double_column_width())
     assert height < 2.6
     assert "1x" in labels
     assert fig.axes[0].get_ylabel() == "Speedup over Numba"
@@ -562,8 +563,9 @@ def test_a_kernel_numba_did_not_verify_is_timed_against_the_fallback() -> None:
     assert row.numerator_ms["k2"] == pytest.approx(40.0)
     assert row.excluded == "1 over cc_autopar"
     unfilled = kernel_speedups.canon_kernel_row(frame, "dace_cpu_canon", ("k1", "k2"))
-    assert unfilled.ratios["k2"] == 1.0
-    assert unfilled.delivered["k2"] is False
+    # solved without a baseline time: no ratio, and no 1x placeholder that calls it unsolved
+    assert set(unfilled.ratios) == set(unfilled.delivered) == {"k1"}
+    assert unfilled.no_baseline == frozenset({"k2"})
 
 
 def test_the_fallback_never_replaces_a_numba_time() -> None:
@@ -631,3 +633,92 @@ def test_a_complete_row_stays_quiet_about_unsolved(llr40_observations: pd.DataFr
     """Every fixture setup solves every kernel it ran: no note, exactly as before the count existed."""
     row = kernel_speedups.agent_kernel_row(llr40_observations, "llr40-qwen38-c-cpf-src", "qwen38", "cpf-src", TAG40)
     assert row.excluded == "none"
+
+
+def test_a_kernel_without_a_baseline_time_is_named_and_not_crossed_as_unsolved() -> None:
+    """Pluto solved k2 and numba did not: k2 has no ratio, and the key and the note say why. Only k3, which Pluto itself
+    failed, gets the cross and a row with ``solved`` False."""
+    frame = canon_table(
+        [("numba", "k1", 100.0), ("numba", "k3", 100.0), ("pluto", "k1", 50.0), ("pluto", "k2", 50.0)]
+    )  # fmt: skip
+    row = kernel_speedups.canon_kernel_row(frame, "pluto", TAG40)
+    assert row.ratios == {"k1": pytest.approx(2.0), "k3": 1.0}
+    assert row.excluded == "no baseline time for k2"
+    table = kernel_speedups.table([row]).set_index("kernel")
+    assert table["solved"].to_dict() == {"k1": True, "k3": False}
+    metrics = kernel_speedups.kernel_metrics([row], TAG40)
+    assert [cell.kernel for cell in metrics[0].cells] == ["k1", "k3"]
+    keyed = [handle.get_label() for handle in kernel_speedups.legend_handles([row], metrics)]
+    assert keyed == ["Pluto", "No Baseline Time (No Mark): k2", style.NOT_DELIVERED_LABEL]
+
+
+# A kernel's interval is one of the ratio drawn beside it.
+
+
+def timed_runs(ratio: float) -> str:
+    """One input's five runs a side, native 100 to 140 and the baseline ``ratio`` times that, as a final grade keeps
+    them."""
+    native = [100.0, 110.0, 120.0, 130.0, 140.0]
+    return json.dumps([[native, [ratio * run for run in native]]])
+
+
+def slot_row(slot: int, speedup: float, episode: str = "", ts: int = 100, kernel: str = "k1") -> dict[str, object]:
+    """Slot ``slot``'s credited answer of ``speedup`` on ``kernel``, its timed runs kept."""
+    return {
+        **episode_row("llr40-qwen38-c", kernel, speedup),
+        "episode_id": episode or f"s{slot}",
+        "slot": slot,
+        "ts_ms": ts,
+        "grade_cell_reps": timed_runs(speedup),
+    }
+
+
+def agent_row(rows: list[dict[str, object]], tag: tuple[str, ...] = ("k1",)) -> kernel_speedups.Row:
+    return kernel_speedups.agent_kernel_row(pd.DataFrame(rows), "llr40-qwen38-c", "qwen38", "", tag)
+
+
+def test_the_timed_runs_of_one_slot_never_bound_the_median_of_two() -> None:
+    """Slots at 2x and 8x draw 5x. The 2x slot's runs gave an interval around 2; two slots carry none."""
+    alone = agent_row([slot_row(1, 2.0)])
+    assert alone.ratios["k1"] == pytest.approx(2.0)
+    assert alone.ratios_low["k1"] < 2.0 < alone.ratios_high["k1"]
+    both = agent_row([slot_row(1, 2.0), slot_row(2, 8.0)])
+    assert both.ratios["k1"] == pytest.approx(5.0)
+    assert math.isnan(both.ratios_low["k1"]) and math.isnan(both.ratios_high["k1"])
+    assert both.replicates == {}
+
+
+def test_the_interval_of_seven_slots_holds_their_median() -> None:
+    """Four slots at 1x and three at 10x: the median 1 is drawn, and the geomean's interval was [1.39, 7.20]."""
+    row = agent_row([slot_row(slot, speedup) for slot, speedup in enumerate((1.0,) * 4 + (10.0,) * 3, start=1)])
+    assert row.ratios["k1"] == pytest.approx(1.0)
+    assert (row.ratios_low["k1"], row.ratios_high["k1"]) == pytest.approx((1.0, 10.0))
+
+
+def test_a_superseded_run_of_a_slot_is_not_in_the_interval() -> None:
+    """Six slots from 2.0x to 2.05x, each run once before at 20x: the first runs entered the interval, [3.58, 11.30]."""
+    now = [slot_row(slot, 2.0 + 0.01 * (slot - 1)) for slot in range(1, 7)]
+    before = [slot_row(slot, 20.0, episode=f"old{slot}", ts=1) for slot in range(1, 7)]
+    row = agent_row(before + now)
+    assert row.ratios["k1"] == pytest.approx(2.025)
+    assert 2.0 <= row.ratios_low["k1"] <= 2.025 <= row.ratios_high["k1"] <= 2.05
+
+
+def test_the_summary_table_states_the_interval_the_summary_slot_draws() -> None:
+    """Six kernels at 2x whose runs scatter: the slot draws the runs' noise, the table said [2, 2]."""
+    rows = [slot_row(1, 2.0, episode=kernel, kernel=kernel) for kernel in TAG_TOKENS]
+    row = agent_row(rows, TAG_TOKENS)
+    drawn = per_kernel.summary_geomean(kernel_speedups.kernel_metrics([row], TAG_TOKENS)[0].cells)
+    table = kernel_speedups.summary_table([row]).iloc[0]
+    assert (table["geomean"], table["geomean_low"], table["geomean_high"]) == pytest.approx(drawn)
+    assert drawn[1] < 1.95 and drawn[2] > 2.05
+
+
+def test_a_run_infrastructure_ended_for_good_is_noted_apart_from_the_unsolved_ones() -> None:
+    """k1 is solved, the agent gave up on k2, and an outage took k3's last attempt: one unsolved and one unknown."""
+    rows = [slot_row(1, 2.0, episode="k1"), {**token_row("llr40-qwen38-c", "k1", 10.0), "episode_id": "k1"}]
+    rows += [
+        {**token_row("llr40-qwen38-c", kernel, 10.0), "slot": 1, "episode_cause": cause}
+        for kernel, cause in (("k2", "agent"), ("k3", "relaunch_limit"))
+    ]
+    assert agent_row(rows, TAG40).excluded == "unsolved runs omitted (N=1); runs of unknown outcome omitted (N=1)"

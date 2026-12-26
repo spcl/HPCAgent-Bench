@@ -12,6 +12,7 @@ import pytest
 from hpcagent_agent import knowledge
 from hpcagent_agent import run_config as run_config_module
 from hpcagent_agent.driver import driver_env, driver_prompt, driver_records, driver_sandbox
+from hpcagent_agent.episode_record import KnowledgeRecord
 from hpcagent_agent.tools import knowledge_read, knowledge_search, mcp_server, registry
 
 from hpcagent_bench import study_tags
@@ -244,7 +245,7 @@ def test_the_tools_answer_from_the_setups_base_and_log_what_they_returned(
         "content_hash": knowledge.content_hash(base_dir),
         **totals,
     }
-    assert episodes.KnowledgeRecord.model_validate(record).content_hash == record["content_hash"]
+    assert KnowledgeRecord.model_validate(record).content_hash == record["content_hash"]
 
 
 def test_the_tools_say_so_when_the_run_has_no_base_or_a_broken_one(
@@ -323,11 +324,11 @@ def test_the_episode_record_names_the_base_and_the_ingest_model_reads_it(
     monkeypatch: pytest.MonkeyPatch,
     run_config: RunConfig,
 ) -> None:
-    run_file = run_config({knowledge.CONFIG_KEY: str(base_dir)})
+    run_config({knowledge.CONFIG_KEY: str(base_dir)})
     workdir = tmp_path / "worker"
     workdir.mkdir()
     declared = driver_prompt.mcp_setup_env(workdir)
-    assert declared[run_config_module.RUN_ENV] == str(run_file)
+    assert declared[run_config_module.RUN_ENV] == str(workdir / driver_records.WORKER_RUN_NAME)
     assert declared[knowledge.USAGE_ENV] == str(workdir / driver_records.KNOWLEDGE_USAGE_NAME)
     knowledge.log_usage("knowledge_search", 120, declared)
     network = driver_sandbox.open_worker_network(workdir, {"judge": "http://j0:8800"})
@@ -343,7 +344,7 @@ def test_the_episode_record_names_the_base_and_the_ingest_model_reads_it(
     )
     record = episodes.read_record(workdir / "tokens.json")
     assert record is not None, "the ingest model refuses the record the driver writes"
-    assert record.knowledge == episodes.KnowledgeRecord(
+    assert record.knowledge == KnowledgeRecord(
         name="sample-isa",
         version="1.0",
         licence="CC0-1.0",

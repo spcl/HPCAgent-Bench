@@ -8,6 +8,7 @@ degraded. CPU freezes the weights into the graph; Inductor caches are archived p
 import argparse
 import dataclasses
 import enum
+import errno
 import functools
 import importlib
 import json
@@ -225,21 +226,30 @@ class CacheLayer:
         self.work.mkdir(parents=True, exist_ok=True)
         marker = self.work / SEEDED_MARKER
         with locked(self.work.with_name(self.work.name + LOCK_SUFFIX)):
-            state = self.archive_state()
-            if not state or (marker.is_file() and marker.read_text(encoding="ascii") == state):
-                return
-            with tarfile.open(self.archive) as tar:
-                for entry in tar:
-                    member = tarfile.data_filter(entry, str(self.work))
-                    dest = self.work / member.name
-                    if member.isdir():
-                        dest.mkdir(parents=True, exist_ok=True)
-                    elif member.isfile() and not dest.exists():
-                        source = tar.extractfile(member)
-                        assert source is not None, "a regular member has a body"
-                        with replacing(dest, member.mode & 0o777) as tmp, tmp.open("wb") as out:
-                            shutil.copyfileobj(source, out)
-            marker.write_text(state, encoding="ascii")
+            while (state := self.archive_state()) and not (
+                marker.is_file() and marker.read_text(encoding="ascii") == state
+            ):
+                try:
+                    self.extract()
+                except OSError as exc:
+                    if exc.errno != errno.ESTALE:
+                        raise
+                    continue  # another node published a new archive over the one being read: read that one
+                marker.write_text(state, encoding="ascii")
+
+    def extract(self) -> None:
+        """The archive's files the working directory lacks, each whole under its final name."""
+        with tarfile.open(self.archive) as tar:
+            for entry in tar:
+                member = tarfile.data_filter(entry, str(self.work))
+                dest = self.work / member.name
+                if member.isdir():
+                    dest.mkdir(parents=True, exist_ok=True)
+                elif member.isfile() and not dest.exists():
+                    source = tar.extractfile(member)
+                    assert source is not None, "a regular member has a body"
+                    with replacing(dest, member.mode & 0o777) as tmp, tmp.open("wb") as out:
+                        shutil.copyfileobj(source, out)
 
     def publish(self) -> None:
         """Write the working directory as the key's archive (after merging a newer one in), atomically."""

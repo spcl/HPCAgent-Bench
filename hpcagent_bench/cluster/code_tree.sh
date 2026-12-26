@@ -60,7 +60,7 @@ freeze_code_tree() {
             frozen_submodules "${checkout}" "${tree}" >&2 || exit 2
             # Ignore the caller's venv; copy instead of hardlinking (many hardlinks break capstor).
             (cd -- "${tree}" && env -u VIRTUAL_ENV UV_PROJECT_ENVIRONMENT="${tree}/.venv" UV_LINK_MODE=copy \
-                uv sync --frozen -q) >&2 \
+                uv sync --frozen --extra dace-extended -q) >&2 \
                 || exit 2
         fi
         touch -- "${tree}/${CODE_TREE_MARKER}"

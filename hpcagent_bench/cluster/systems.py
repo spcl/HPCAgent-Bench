@@ -18,6 +18,7 @@ own.
 import argparse
 import os
 import pathlib
+import re
 import shlex
 import string
 import subprocess
@@ -30,6 +31,7 @@ import yaml
 from hpcagent_agent import yaml_file
 
 from hpcagent_bench import paths
+from hpcagent_bench.launch.site import DEFAULT_NICE
 
 __all__ = [
     "DEFAULT_NICE",
@@ -113,8 +115,6 @@ RESOURCE_EXTRAS = frozenset({"agent_memory_gb", "agent_cpus", "container_memory"
 #: expand), the login host and ssh jump of a laptop tunnel, the interface a private endpoint binds. A job reads each
 #: from its environment, so ``job submit`` exports them and the experiment submitter pins them into the setup env.
 SITE_EXTRAS = frozenset({"fast_scratch", "login_host", "ssh_jump", "bind_iface"})
-#: The Slurm --nice every job gets unless the experiment file or the environment names one.
-DEFAULT_NICE = "100"
 PACKAGED = pathlib.Path(__file__).with_name("systems.yaml")
 SYSTEMS_FILE = "HPCAGENT_BENCH_SYSTEMS_FILE"
 
@@ -170,6 +170,17 @@ class SystemEntry(pydantic.BaseModel):
     ssh_jump: Value | None = None
     bind_iface: Value | None = None
 
+    @pydantic.model_validator(mode="after")
+    def one_of_each_pair(self) -> "SystemEntry":
+        """An entry names one field of each of :data:`PAIRS`, and whole hours."""
+        named = self.given()
+        for pair in PAIRS:
+            if all(field in named for field in pair):
+                raise ValueError(f"set only one of {', '.join(pair)}")
+        if self.max_time_hours is not None and not re.fullmatch(r"[1-9][0-9]*", self.max_time_hours):
+            raise ValueError(f"max_time_hours: a whole number of hours above 0, got {self.max_time_hours!r}")
+        return self
+
     def given(self) -> dict[str, str]:
         """The values the entry sets, by field name."""
         return self.model_dump(exclude_none=True)
@@ -180,13 +191,15 @@ SYSTEMS_ADAPTER: pydantic.TypeAdapter[dict[str, SystemEntry]] = pydantic.TypeAda
 
 
 def load_systems(environ: Mapping[str, str]) -> dict[str, SystemEntry]:
-    """The packaged systems, then the file named by ``$HPCAGENT_BENCH_SYSTEMS_FILE`` over them."""
-    systems = SYSTEMS_ADAPTER.validate_python(yaml.load(PACKAGED.read_text(encoding="utf-8"), SystemsLoader) or {})
+    """The packaged systems, then the file named by ``$HPCAGENT_BENCH_SYSTEMS_FILE`` over them.
+
+    :raises yaml_file.YamlFileError: a file breaks the schema, naming the file and the field.
+    """
+    systems = yaml_file.load(PACKAGED, SYSTEMS_ADAPTER, SystemsLoader)
     extra = environ.get(SYSTEMS_FILE)
     if extra:
-        systems |= SYSTEMS_ADAPTER.validate_python(
-            yaml.load(pathlib.Path(extra).read_text(encoding="utf-8"), SystemsLoader) or {}
-        )
+        site = yaml_file.load(pathlib.Path(extra), SYSTEMS_ADAPTER, SystemsLoader)
+        return systems | site
     return systems
 
 
@@ -303,6 +316,8 @@ def resolve(
         if field not in values:
             option, variable = FIELDS[field]
             raise SystemExit(f"job submit: no {field.replace('_', ' ')}: pass {option} or set ${variable}")
+    if "account" in required and values["account"] == "root":
+        raise SystemExit("job submit: account root is not a project account: set scheduler.account")
     extras = {extra: str(flags.get(extra) or environ.get(EXTRAS[extra][1]) or entry.get(extra, "")) for extra in EXTRAS}
     extras["fast_scratch"] = string.Template(extras["fast_scratch"]).safe_substitute(environ)
     return Resolved(name, values, extras)
@@ -400,7 +415,11 @@ def main(argv: Sequence[str]) -> int:
     if args.dry_run:
         return 0
     return (
-        refuse_unready(paths.repo_root()) or subprocess.run(command, check=False, env=os.environ | exports).returncode
+        refuse_unready(paths.repo_root())
+        # A job script runs under this interpreter: Slurm runs a copy of it, whose own path names no checkout.
+        or subprocess.run(
+            command, check=False, env=os.environ | exports | {"HPCAGENT_BENCH_HOST_PYTHON": sys.executable}
+        ).returncode
     )
 
 

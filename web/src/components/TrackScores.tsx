@@ -3,6 +3,7 @@
 import { lazy, Suspense, type KeyboardEvent, useMemo, useRef, useState } from "react";
 import { MODELS, WEIGHT_PRESETS } from "../content";
 import {
+  solvedCount,
   weightedScoreTokens,
   weightedTokens,
   type ExportScore,
@@ -81,7 +82,7 @@ function ParetoView({
           speedup: tm.geomean_speedup,
           ciLow: tm.ci_low ?? tm.geomean_speedup,
           ciHigh: tm.ci_high ?? tm.geomean_speedup,
-          solved: Math.round(tm.success_rate * tm.kernels),
+          solved: solvedCount(tm.solved, tm.unknown),
           kernels: tm.kernels,
         };
       })
@@ -104,7 +105,7 @@ function ParetoView({
               speedup: s.geomean,
               ciLow: s.ci_low,
               ciHigh: s.ci_high,
-              solved: s.solved,
+              solved: solvedCount(s.solved, s.unknown),
               kernels: s.kernels,
             };
           })
@@ -821,7 +822,7 @@ export function TrackScores({ data }: { data: LeaderboardData }) {
                         }
                         const cost = weightedTokens(tm, activeWeights);
                         const isBest = Math.abs(tm.geomean_speedup - maxSpeedByTrack[track.id]) < 1e-6;
-                        const solved = Math.round(tm.success_rate * tm.kernels);
+                        const solved = solvedCount(tm.solved, tm.unknown);
                         return (
                           <td key={track.id} className={`border-l border-stone-100 px-5 py-4 ${isBest ? "score-best-cell" : ""}`}>
                             <div className="flex items-baseline justify-between gap-3">

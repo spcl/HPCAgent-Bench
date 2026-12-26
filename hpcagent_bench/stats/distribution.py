@@ -12,6 +12,7 @@ import dataclasses
 import enum
 import math
 from collections.abc import Sequence
+from typing import Literal
 
 import numpy as np
 from matplotlib.axes import Axes
@@ -23,7 +24,6 @@ __all__ = [
     "BodyOutcome",
     "ComparisonMode",
     "bar",
-    "baseline_line",
     "body_outcome",
     "box_with_dots",
     "grid",
@@ -191,28 +191,17 @@ def interval_marker(
 
 def unity_line(ax: Axes, axis: str = "y") -> object:
     """The dashed 1x reference every speed-up axis needs (PLOTTING.md section 4)."""
-    return _reference(ax, 1.0, axis)
-
-
-def baseline_line(ax: Axes, value: float, axis: str = "y") -> object:
-    """A dashed reference at an arbitrary ``value``."""
-    if not math.isfinite(value):
-        raise rules.FigureInputError(f"reference line value {value!r} is not finite")
-    return _reference(ax, value, axis)
-
-
-def _reference(ax: Axes, value: float, axis: str) -> object:
-    style = {"color": theme.chrome().reference, "linestyle": "--", "linewidth": 0.8, "zorder": 0}
+    ink = theme.chrome().reference
     match axis:
         case "y":
-            return ax.axhline(value, **style)
+            return ax.axhline(1.0, color=ink, linestyle="--", linewidth=0.8, zorder=0)
         case "x":
-            return ax.axvline(value, **style)
+            return ax.axvline(1.0, color=ink, linestyle="--", linewidth=0.8, zorder=0)
         case _:
             raise ValueError(f"reference axis {axis!r} is not x or y")
 
 
-def grid(ax: Axes, which: str = "major", axis: str = "both") -> None:
+def grid(ax: Axes, which: str = "major", axis: Literal["both", "x", "y"] = "both") -> None:
     """Light major/minor ruling behind the data (PLOTTING.md section 5)."""
     chrome = theme.chrome()
     if which == "major":

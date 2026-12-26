@@ -14,7 +14,10 @@ import pathlib
 import uuid
 from collections.abc import Iterator
 
-__all__ = ["append_line", "file_sha256", "json_digest", "replacing", "sha256_hex", "write_atomic"]
+from hpcagent_agent.records import drop_torn_tail
+from hpcagent_agent.regular_file import opened_regular
+
+__all__ = ["append_line", "file_sha256", "json_digest", "read_regular", "replacing", "sha256_hex", "write_atomic"]
 
 
 def sha256_hex(data: bytes) -> str:
@@ -26,6 +29,12 @@ def file_sha256(path: pathlib.Path) -> str:
     """The sha256 of ``path``'s bytes, read in blocks."""
     with path.open("rb") as handle:
         return hashlib.file_digest(handle, "sha256").hexdigest()
+
+
+def read_regular(path: pathlib.Path) -> bytes:
+    """The bytes of regular file ``path`` (:func:`hpcagent_agent.regular_file.opened_regular`)."""
+    with opened_regular(path) as handle:
+        return handle.read()
 
 
 def json_digest(value: object) -> str:
@@ -59,11 +68,10 @@ def write_atomic(path: pathlib.Path, data: bytes, mode: int | None = None) -> No
 
 def append_line(path: pathlib.Path, line: str) -> None:
     """Append ``line`` and a newline to ``path``, flushed to disk; a torn last line (a process killed mid-write) is
-    ended first, so the new line stays readable. The caller serializes writers."""
+    dropped first (:func:`hpcagent_agent.records.drop_torn_tail`). The caller serializes writers."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a+b") as handle:
-        size = handle.seek(0, os.SEEK_END)
-        torn = size > 0 and os.pread(handle.fileno(), 1, size - 1) != b"\n"
-        handle.write((b"\n" if torn else b"") + line.encode("utf-8") + b"\n")
+    drop_torn_tail(path)
+    with path.open("ab") as handle:
+        handle.write(line.encode("utf-8") + b"\n")
         handle.flush()
         os.fsync(handle.fileno())

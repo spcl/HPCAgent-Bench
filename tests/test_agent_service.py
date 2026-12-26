@@ -12,6 +12,7 @@ from http.server import ThreadingHTTPServer
 from typing import Any
 
 import pytest
+from hpcagent_agent import judge_key
 
 from hpcagent_bench import languages, languages_build
 from hpcagent_bench.categories import InputMode, Language, Oracle, Preset, SourceMode
@@ -37,8 +38,9 @@ RANK = 0  # the rank _server() runs at; every request must name it
 
 
 def get(port: int, path: str) -> tuple[int, dict[str, Any]]:
+    req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", headers=judge_key.upstream_headers())
     try:
-        with urllib.request.urlopen(f"http://127.0.0.1:{port}{path}", timeout=120) as r:
+        with urllib.request.urlopen(req, timeout=120) as r:
             return r.status, json.loads(r.read())
     except urllib.error.HTTPError as refused:
         raise error_with_body(refused) from None
@@ -48,7 +50,7 @@ def post(port: int, path: str, body: dict[str, Any]) -> tuple[int, dict[str, Any
     req = urllib.request.Request(
         f"http://127.0.0.1:{port}{path}",
         data=json.dumps(body).encode(),
-        headers={"Content-Type": "application/json"},
+        headers={"Content-Type": "application/json", **judge_key.upstream_headers()},
         method="POST",
     )
     try:
@@ -83,7 +85,9 @@ def test_post_refuses_an_unreadable_content_length_before_reading(declared: str,
     srv, port = server(ServiceConfig())
     try:
         with socket.create_connection(("127.0.0.1", port), timeout=30) as sock:
-            sock.sendall(f"POST /submit HTTP/1.1\r\nHost: judge\r\nContent-Length: {declared}\r\n\r\n".encode())
+            credential = f"{judge_key.UPSTREAM_HEADER}: {judge_key.upstream_headers()[judge_key.UPSTREAM_HEADER]}\r\n"
+            head = f"POST /submit HTTP/1.1\r\nHost: judge\r\n{credential}Content-Length: {declared}\r\n\r\n"
+            sock.sendall(head.encode())
             answer = b""
             while chunk := sock.recv(65536):  # EOF: the judge closed the connection (a timeout fails the test)
                 answer += chunk

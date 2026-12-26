@@ -1,3 +1,5 @@
+# Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Write one kernel's C / C++ / Pluto / PPCG files (target ``c``, ``polly``, ``pluto``; ``c_omp`` / ``cpp_omp`` with
 ``parallel``)."""
 
@@ -7,7 +9,7 @@ from hpcagent_bench.translators.numpyto_c.bindings import emit_binding, emit_plu
 from hpcagent_bench.translators.numpyto_c.emit import emit_c, emit_c_omp, emit_cpp, emit_cpp_omp, emit_pluto
 from hpcagent_bench.translators.numpyto_common.emit_helpers.request import EmitRequest, native_names, with_precision
 from hpcagent_bench.translators.numpyto_common.emit_io import write_generated
-from hpcagent_bench.translators.numpyto_common.frontend import parse_kernel, without_kept_helpers
+from hpcagent_bench.translators.numpyto_common.frontend import parse_kernel
 from hpcagent_bench.translators.numpyto_common.ir import KernelIR
 from hpcagent_bench.translators.numpyto_common.lib_nodes.blas import BLAS_PRECISIONS
 from hpcagent_bench.translators.numpyto_common.lowering import lower
@@ -62,19 +64,6 @@ def write_c_family(request: EmitRequest) -> str:
     # Pluto optimises the contraction itself, so it gets the loop-lowered matmul: a library call is opaque to the scop.
     pluto_kir = pluto_lowered(request, request.bench_info)
     write_generated(out / f"{base}_pluto_input.c", emit_pluto(pluto_kir, fn_name=sym), line_comment="// ", source=src)
-    # A kept helper that takes an array runs on the host under ppcg, which has moved every array to the device; ppcg
-    # reads a twin with the helpers inlined instead.
-    ppcg_input = out / f"{base}_ppcg_input.c"
-    if any(helper.arrays for helper in pluto_kir.helpers):
-        with without_kept_helpers():
-            write_generated(
-                ppcg_input,
-                emit_pluto(pluto_lowered(request, request.bench_info), fn_name=sym),
-                line_comment="// ",
-                source=src,
-            )
-    else:
-        ppcg_input.unlink(missing_ok=True)
     # Pluto's VLA-param signature reorders args (symbols first), so it needs its own binding.
     emit_pluto_binding(pluto_kir, out / f"{base}_pluto_binding.json", base_name=base, symbol=sym)
     return "ok"

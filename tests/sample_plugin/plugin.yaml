@@ -5,7 +5,7 @@
 # tests/test_plugin_stability.py installs and checks it; it must keep working without any edit to this repository.
 name: sample
 description: "Stability fixture: one packet, one agent tool, one MCP server."
-api: 1
+api: 2
 
 packets:
   sample:

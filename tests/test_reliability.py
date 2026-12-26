@@ -163,3 +163,24 @@ def test_a_comparison_over_an_owed_cell_is_refused() -> None:
     runs = population_answers.designed_runs(stub.stub_observations())
     with pytest.raises(reliability.OwedRunsError):
         reliability.compare_setups(runs, stub.OWED_CELL[0], stub.SETUPS[0])
+
+
+def test_a_run_of_unknown_outcome_turns_the_solve_rate_into_bounds_and_refuses_a_test() -> None:
+    """Ten solved, five unsolved and five unknown runs: the rate lies between 10/20 and 15/20, so its interval runs from
+    the low end of the first (0.272) to the high end of the second (0.913), without a point or a scored median."""
+    state = population_answers.RunState
+    states = [state.SOLVED] * 10 + [state.UNSOLVED] * 5 + [state.UNKNOWN] * 5
+    runs = pd.DataFrame(
+        {
+            "setup": "a",
+            "kernel": "k0",
+            population_answers.RUN_STATE_COLUMN: states,
+            "speedup": [2.0] * 10 + [1.0] * 5 + [math.nan] * 5,
+        }
+    )
+    (row,) = reliability.reliability_table(reliability.cell_reliability(runs)).to_dict("records")
+    assert (row["runs"], row["solved"], row["unknown"]) == (20, 10, 5)
+    assert math.isnan(row["solve_rate"]) and math.isnan(row["scored_median"])
+    assert (row["solve_rate_low"], row["solve_rate_high"]) == pytest.approx((0.271958, 0.913427), abs=1e-5)
+    with pytest.raises(rules.FigureInputError, match=r"a/k0: 5 run\(s\) of unknown outcome"):
+        reliability.compare_setups(pd.concat([runs, runs.assign(setup="b")]), "a", "b")

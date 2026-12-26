@@ -7,7 +7,7 @@ an image, so deleting the directory costs time, never correctness.
       generated/       emitted reference lowerings (numpyto_* output)
       packs/           one manifest per prepared job
 
-`hpcagent_bench/cluster/prepare_job.sh` writes both (`run_cluster.sh` calls it first in each setup); nothing else
+`hpcagent_bench/launch/prepare.py` writes both (`run_cluster.sh` calls it first in each setup); nothing else
 should. `generated/` is deliberately not image-keyed: a lowering is text derived from
 `<module>_numpy.py` and its filename carries that source's sha256, so an edited kernel misses rather
 than serving stale code.
@@ -22,11 +22,10 @@ default `${SCRATCH}/.hpcagentbench-cache` (`helpers/scripts/cache_env.sh`), as `
 - **`jit/` is keyed by image; never flatten it.** Artefacts are compiled against one ROCm/aiter
   build, and a mismatched `.so` fails late or silently.
 - **Node-local write layer.** Engines compiling into the same shared files on NFS hit
-  `Stale file handle`, so `hpcagent_bench/cluster/jit_cache_layer.sh` seeds a node-local copy
+  `Stale file handle`, so `hpcagent_bench/launch/inference_node.py` seeds a node-local copy
   (`${TMPDIR:-/tmp}/hpcagent-bench-jit-<job>-<rank>`), the engine compiles there, and new entries are
-  published back add-only once `/health` answers and every
-  `HPCAGENT_BENCH_JIT_PUBLISH_INTERVAL_SECONDS` (1800). `HPCAGENT_BENCH_JIT_LOCAL=0` writes the shared
-  tree directly. `AITER_JIT_DIR` is seeded from the image and writes the shared tree.
+  published back add-only once `/health` answers and every `inference.jit_publish_interval_s` (1800).
+  `inference.jit_local: false` writes the shared tree directly. `AITER_JIT_DIR` is seeded from the image and writes the shared tree.
 - **Inode quota.** Agent triton/XDG caches go to a per-worker temp dir
   (`driver_sandbox.worker_cache_root()`), task reference files are hard-linked into `shared/tasks/`,
   and `dace_numeric` builds under `${JIT_CACHE_ROOT}/dace_numeric`.

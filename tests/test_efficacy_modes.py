@@ -56,7 +56,7 @@ def test_the_band_prints_tokens_in_thousands_or_millions(tokens: float, text: st
 
 
 @pytest.mark.parametrize(
-    "base", [efficacy_layout.DEFAULT_CONFIG, efficacy_layout.PAPER_CONFIG], ids=["author", "print"]
+    "base", [efficacy_layout.default_config(), efficacy_layout.paper_config()], ids=["author", "print"]
 )
 def test_relative_mode_draws_one_mark_per_column_and_the_baseline_band(
     tmp_path: pathlib.Path, base: efficacy_layout.FigureConfig
@@ -86,7 +86,7 @@ def test_a_relative_cost_under_a_violin_body_is_refused() -> None:
     row = dataclasses.replace(row, treated=dataclasses.replace(row.treated, y_samples=(1.0, 2.0, 3.0)))
     unused_fig, ax = plt.subplots()
     config = dataclasses.replace(
-        efficacy_layout.DEFAULT_CONFIG,
+        efficacy_layout.default_config(),
         comparison=distribution.ComparisonMode.RELATIVE,
         body=distribution.Body.VIOLIN,
     )

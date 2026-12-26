@@ -5,12 +5,14 @@ pipeline, and only the columns needing spcl/dace@extended ask for it."""
 
 import dataclasses
 import pathlib
+import time
 import types
 from typing import Any, ClassVar
 
+import numpy as np
 import pytest
 
-from hpcagent_bench import cli_commands, modules
+from hpcagent_bench import cli, cli_commands, modules
 from hpcagent_bench.columns import FRAMEWORKS
 from hpcagent_bench.frameworks.dace_framework import (
     DACE_PIPELINES,
@@ -174,8 +176,9 @@ def test_cmd_run_framework_summarize_maps_to_the_0_1_2_contract(
 
     monkeypatch.setattr(record_identity, "aggregate", lambda *a, **k: 0)
 
-    def verdict(db: str, run: str | None = None) -> int:
-        return cli_commands.cmd_run_framework(types.SimpleNamespace(summarize=[db], canon_run=run))
+    def verdict(db: pathlib.Path, *options: str) -> int:
+        args = cli.build_parser().parse_args(["run-framework", "--summarize", str(db), *options])
+        return cli_commands.cmd_run_framework(args)
 
     empty = tmp_path / "empty.db"
     assert verdict(empty) == 2
@@ -185,7 +188,7 @@ def test_cmd_run_framework_summarize_maps_to_the_0_1_2_contract(
     canon_db.record(one_crash, [canon_row(), canon_row(kernel="k2", status="crash", error="signal 11")])
     assert verdict(one_crash) == 1
     assert "CRASHES" in capsys.readouterr().out
-    assert verdict(one_crash, run="another") == 2
+    assert verdict(one_crash, "--canon-run", "another") == 2
 
     all_green = tmp_path / "all-green.db"
     canon_db.record(all_green, [canon_row()])
@@ -267,19 +270,16 @@ def test_codegen_configs_keep_their_distinct_identities() -> None:
     assert CLASSIC_CODEGEN == (
         (("compiler", "cpu", "implementation"), "legacy"),
         (("compiler", "cuda", "implementation"), "legacy"),
-        (("compiler", "emit_tree_reductions"), False),
         (("compiler", "cpu", "explicit_copy"), False),
     )
     assert PARALLEL_CODEGEN == (
         (("compiler", "cpu", "implementation"), "legacy"),
         (("compiler", "cuda", "implementation"), "experimental"),
-        (("compiler", "emit_tree_reductions"), False),
         (("compiler", "cpu", "explicit_copy"), False),
     )
     assert READABLE_CODEGEN == (
         (("compiler", "cpu", "implementation"), "experimental_readable"),
         (("compiler", "cuda", "implementation"), "experimental"),
-        (("compiler", "emit_tree_reductions"), True),
         (("compiler", "cpu", "explicit_copy"), True),
     )
     assert len({CLASSIC_CODEGEN, PARALLEL_CODEGEN, READABLE_CODEGEN}) == 3
@@ -422,6 +422,32 @@ def test_an_instrumented_run_with_no_timing_report_is_refused(monkeypatch: pytes
     timer = types.SimpleNamespace(t0=0.0, program=TimedCompiledSDFG(None, sdfg, "no_report"))
     with pytest.raises(RuntimeError, match="no_report: the instrumented run wrote no DaCe timing report"):
         framework.stop_timer(timer)  # type: ignore[arg-type]
+
+
+def test_a_compiled_program_yields_dace_s_own_time(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The timer is part of the generated code, so a program must be instrumented before it is compiled: set later,
+    every timed run ended without a report."""
+    dace = pytest.importorskip("dace")
+    from hpcagent_bench.frameworks.dace_framework import DaceFramework, TimedCompiledSDFG, timed_compile
+
+    sdfg = dace.SDFG("timed_program")
+    sdfg.add_array("a", [8], dace.float64)
+    state = sdfg.add_state()
+    state.add_mapped_tasklet("fill", {"i": "0:8"}, {}, "out = 2.0", {"out": dace.Memlet("a[i]")}, external_edges=True)
+    sdfg.build_folder = str(tmp_path / "build")
+    monkeypatch.setattr(DaceFramework, "synchronize_device", lambda self: None)
+    framework = DaceFramework.__new__(DaceFramework)
+    program = TimedCompiledSDFG(timed_compile(sdfg), sdfg, "timed_program")
+
+    timer = framework.create_timer(program)
+    timer.t0 = time.perf_counter()
+    out = np.zeros(8)
+    program(a=out)
+    result = framework.stop_timer(timer)
+
+    assert (out == 2.0).all()
+    assert result.native is not None
+    assert 0.0 <= result.native <= result.python
 
 
 def test_every_codegen_key_is_a_key_the_installed_dace_declares() -> None:

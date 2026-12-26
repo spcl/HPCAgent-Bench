@@ -6,7 +6,7 @@ heterogeneous allocation:
 
 | Job | Partition | What it runs | Writes / reads |
 |---|---|---|---|
-| `serve-only.sbatch ACCESS=alps` | mi300 | the experiment's own serving (`run_cluster.sh --vllm-node`), keyed | writes `$SCRATCH/inference-server/<jobid>/endpoint.json` |
+| `serve-only.sbatch ACCESS=alps` | mi300 | the experiment's own serving (`launch/engine.py`), keyed | writes `$SCRATCH/inference-server/<jobid>/endpoint.json` |
 | the setup (`submit.sh`, `INFERENCE_SOURCE=endpoint`) | mi200 | agents and judge, no inference node | reads that `endpoint.json` |
 
 Why not a heterogeneous Slurm job: every launcher here (`services.sbatch`, `run_cluster.sh`, `setup_nodes.sh`, the

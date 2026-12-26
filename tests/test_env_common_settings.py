@@ -3,12 +3,11 @@
 """What is COMMON to every model lives in the launcher, and what is per-model lives in its base (experiments.yaml)."""
 
 import re
-import subprocess
-import sys
 
 import pytest
 
 from hpcagent_bench import paths
+from hpcagent_bench.cluster import env_spec
 from tests.env_render import BASES, rendered
 
 REPO = paths.ROOT
@@ -17,21 +16,22 @@ LAUNCHER = CLUSTER_DIR / "run_cluster.sh"
 
 #: Settings that are the same for every model and every harness: the launcher owns them, and a .env that repeats one is
 #: how two setups end up on different values.
-COMMON_VARS = (
-    "API_TIMEOUT_MS",
-    "CLAUDE_BYTE_STREAM_IDLE_TIMEOUT_MS",
-    "CLAUDE_STREAM_IDLE_TIMEOUT_MS",
-    "API_FORCE_IDLE_TIMEOUT",
+COMMON_KEYS = (
+    "agent.claude.api_timeout_ms",
+    "agent.claude.byte_stream_idle_timeout_ms",
+    "agent.claude.stream_idle_timeout_ms",
 )
+#: A script-side name of the same family with no config key.
+COMMON_VARS = ("API_FORCE_IDLE_TIMEOUT",)
 
 #: The rungs each model's server accepts, lowest first, whether that server is a local SGLang/vLLM job or a hosted
 #: provider API.
 LADDERS = {
-    "qwen38": "low medium xhigh",
-    "oss120b": "low medium high",
+    "qwen38": "low,medium,xhigh",
+    "oss120b": "low,medium,high",
     "qwen38pp": "",
-    "oss120bhosted": "low medium high xhigh max",
-    "oss120bgateway": "low medium high xhigh max",
+    "oss120bhosted": "low,medium,high,xhigh,max",
+    "oss120bgateway": "low,medium,high,xhigh,max",
 }
 
 #: The experiment base of every model (experiments.yaml ``experiment:<model>``).
@@ -67,8 +67,14 @@ def test_the_launcher_carries_every_base_env() -> None:
 
 
 @pytest.mark.parametrize("path", BASE_ENVS)
+@pytest.mark.parametrize("key", COMMON_KEYS)
+def test_a_base_env_sets_none_of_the_common_client_settings(path: str, key: str) -> None:
+    assert key not in env_spec.config_of(path), f"{path} repeats the launcher's {key}"
+
+
+@pytest.mark.parametrize("path", BASE_ENVS)
 @pytest.mark.parametrize("name", COMMON_VARS)
-def test_a_base_env_sets_none_of_the_common_client_settings(path: str, name: str) -> None:
+def test_a_base_env_sets_none_of_the_common_script_settings(path: str, name: str) -> None:
     assert name not in env_values(path), f"{path} repeats the launcher's {name}"
 
 
@@ -89,35 +95,3 @@ def test_a_base_env_declares_the_ladder_its_server_accepts_and_no_rung(path: str
     values = env_values(path)
     assert "HPCAGENT_BENCH_AGENT_EFFORT" not in values, f"{path} spells a rung the launcher resolves"
     assert values.get("HPCAGENT_BENCH_AGENT_EFFORT_LADDER") == LADDERS[path.removeprefix("experiment:")]
-
-
-def test_every_cli_idle_wall_resolves_to_the_one_derived_value() -> None:
-    """Run the launcher's own idle-timeout export lines: the SSE-event watchdog must land on the same number as the
-    byte watchdog, and Bun's fetch socket timeout must be switched off (the CLI reads "0" as falsy and then passes
-    ``timeout: false`` to fetch)."""
-    names = ("CLAUDE_BYTE_STREAM_IDLE_TIMEOUT_MS", "CLAUDE_STREAM_IDLE_TIMEOUT_MS", "API_FORCE_IDLE_TIMEOUT")
-    launcher = LAUNCHER.read_text(encoding="utf-8").splitlines()
-    first = next(i for i, line in enumerate(launcher) if f'"${{{names[0]}:-}}"' in line)
-    last = next(i for i, line in enumerate(launcher) if line.strip().startswith(f"export {names[-1]}="))
-    lines = [line.strip() for line in launcher[first : last + 1]]
-    assert all(any(line.startswith(f"export {name}") for line in lines) for name in names), lines
-    script = "\n".join([*lines, *(f'echo "{name}=${{{name}}}"' for name in names)])
-    done = subprocess.run(
-        ["bash", "-c", script],
-        env={
-            "PATH": "/usr/bin:/bin",
-            "SCRIPT_DIR": str(CLUSTER_DIR),
-            "HPCAGENT_BENCH_IMAGE_PYTHON": sys.executable,  # the interpreter the image's launch hook names
-            "CONTEXT_LENGTH": "262144",
-            "AGENTS_PER_NODE": "40",
-        },
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    resolved = dict(line.split("=", 1) for line in done.stdout.split())
-    assert resolved == {
-        "CLAUDE_BYTE_STREAM_IDLE_TIMEOUT_MS": "1800000",
-        "CLAUDE_STREAM_IDLE_TIMEOUT_MS": "1800000",
-        "API_FORCE_IDLE_TIMEOUT": "0",
-    }

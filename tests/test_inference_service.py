@@ -7,6 +7,8 @@ import http.server
 import json
 import os
 import pathlib
+import subprocess
+import sys
 import threading
 import types
 from collections.abc import Callable, Iterator
@@ -14,11 +16,13 @@ from typing import ClassVar
 
 import pydantic
 import pytest
+import yaml
+from hpcagent_agent import node
 from hpcagent_agent.harness import runner_common as runner_common_module
 
 from hpcagent_bench import config, paths
 from hpcagent_bench.harness.agent import anthropic_usage, http_chat_json
-from tests.conftest import RunFileWriter
+from tests.conftest import RunFileWriter, write_run_file
 from tests.env_render import rendered
 from tests.fresh_module import fresh
 
@@ -51,6 +55,12 @@ def runner_common_fixture() -> types.ModuleType:
     return runner_common_module
 
 
+@pytest.fixture(name="miniswe")
+def miniswe_fixture(run_config: RunFileWriter) -> None:
+    """The job's run file names the mini-SWE runner, which speaks the OpenAI wire format itself."""
+    run_config({"agent.harness": "miniswe"})
+
+
 def openai_setup(**overrides: str) -> dict[str, str]:
     """An OpenAI-shaped service setup's environment, as its ``.env`` sets it."""
     setup = {
@@ -63,7 +73,6 @@ def openai_setup(**overrides: str) -> dict[str, str]:
         "INFERENCE_SERVICE_API": "openai",
         "INFERENCE_SERVICE_AUTH": "bearer",
         "INFERENCE_SERVICE_KEY_ENV": "OPENAI_API_KEY",
-        "HPCAGENT_BENCH_AGENT_HARNESS": "miniswe",
         "OPENAI_API_KEY": SECRET,
     }
     setup.update(overrides)
@@ -82,7 +91,6 @@ def anthropic_setup(**overrides: str) -> dict[str, str]:
         "INFERENCE_SERVICE_API": "anthropic",
         "INFERENCE_SERVICE_AUTH": "x-api-key",
         "INFERENCE_SERVICE_KEY_ENV": "ANTHROPIC_API_KEY",
-        "HPCAGENT_BENCH_AGENT_HARNESS": "claude",
         "ANTHROPIC_API_KEY": SECRET,
     }
     setup.update(overrides)
@@ -101,7 +109,6 @@ def muse_setup(**overrides: str) -> dict[str, str]:
         "INFERENCE_SERVICE_API": "anthropic",
         "INFERENCE_SERVICE_AUTH": "bearer",
         "INFERENCE_SERVICE_KEY_ENV": "GATEWAY_API_KEY",
-        "HPCAGENT_BENCH_AGENT_HARNESS": "claude",
         "GATEWAY_API_KEY": SECRET,
     }
     setup.update(overrides)
@@ -120,6 +127,7 @@ def test_a_setup_that_names_no_source_still_starts_its_own_server(service: types
         service.source({"INFERENCE_SOURCE": "hosted"})
 
 
+@pytest.mark.usefixtures("miniswe")
 def test_a_service_setup_points_every_consumer_at_the_service(service: types.ModuleType) -> None:
     """The launcher composes ONE endpoint triple; the service block has to land in that triple or the agent driver,
     the runners and the claude CLI would each need their own knob."""
@@ -167,7 +175,6 @@ def test_a_key_serves_one_slot_only(service: types.ModuleType, names: str, value
     """Two slots on one key halve neither its load nor its rate limit; the setup is refused, the value unnamed."""
     setup = openai_setup(
         INFERENCE_SERVICE_KEY_ENV=names,
-        HPCAGENT_BENCH_AGENT_HARNESS="claude",
         RESEARCH_KEY=values[0],
         RESEARCH_KEY_0=values[1],
     )
@@ -188,19 +195,33 @@ def test_a_key_serves_one_slot_only(service: types.ModuleType, names: str, value
     ],
 )
 def test_a_service_refuses_a_harness_that_speaks_the_other_wire_shape(
-    service: types.ModuleType, setup: Callable[..., dict[str, str]], harness: str
+    service: types.ModuleType, run_config: RunFileWriter, setup: Callable[..., dict[str, str]], harness: str
 ) -> None:
+    run_config({"agent.harness": harness})
     with pytest.raises(SystemExit, match=harness):
-        service.from_environ(setup(HPCAGENT_BENCH_AGENT_HARNESS=harness))
+        service.from_environ(setup())
 
 
-def test_meta_serves_both_shapes_so_the_setup_chooses(service: types.ModuleType) -> None:
+def test_the_exporting_step_reads_the_harness_the_launcher_shell_no_longer_exports(
+    tmp_path: pathlib.Path,
+) -> None:
+    """# Reproducer: run_cluster.sh evals its run file as ``declare -r +x``, which takes the setup's harness out of
+    the environment, so a mini-SWE setup on an OpenAI service was proxied as a claude one."""
+    run = write_run_file({"agent.harness": "miniswe"})
+    script = (
+        f'eval "$({sys.executable} -m hpcagent_bench.run_file shell {run})"\n'
+        f"{sys.executable} {CLUSTER_DIR / 'inference_service.py'} --export\n"
+    )
+    env = {**os.environ, **openai_setup(), "HPCAGENT_BENCH_AGENT_HARNESS": "miniswe", config.RUN_ENV: str(run)}
+    done = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=True, env=env)
+    assert "INFERENCE_SERVICE_PROXIES=0\n" in done.stdout
+
+
+def test_meta_serves_both_shapes_so_the_setup_chooses(service: types.ModuleType, run_config: RunFileWriter) -> None:
     """Muse Spark answers on both surfaces; the setup's declared shape is what picks one."""
     assert service.from_environ(muse_setup()).api == service.Api.ANTHROPIC
-    assert (
-        service.from_environ(muse_setup(INFERENCE_SERVICE_API="openai", HPCAGENT_BENCH_AGENT_HARNESS="miniswe")).api
-        == service.Api.OPENAI
-    )
+    run_config({"agent.harness": "miniswe"})
+    assert service.from_environ(muse_setup(INFERENCE_SERVICE_API="openai")).api == service.Api.OPENAI
 
 
 def test_a_first_party_anthropic_service_authenticates_with_x_api_key_alone(service: types.ModuleType) -> None:
@@ -229,6 +250,7 @@ def test_the_shell_block_is_shell_safe_and_holds_no_key(service: types.ModuleTyp
     assert injected == "VLLM_SERVED_MODEL='a; rm -rf $HOME'"
 
 
+@pytest.mark.usefixtures("miniswe")
 def test_a_tls_service_under_a_closed_agent_network_is_refused_at_launch_with_the_override(
     service: types.ModuleType,
     monkeypatch: pytest.MonkeyPatch,
@@ -417,6 +439,7 @@ class FakeUsage(pydantic.BaseModel):
     cache_creation_input_tokens: int
 
 
+@pytest.mark.usefixtures("miniswe")
 def test_an_openai_service_setup_sends_its_key_and_its_model(
     service: types.ModuleType, runner_common: types.ModuleType, fake_openai: tuple[str, type[FakeOpenAIService]]
 ) -> None:
@@ -523,11 +546,11 @@ def test_a_service_setup_never_leaks_its_key_into_the_staged_setup_env() -> None
     text = rendered("experiment:oss120bgateway")
     assert "GATEWAY_API_KEY=" not in text.replace("INFERENCE_SERVICE_KEY_ENV=GATEWAY_API_KEY", "")
     # The LiteLLM proxy config outlives the job, so it names the variable for LiteLLM to read, never its value.
-    script = (paths.ROOT / "hpcagent_bench" / "cluster" / "run_cluster.sh").read_text(encoding="utf-8")
-    assert "api_key: ${VLLM_API_KEY" not in script, "the proxy config would hold the key literally"
-    assert "os.environ/VLLM_API_KEY" in script
+    config = yaml.safe_load(node.replica_config("alias", "served", ["http://n0:8000/v1"], keyed=True))
+    assert config["model_list"][0]["litellm_params"]["api_key"] == "os.environ/VLLM_API_KEY"
 
 
+@pytest.mark.usefixtures("miniswe")
 def test_an_unreachable_service_fails_loudly(service: types.ModuleType) -> None:
     """A closed port must raise rather than return an empty body an agent would treat as a reply."""
     setup = openai_setup(INFERENCE_SERVICE_BASE_URL="http://127.0.0.1:1/v1")
@@ -619,6 +642,7 @@ def test_an_empty_pool_is_refused(service: types.ModuleType, tmp_path: pathlib.P
             service.pool_servers(tmp_path, "openai/gpt-oss-120b")
 
 
+@pytest.mark.usefixtures("miniswe")
 @pytest.mark.parametrize(("refusals", "refused"), [((429, 503), False), ((401,), True)])
 def test_a_throttled_service_is_asked_again_and_a_refused_key_ends_the_launch(
     service: types.ModuleType, refusals: tuple[int, ...], refused: bool

@@ -50,11 +50,11 @@ def write_kernel(src: str) -> Iterator[tuple[pathlib.Path, pathlib.Path]]:
 
 def test_a_scalar_result_read_as_an_extent_is_inlined() -> None:
     with write_kernel(SIZED) as (npy, bench_info):
-        source = emit_dace(parse_kernel(npy, bench_info, keep_helpers=False))
+        source = emit_dace(parse_kernel(npy, bench_info))
     assert "def out_len" not in source
 
 
 def test_a_scalar_parameter_read_in_a_slice_bound_is_inlined() -> None:
     with write_kernel(SLICED) as (npy, bench_info):
-        source = emit_dace(parse_kernel(npy, bench_info, keep_helpers=False))
+        source = emit_dace(parse_kernel(npy, bench_info))
     assert "def cut" not in source

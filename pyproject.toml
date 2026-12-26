@@ -36,7 +36,7 @@ classifiers = [
 ]
 
 # Library module-level imports only; per-platform frameworks live in the extras and numba is core
-# (the default LLR/SciComp baseline). dace-extended and dace-relayout come from PyPI;
+# (the default LLR/SciComp baseline). DaCe is the dace-extended extra; it and dace-relayout come from PyPI;
 # helpers/scripts/pins.sh --bump raises their bounds. hpcagent-agent is a workspace member with a
 # release-managed floor, never an exact pin.
 dependencies = [
@@ -68,9 +68,8 @@ dependencies = [
     "threadpoolctl",
     # zstd for the result and episode archives (support/zst.py): the standard library's compression.zstd from 3.14.
     "backports.zstd; python_version < '3.14'",
-    "dace-extended>=1.1.13",
     # The request schema (requests: startup + operations) and its lowering: relayout, published as dace-relayout.
-    "dace-relayout>=0.5.0",
+    "dace-relayout>=0.7.0",
     # Released with the bench; a floor that helpers/scripts/release.sh raises to each release (no exact pins between our packages).
     "hpcagent-agent>=1.2.0",
     # The grading stack, judge, HF export and agent clients every framework set shares.
@@ -128,14 +127,16 @@ hpcagent-bench-install-apptainer = "hpcagent_bench.containers:install_apptainer_
 # One of cpu / amdgpu / nvgpu is a complete install: core deps, that hardware's framework set and
 # dev tools. Harbor is its own group below because rich>=14.1 conflicts with judge-proxy.
 [project.optional-dependencies]
+# DaCe extended, which every verb needs (dace_guard.py). An extra, so that a package beside the bench can choose its DaCe.
+dace-extended = ["dace-extended>=1.2.0", "dace-relayout[dace-extended]>=0.7.0"]
 # The framework sets differ in torch and jax, triton and cupy; [tool.uv.sources] picks each one's wheel index.
 # cpu: PyTorch's CPU index, jax's CPU jaxlib, triton for its CPU interpreter.
-cpu = ["hpcagent_bench[dev]", "torch", "jax", "triton"]
+cpu = ["hpcagent_bench[dace-extended,dev]", "torch", "jax", "triton"]
 # amdgpu: ROCm 7.2 wheels from repo.radeon.com. torch is the lightweight build linking /opt/rocm
 # (a bundled libamdhip64/librccl clashes with HIP agent libraries). x86_64 only; jax is pinned
 # to 3.12 by AMD's wheels, and cupy builds from the sdist with CUPY_INSTALL_USE_HIP=1.
 amdgpu = [
-    "hpcagent_bench[dev]",
+    "hpcagent_bench[dace-extended,dev]",
     "torch ; platform_machine == 'x86_64'",
     "triton ; platform_machine == 'x86_64' and python_version < '3.14'",
     "jax ; platform_machine == 'x86_64' and python_version == '3.12'",
@@ -148,11 +149,13 @@ amdgpu = [
 ]
 # nvgpu: CUDA 13 wheels from PyTorch/jax/cupy, PyPI triton and cuTile. TileLang's z3<4.15.5 pin
 # lives in its own image venv (containers/images/lib/tilelang).
-nvgpu = ["hpcagent_bench[dev]", "torch", "jax[cuda13]", "cupy-cuda13x", "triton", "cuda-tile"]
-# The Sphinx build of docs/ (`sphinx-build -W -b html docs docs/_build`).
-docs = ["sphinx", "myst-parser", "sphinx-rtd-theme"]
+nvgpu = ["hpcagent_bench[dace-extended,dev]", "torch", "jax[cuda13]", "cupy-cuda13x", "triton", "cuda-tile"]
+# The Sphinx build of docs/ (`sphinx-build -W -b html docs docs/_build`); autodoc imports the package.
+docs = ["hpcagent_bench[dace-extended]", "sphinx", "myst-parser", "sphinx-rtd-theme"]
 # Tests and formatters, also part of every framework set so the suite runs inside each image.
 dev = [
+    # The suite and the type check import dace.
+    "hpcagent_bench[dace-extended]",
     # pytest 9.2's TestReport NodeId `_id` is not marshalable by pytest-forked 1.7.5. Lift the ceiling when
     # pytest-forked releases pytest-dev/pytest-forked PR #112 (issue #113).
     "pytest<9.2",

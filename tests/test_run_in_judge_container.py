@@ -17,8 +17,8 @@ REPO_ROOT = paths.ROOT
 SCRIPT = REPO_ROOT / "hpcagent_bench/cluster/run_cluster.sh"
 SCRIPT_TEXT = SCRIPT.read_text()
 
-SEAM = REPO_ROOT / "hpcagent_bench/cluster/container_runtime.sh"
-RUN_IN_JUDGE_CONTAINER_RE = re.compile(r"^run_in_judge_container\(\) \{$.*?^\}$", re.MULTILINE | re.DOTALL)
+#: The batch shell's functions a judge-container step goes through.
+FUNCTIONS = ("host_python", "wrap_step", "run_in_judge_container")
 
 MULTILINE_EDF = """image = "docker://example/hpcagent-bench:latest"
 workdir = "/workspace"
@@ -32,9 +32,12 @@ FI_PROVIDER = "cxi"
 
 
 def function_text() -> str:
-    match = RUN_IN_JUDGE_CONTAINER_RE.search(SCRIPT_TEXT)
-    assert match, f"run_in_judge_container() not found in {SCRIPT} -- the tests below run its shipped text"
-    return f". {shlex.quote(str(SEAM))}\n{match.group(0)}"
+    texts = []
+    for name in FUNCTIONS:
+        match = re.search(rf"^{name}\(\) \{{$.*?^\}}$", SCRIPT_TEXT, re.MULTILINE | re.DOTALL)
+        assert match, f"{name}() not found in {SCRIPT} -- the tests below run its shipped text"
+        texts.append(match.group(0))
+    return "\n".join(texts)
 
 
 def write_edf(edf_dir: pathlib.Path, name: str, body: str) -> None:
@@ -66,9 +69,10 @@ def run_in_judge_container(
         "SHARED_MOUNT": "/shared",
         "HPCAGENT_BENCH_REPO": str(REPO_ROOT),
         "SCRIPT_DIR": str(REPO_ROOT / "hpcagent_bench" / "cluster"),
-        "AGENT_PAYLOAD_MOUNT": "/opt/hpcagent-bench-agent",
         "AGENT_LAUNCH_DIR": str(tmp_path / "run/.agent-launch"),
-        "CONTAINER_MOUNTS": "",
+        # run_cluster.sh sets these defaults before any step is wrapped.
+        "CONTAINER_RUNTIME": "ce",
+        "BENCH_IMAGE": "",
         "GENERATED_CACHE_HOST": str(tmp_path / "run/generated"),
         "GENERATED_CACHE_MOUNT": "/opt/generated",
         # site_dir.sh exports these in a job: a judge role binds the site directory and reads plugins through Python.
@@ -158,7 +162,7 @@ def test_unknown_container_runtime_fails_loudly(
 
 
 def test_apptainer_runtime_binds_the_repo_and_wraps_the_image(tmp_path: pathlib.Path) -> None:
-    """A second CONTAINER_RUNTIME, to pin that the seam reuses role_mounts rather than a ce-only path. role_mounts's
+    """A second CONTAINER_RUNTIME, to pin that the seam reuses role_mounts rather than a ce-only path. Its
     default case (label matches neither agent*/vllm*/judge*) gives exactly HPCAGENT_BENCH_REPO + RUN_ROOT."""
     env = {
         "CONTAINER_RUNTIME": "apptainer",

@@ -230,7 +230,7 @@ class AgentRootfs(Coded):
     """``isolation.agent_rootfs``: the writability of the agent container's root filesystem (its preinstalled
     libraries). ``writable``, the default, is today's behaviour on every runtime but ``ce`` (whose agent EDF is
     read-only already); ``read-only`` starts the other runtimes' agent rootfs read-only too, with the agent's
-    scratch dirs mounted writable on top (hpcagent_bench/cluster/container_runtime.sh)."""
+    scratch dirs mounted writable on top (hpcagent_bench/launch/container.py)."""
 
     SEPARATOR = enum.nonmember("-")
 
