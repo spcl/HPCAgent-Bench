@@ -17,6 +17,7 @@ import time
 import uuid
 from collections.abc import Iterator, Mapping, Sequence
 
+import filelock
 import pydantic
 
 from hpcagent_bench import experiments, run_layout
@@ -240,20 +241,24 @@ def read_index(folder: pathlib.Path) -> list[ArchivedRun]:
 
 
 def index_archive(archive: pathlib.Path) -> list[ArchivedRun]:
-    """Index runs in ``archive`` beside it; returns found runs."""
-    earlier = read_index(archive.parent)
-    given = {entry.member: entry.run_uid for entry in earlier if entry.archive == archive.name}
-    found = [
-        ArchivedRun(
-            run_uid=record.run_uid if record is not None else given.get(member) or uuid.uuid4().hex,
-            archive=archive.name,
-            member=member,
-        )
-        for member, record in archived_records(archive)
-    ]
-    kept = [entry for entry in earlier if entry.archive != archive.name]
-    lines = "".join(entry.model_dump_json() + "\n" for entry in (*kept, *found))
-    write_atomic(archive.parent / ARCHIVE_INDEX, lines.encode())
+    """Index runs in ``archive`` beside it; returns found runs. The index is read and replaced under a lock, so two
+    archives indexed at once into one folder keep each other's lines."""
+    records = list(archived_records(archive))
+    index = archive.parent / ARCHIVE_INDEX
+    with filelock.FileLock(index.with_name(index.name + ".lock")):
+        earlier = read_index(archive.parent)
+        given = {entry.member: entry.run_uid for entry in earlier if entry.archive == archive.name}
+        found = [
+            ArchivedRun(
+                run_uid=record.run_uid if record is not None else given.get(member) or uuid.uuid4().hex,
+                archive=archive.name,
+                member=member,
+            )
+            for member, record in records
+        ]
+        kept = [entry for entry in earlier if entry.archive != archive.name]
+        lines = "".join(entry.model_dump_json() + "\n" for entry in (*kept, *found))
+        write_atomic(index, lines.encode())
     return found
 
 

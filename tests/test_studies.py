@@ -13,6 +13,7 @@ import pytest
 
 from hpcagent_bench import manifest_schema, run_layout, spec
 from hpcagent_bench.results import studies
+from hpcagent_bench.stats import population
 
 
 @pytest.mark.parametrize("merge_failed", [False, True])
@@ -223,7 +224,7 @@ def test_every_row_of_a_cancelled_task_is_dropped_with_a_warning() -> None:
 def adhoc_frame() -> pd.DataFrame:
     """The production shape: worker w4 graded under its own episode id, and a curl without one filed two
     ``tsvc_2_s323`` grades under the judge's ``adhoc`` default."""
-    common = {"run_root": "r", "job": "640078", "row_kind": "submission"}
+    common = {"run_root": "r", "job": "640078", "row_kind": "submission", "slot": 1}
     return pd.DataFrame(
         [
             {**common, "episode_id": "a.n0.p4.w4", "setup": "a", "kernel": "tsvc_2_s1113"},
@@ -248,7 +249,7 @@ def test_read_observations_never_returns_an_adhoc_row(tmp_path: pathlib.Path) ->
 def graded_episode(kernel: str, graded: list[tuple[str, str]]) -> pd.DataFrame:
     """One episode's task row, a call, and its graded ``/submit`` rows as ``(record, reason)`` in the order the agent
     sent them (ts 200, 300, ...)."""
-    common = {"run_root": "r", "job": "648827", "episode_id": "a.n0.p2.w2", "setup": "a", "kernel": kernel}
+    common = {"run_root": "r", "job": "648827", "episode_id": "a.n0.p2.w2", "setup": "a", "kernel": kernel, "slot": 1}
     rows = [{**common, "row_kind": "episode", "ts_ms": 100, "reason": ""}, {**common, "row_kind": "call", "ts_ms": 150}]
     rows += [
         {**common, "row_kind": record, "ts_ms": 200 + 100 * index, "attempt_index": index + 1, "reason": reason}
@@ -308,3 +309,45 @@ def test_constant_answer_kernels_are_dropped_by_name_unless_the_key_is_off(monke
     assert kept["kernel"].tolist() == ["gemm", "tsvc_2_s222"]
     with config.overridden("statistics.exclude_degenerate", False):
         assert len(studies.drop_degenerate_kernel_rows(frame)) == 3
+
+
+# Reproducer (never remove): a CSV without a slot column read as one slot per kernel, one without packet as the control
+@pytest.mark.parametrize("column", ["slot", "packet"])
+def test_a_table_without_an_identity_column_is_refused_by_the_columns_name(tmp_path: pathlib.Path, column: str) -> None:
+    path = tmp_path / "obs.csv"
+    graded_episode("gemm", [("submission", "")]).assign(packet="").drop(columns=column).to_csv(path, index=False)
+    with pytest.raises(population.MixedPopulationError, match=f"obs.csv: no '{column}' column"):
+        studies.setup_rows(path, prefix="")
+
+
+def local_episode(run_uid: str, run_dir: str, label: str = "a.n0.p2.w2") -> pd.DataFrame:
+    """The task row and the answer of one local run's episode: no Slurm job."""
+    rows = graded_episode("gemm", [("submission", "")])
+    return rows.assign(
+        job=None, episode_id=label, run_uid=run_uid, judge_db=f"{run_dir}/judge/rank-0/hpcagent_bench0.db"
+    )
+
+
+# Reproducer (never remove): two local repeats under one run root have no job id and read as one episode
+@pytest.mark.parametrize("uids", [("aaaa", "bbbb"), ("0", "0"), ("aaaa", "0")])
+def test_local_repeats_sharing_an_episode_name_are_refused(tmp_path: pathlib.Path, uids: tuple[str, str]) -> None:
+    runs = [local_episode(uid, f"/runs/r/{index}") for index, uid in enumerate(uids)]
+    path = tmp_path / "obs.csv"
+    pd.concat(runs).to_csv(path, index=False)
+    with pytest.raises(
+        studies.LocalRunsMergedError, match="a.n0.p2.w2 under run root 'r' was recorded by 2 local runs"
+    ):
+        studies.read_observations(path)
+    with pytest.raises(studies.LocalRunsMergedError):
+        studies.joined(runs)
+    with pytest.raises(studies.LocalRunsMergedError):
+        studies.refuse_merged_local_runs(pd.concat(runs).to_dict("records"))
+
+
+def test_one_local_run_reads_whole_beside_another_episode_and_its_own_copy() -> None:
+    """Judge ranks of one run, a merged copy of its database, and another slot's episode are no second run."""
+    own = local_episode("aaaa", "/runs/r/0")
+    unnamed = own.assign(run_uid="0")  # a row that states no uid, as a scaling point
+    copied = own.assign(judge_db="/copies/r.db")
+    other = local_episode("bbbb", "/runs/r/1", label="a.n0.p2.w3.s2")
+    assert len(studies.joined([own, unnamed, copied, other])) == 4 * len(own)
