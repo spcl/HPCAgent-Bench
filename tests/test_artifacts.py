@@ -963,3 +963,19 @@ def test_an_archive_written_again_is_indexed_as_it_is_now(tmp_path: pathlib.Path
         artifacts.pack_run(run)
     shutil.move(tmp_path / "aside", directory)
     assert artifacts.pack_run(run) == [directory]
+
+
+def test_the_copies_claude_code_makes_of_its_key_file_stay_out_of_the_archive(tmp_path: pathlib.Path) -> None:
+    """# Reproducer: ``.claude/backups/.claude.json.backup.<ms>`` holds the end of the model key as ``.claude.json`` does,
+    and went into the worker tar and with it into every copy of the run."""
+    run = ended_run(tmp_path)
+    loose, moved = f"{WORKER}/home/.claude.json.tmp.7.ab", f"{WORKER}/home/.claude/backups/.claude.json.backup.17"
+    write(run, {loose: "approved key\n"})
+    append_member(run, moved, b"approved key\n")
+    kept = f"{FOLDER}/home/.claude.json.c"  # an agent's own file of that name, in its workspace
+    write(run, {kept: "int k;\n"})
+    (directory,) = artifacts.pack_run(run, remove_loose=True)
+    assert artifacts.read_manifest(directory).omitted.keys() == {*KEYS_OMITTED, loose, moved}
+    restored = tmp_path / "restored"
+    artifacts.unpack_episode(directory, restored)
+    assert tree(restored) == digests(LOOSE | ARCHIVED | {kept: "int k;\n"})

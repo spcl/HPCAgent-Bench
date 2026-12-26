@@ -465,3 +465,12 @@ def test_slimming_keeps_the_target_of_a_kept_hard_link_and_names_the_links_it_om
     omitted = json.loads((slimmed / EPISODE_JSON).read_text())["omitted"]
     assert set(omitted) == {f"{folder}/work/a.bin", f"{folder}/work/b.bin"}
     assert {one["sha256"] for one in omitted.values()} == {hashlib.sha256(dump).hexdigest()}
+
+
+def test_the_copy_of_a_private_env_file_is_private(tmp_path: pathlib.Path) -> None:
+    """# Reproducer: an env file of mode 0600, which can hold a key, was copied readable by everyone."""
+    env = tmp_path / ".env.setup"
+    env.write_text("SETUP=s\n")
+    env.chmod(0o400)
+    (done,) = migrate.migrate([env], tmp_path / "out")
+    assert done.target is not None and stat.S_IMODE(done.target.stat().st_mode) == 0o600

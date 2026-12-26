@@ -78,8 +78,9 @@ is one command that opens only what it needs. Packing is an optional step after 
 | `worker.tar.zst` | the rest of the worker directory: `prompt.txt`, `tokens.json`, `attempts.jsonl`, markers, `.submission-spent`, the agent's home | the agent |
 | `workspace.tar.zst` | every `shared/agent-K/` folder the episode worked in (`agent-folders.jsonl`), from the loose files and from `workspaces.tar`: its text files, links, ELF libraries, its installed `lib/` and `include/` and git repositories (`.git`), these three whole; binary data elsewhere (a NUL byte in the first 8 KiB: dumps, profiles, inputs) is listed under `omitted` instead | the agent |
 
-An agent's binary data is not kept: one SciComp episode left 10.9 GB of `work/*.bin` dumps, and a regrade or a resume mostly needs the sources and the ELF libraries it links (schema 2 archives still hold it). `lib/` and `include/` are kept whole, with the files their links lead to: static libraries and compiled modules are binary data, and a regrade checks the digest of both folders. An archive packed by 1.2.0 lists those files under `omitted`. A `.git` is kept whole: a repo-layout agent clones its task's repository and commits in the clone, so a resumed one continues on its objects and index, and its branch records how the work went. The tars hold their files at their paths in the job directory, owner-writable, a hard link (a local `git clone` links its objects to the repository's) as a file of its own, so each name restores alone. The two files the driver writes a key into never enter an
-archive and are named under `omitted`: the worker's `mcp.json` and `home/.claude.json`. Every other file of the episode enters it, whatever its name. `episodes/index.jsonl` lists one line per
+An agent's binary data is not kept: one SciComp episode left 10.9 GB of `work/*.bin` dumps, and a regrade or a resume mostly needs the sources and the ELF libraries it links (schema 2 archives still hold it). `lib/` and `include/` are kept whole, with the files their links lead to: static libraries and compiled modules are binary data, and a regrade checks the digest of both folders. An archive packed by 1.2.0 lists those files under `omitted`. A `.git` is kept whole: a repo-layout agent clones its task's repository and commits in the clone, so a resumed one continues on its objects and index, and its branch records how the work went. The tars hold their files at their paths in the job directory, owner-writable, a hard link (a local `git clone` links its objects to the repository's) as a file of its own, so each name restores alone. The files that hold a key the driver wrote never enter an
+archive and are named under `omitted`: the worker's `mcp.json` and `home/.claude.json` with the copies Claude Code makes of it
+(`home/.claude/backups/`). Every other file of the episode enters it, whatever its name. `episodes/index.jsonl` lists one line per
 episode: `label`, `setup`, `schema`, `path`, `result`, `bytes` and `members` (each member's sha256). Each tar is a zstd tar
 stream at level 10, written by Python (`compression.zstd`, or `backports.zstd` before 3.14): no `zstd` binary needed.
 
@@ -202,7 +203,7 @@ given `--full-transcripts`. Every other harness the driver can launch has one; a
 mapping complete.
 
 Never collected, by name, anywhere: files that hold a key or a token (`.env`, `.env.*`,
-`mcp.json`, `litellm.yaml`, `.claude.json`, `.credentials.json`, `credentials*`,
+`mcp.json`, `litellm.yaml`, `.claude.json*`, `.credentials.json`, `credentials*`,
 `.netrc`, `auth.json`, `*secret*`, `*api*key*`, `*.pem`, `*.key`); no extract reads one. The names are all that is
 checked: file contents are not searched. Claude Code's session files and the logs in an episode archive hold raw tool
 output, and the model provider's key of a hosted setup is in the agent's environment, so a command that prints the

@@ -174,7 +174,7 @@ SECRET_GLOBS = (
     ".env.*",
     "mcp.json",
     "litellm.yaml",
-    ".claude.json",
+    ".claude.json*",
     ".credentials.json",
     "credentials*",
     ".netrc",

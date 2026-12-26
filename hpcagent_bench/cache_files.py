@@ -73,6 +73,8 @@ def replacing(path: pathlib.Path, mode: int | None = None, parent_mode: int = 0o
 def write_atomic(path: pathlib.Path, data: bytes, mode: int | None = None) -> None:
     """Replace ``path`` with ``data`` (:func:`replacing`)."""
     with replacing(path, mode) as tmp:
+        if mode is not None:
+            tmp.touch(mode | stat.S_IWUSR)  # never wider than ``mode``, not even while it is written
         tmp.write_bytes(data)
 
 

@@ -13,6 +13,7 @@ import argparse
 import contextlib
 import dataclasses
 import enum
+import fnmatch
 import json
 import os
 import pathlib
@@ -82,9 +83,14 @@ LOOSE_KEEP = frozenset({run_layout.TOKENS_NAME, ATTEMPTS_NAME, CANCELLED_MARKER}
 PROMPT = "prompt.txt"
 #: 3: binary data in the workspace (:func:`binary_data`) is listed under ``omitted`` in ``episode.json``, not archived.
 SCHEMA = 3
-#: The files of a worker directory the driver writes a key into: the episode's judge token (``write_mcp_config``) and the
-#: end of the model key (``approve_api_key``). No archive holds them and ``omitted`` names them.
-KEY_FILES = ("mcp.json", "home/.claude.json")
+#: The files of a worker directory that hold a key the driver wrote, as folder and name pattern: the episode's judge token
+#: (``write_mcp_config``), and the end of the model key (``approve_api_key``) in Claude Code's configuration and the
+#: copies it makes of it. No archive holds them and ``omitted`` names them.
+KEY_FILES: Mapping[str, str] = {
+    ".": "mcp.json",
+    "home": ".claude.json*",
+    "home/.claude/backups": ".claude.json*",
+}
 
 
 class MemberPrint(pydantic.BaseModel):
@@ -203,7 +209,11 @@ class Episode:
 
     def key_file(self, name: str) -> bool:
         """Whether the run-relative path ``name`` is one of this episode's :data:`KEY_FILES`."""
-        return name in {f"{self.worker}/{file}" for file in KEY_FILES}
+        path = pathlib.PurePosixPath(name)
+        if not path.is_relative_to(self.worker) or path == self.worker:
+            return False
+        glob = KEY_FILES.get(str(path.parent.relative_to(self.worker)))
+        return glob is not None and fnmatch.fnmatchcase(path.name, glob)
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
