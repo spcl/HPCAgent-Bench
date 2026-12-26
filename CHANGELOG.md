@@ -15,17 +15,17 @@
 
 `hpcagent-bench experiment check FILE` names every entry of an experiment file that has to change.
 
+- **A site's `experiments.yaml` with the `env:` tables of 1.2.0 is refused.** It sets `config:` maps of dotted
+  `config.yaml` keys (`inference.mode: pp`). `hpcagent-bench experiment migrate-site OLD NEW` converts a file, or names
+  the line it cannot convert. Every launch setting is a typed key of `config.yaml` now (sections `inference`, `judge`, `agent`,
+  `cluster`, `websearch`), checked when the file loads. The run protocol among them (token, time and reply limits,
+  relaunches, `agent.auto_submit`, `agent.submission_mode`) belongs to the base experiment or a packet, and an
+  experiment file that names one of these keys is refused.
 - `scheduler.fused` and `scheduler.joint`, deprecated in 1.2.0, are refused. The 1.2.0 template wrote both. Remove
   them and set `scheduler.launch` to `waves`, `allocation` or `joint`.
 - `service.score_calls_per_kernel` is `-1` for no cap (was `null`). The prompt and the `score` tool state the cap.
 - `agent.effort_ladder` is a list, `[]` for no ladder (was a string or `null`).
 - `plotting.defaults.comparison` and `statistics.bootstrap.method`, which nothing read, are gone.
-- **A site's `experiments.yaml` sets `config:` maps of dotted keys** (`inference.mode: pp`) in place of `env:` tables
-  of launch variables. `hpcagent-bench experiment migrate-site OLD NEW` converts a file, or names the line it cannot
-  convert. Every launch setting is a typed key of `config.yaml` now (sections `inference`, `judge`, `agent`,
-  `cluster`, `websearch`), checked when the file loads. The run protocol among them (token, time and reply limits,
-  relaunches, `agent.auto_submit`, `agent.submission_mode`) belongs to the base experiment or a packet, and an
-  experiment file that names one of these keys is refused.
 - An unknown anti-cheat gate or datatype, one temperature under two spellings (`1` and `1.0`), and a bad
   `HPCAGENT_BENCH_SYSTEMS_FILE` are refused before a job starts.
 - An unset `AGENT_SUBMISSION_MODE` means `single`, as `config.yaml` says. It meant `multi`.
@@ -236,7 +236,8 @@ Runs at float64, the default, are unchanged unless a line says so.
   episode keeps its count of `/score` calls. An episode of 1.2.0 or earlier with a submission counts as submitted by
   the agent.
 - `grade-under worklist` no longer lists a submission that an anti-cheat gate rejected.
-- `collect copy` keeps Claude Code's session files. The stream logs still need `--full-transcripts`.
+- **A default `collect copy` keeps Claude Code's session files, which hold the raw text of tool results.** Look through a
+  copy before you publish it. The stream logs still need `--full-transcripts`.
 - The OpenHands runner waits for a `/submit` as long as its grade may take. A shell command of the native runners
   returns at its time limit although a detached process still runs.
 
