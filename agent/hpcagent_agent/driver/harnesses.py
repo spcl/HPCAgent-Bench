@@ -51,7 +51,6 @@ __all__ = [
     "anthropic_command",
     "checkpoint_point",
     "client_effort",
-    "compaction_args",
     "context_policy",
     "end_closing",
     "installed_version",
