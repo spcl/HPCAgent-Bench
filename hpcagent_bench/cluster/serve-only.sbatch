@@ -101,6 +101,9 @@ READY_TIMEOUT="${AGENT_READY_TIMEOUT_SECONDS:-${VLLM_READY_TIMEOUT_SECONDS:-7200
 RUN_ROOT="${RUN_ROOT:?RUN_ROOT must name a writable directory}"
 
 if [[ -z "${SLURM_JOB_ID:-}" ]]; then
+    # The weights load from the system's fast_scratch, as in an experiment: the job inherits what this exports.
+    . "${SCRIPT_DIR}/env.sh"
+    apply_site_facts || exit 2
     shape="$("${HPCAGENT_BENCH_HOST_PYTHON}" -m hpcagent_bench job options)" || exit 2
     mapfile -t shape <<<"${shape}"
     gpus_per_node="$("${HPCAGENT_BENCH_HOST_PYTHON}" -m hpcagent_bench job options --print gpus_per_node)" || exit 2
@@ -122,7 +125,6 @@ if [[ -z "${SLURM_JOB_ID:-}" ]]; then
         printf '  submit   %s\n' "${submit[*]}"
         exit 0
     fi
-    mkdir -p "${RUN_ROOT}/slurm" "${SCRATCH:?}/inference-server/slurm"
     exec "${submit[@]}"
 fi
 
@@ -173,8 +175,7 @@ INFERENCE_NODELIST="$(IFS=,; printf '%s' "${nodes[*]}")"
 export INFERENCE_NODELIST
 BASE_URL="http://${VLLM_MASTER_HOST}:${VLLM_PORT}"
 # Serving endpoints: every node in replicas mode, else each pipeline's first.
-# The same divisibility rule as setup_nodes.sh at staging and run_cluster.sh at job start: a zero
-# or non-dividing replica count used to divide by zero here and publish the wrong endpoints.
+# A zero or non-dividing replica count would divide by zero below (same rule as setup_nodes.sh and run_cluster.sh).
 validate_replica_stride "${INFERENCE_NODES}" "${INFERENCE_REPLICAS:-1}" "${INFERENCE_MODE}" || exit 2
 stride=$(( INFERENCE_NODES / ${INFERENCE_REPLICAS:-1} ))
 [[ "${INFERENCE_MODE}" != replicas ]] || stride=1
@@ -203,7 +204,6 @@ fi
 
 # Derived inference EDF: single-node/replica servers disable fabric hooks that fail local TP init.
 export RUN_ROOT RUN_DIR SHARED_HOST_DIR="${RUN_DIR}/shared" SHARED_MOUNT=/shared
-GENERATED_CACHE_HOST="${HPCAGENT_BENCH_GENERATED_CACHE_HOST:-${HPCAGENT_BENCH_REPO}/.cache/generated}"
 mapfile -d '' -t CONTAINER_ARGV < <("${HPCAGENT_BENCH_HOST_PYTHON}" -m hpcagent_bench.launch container wrap \
     --runtime="${CONTAINER_RUNTIME:-ce}" --role=vllm-node --ce-env="${INFERENCE_CE_ENV}" --image="${INFERENCE_IMAGE:-}" \
     --inference-nodes="${INFERENCE_NODES}" --mode="${INFERENCE_MODE}" \

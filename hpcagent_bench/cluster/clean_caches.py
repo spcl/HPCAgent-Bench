@@ -120,8 +120,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.command == "uv":
         raise SystemExit(
-            "clean: the uv cache is never cleaned (it is mounted into image builds; `uv cache clean` deleted the "
-            "mounted directory and broke build 747153). Free inodes with `clean caches`."
+            "clean: the uv cache is never cleaned (it is mounted into image builds, which `uv cache clean` would "
+            "break). Free inodes with `clean caches`."
         )
     found = list(candidates([data_guard.real(root) for root in args.root]))
     by_kind: dict[str, list[Candidate]] = {}

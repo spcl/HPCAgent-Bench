@@ -15,6 +15,7 @@ import pytest
 
 from hpcagent_bench import paths
 from hpcagent_bench.launch import plan_schema
+from tests.bash_stub import bash_stub
 from tests.fresh_module import fresh
 
 ROOT = paths.ROOT
@@ -213,6 +214,24 @@ def serve_only(
         **extra,
     }
     return subprocess.run(["bash", str(SERVE_ONLY)], capture_output=True, text=True, check=False, env=env, cwd=tmp_path)
+
+
+def test_a_server_started_by_hand_reads_its_weights_from_the_systems_fast_scratch(tmp_path: pathlib.Path) -> None:
+    """Reproducer (never remove): the job took $SCRATCH, so it downloaded the whole model again on the slow tier."""
+    systems = tmp_path / "systems.yaml"
+    systems.write_text(f"ours:\n  gpus_per_node: 4\n  account: a\n  fast_scratch: {tmp_path}/flash\n")
+    seen = tmp_path / "sbatch.env"
+    bash_stub(tmp_path / "submitter", "sbatch", f'echo "$FAST_SCRATCH $HF_HOME" >{seen}')
+    path = f"{tmp_path / 'submitter'}:{pathlib.Path(sys.executable).parent}:/usr/bin:/bin"
+    done = serve_only(
+        tmp_path,
+        "qwen38pp",
+        PATH=path,
+        HPCAGENT_BENCH_SYSTEMS_FILE=str(systems),
+        HPCAGENT_BENCH_SYSTEM="ours",
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert seen.read_text().split() == [f"{tmp_path}/flash", f"{tmp_path}/flash/.hpcagentbench-cache/hf"]
 
 
 def test_an_alps_serving_job_publishes_every_pipeline_after_its_key_check_and_deletes_it_first(

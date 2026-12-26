@@ -30,7 +30,6 @@ MERGED_MAPS: frozenset[str] = frozenset({"inference.engine_env"})
 
 #: The ``config`` keys no table but the named one sets: a requests preset, ``premises:`` and ``gates:``.
 REQUESTS_PREFIX = "requests."
-# launcher phase 3: delete -- the names the shell scripts read for the keys below; the Python launcher reads the keys.
 #: Config key -> the env name the launch scripts read for it, where the name is not the key's own
 #: (:func:`hpcagent_bench.config.env_name`). A key absent here reaches the scripts under its ``HPCAGENT_BENCH_<KEY>`` name.
 SHELL_NAMES: dict[str, str] = {
@@ -290,7 +289,7 @@ class ServeOverrides(Strict):
 class Protocol(Strict):
     """``protocol.yaml``: the run protocol and the defaults every site shares."""
 
-    #: launcher phase 3: delete -- names the launch scripts take from the env file and the launcher computes per setup.
+    #: Names the launch scripts take from the env file and the launcher computes per setup.
     launcher: Env
     #: What a submission's ``requests`` may ask the judge for; only a preset sets ``requests.*``.
     requests: dict[str, RequestsPreset]
