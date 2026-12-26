@@ -13,6 +13,7 @@ import argparse
 import contextlib
 import dataclasses
 import hashlib
+import io
 import json
 import os
 import pathlib
@@ -34,11 +35,12 @@ from hpcagent_agent.records import parse_log
 
 from hpcagent_bench import paths, run_layout
 from hpcagent_bench.cache_files import append_line, file_sha256
-from hpcagent_bench.harness import episodes, sandbox, spent_ledger
-from hpcagent_bench.harness.record_identity import setup_of
+from hpcagent_bench.harness import episodes, results_db, sandbox, spent_ledger
+from hpcagent_bench.harness.record_identity import LABEL, setup_of
 from hpcagent_bench.problem_file import read_lines
-from hpcagent_bench.results import collect, data_guard, transcripts
-from hpcagent_bench.support.zst import zst_tar
+from hpcagent_bench.results import collect, data_guard, inventory, run_identity, transcripts
+from hpcagent_bench.support.ordered import OrderedSet
+from hpcagent_bench.support.zst import ZstdError, zst_tar
 
 __all__ = [
     "EPISODE_JSON",
@@ -53,6 +55,8 @@ __all__ = [
     "MemberPrint",
     "PackFailed",
     "SchemaStamp",
+    "archived_log",
+    "archived_workers",
     "build_parser",
     "episodes_of",
     "holds_session",
@@ -66,6 +70,7 @@ __all__ = [
     "unpack_episode",
     "unpack_run",
     "verify_run",
+    "worker_labels",
     "zst_tar",
 ]
 
@@ -199,39 +204,101 @@ class Episode:
         return any(name == str(top) or name.startswith(f"{top}/") for top in (self.worker, *self.folders))
 
 
+def worker_labels(run_dir: pathlib.Path) -> tuple[dict[str, pathlib.Path], dict[pathlib.Path, str]]:
+    """The worker directory of each episode label a worker's own files name (:func:`collect.worker_label`), and why
+    each worker directory whose files cannot be read names none."""
+    recorded: dict[str, pathlib.Path] = {}
+    unreadable: dict[pathlib.Path, str] = {}
+    for worker in sorted(run_dir.glob(run_layout.WORKER_GLOB)):
+        try:
+            label = collect.worker_label(worker)
+        except (OSError, ValueError) as failed:
+            unreadable[worker] = f"{worker.relative_to(run_dir)}: {failed}"
+            continue
+        if label is not None:
+            recorded[label] = worker
+    return recorded, unreadable
+
+
 def episodes_of(run_dir: pathlib.Path) -> list[Episode]:
-    """Every episode ``agent-folders.jsonl`` names whose worker directory exists, in the log's order."""
+    """Every episode ``agent-folders.jsonl`` names whose worker directory exists, in the log's order. A worker directory
+    is found as :func:`collect.worker_dirs` finds it, but an unreadable one (:func:`worker_labels`) hides only itself."""
     log = run_dir / AGENT_FOLDERS_LOG
     folders: dict[str, list[pathlib.PurePosixPath]] = {}
     for line in sandbox.folder_lines(log) if log.is_file() else ():
         folders.setdefault(line.episode_id, []).append(pathlib.PurePosixPath(run_layout.SHARED_DIRNAME, line.folder))
-    workers = collect.worker_dirs(run_dir, folders)
+    recorded, unreadable = worker_labels(run_dir)
+    claimed = {*recorded.values(), *unreadable}
     found: list[Episode] = []
     for label, shared in folders.items():
-        worker = workers.get(label)
-        if worker is not None and worker.is_dir():
+        match = LABEL.fullmatch(label)
+        if match is None:
+            continue
+        worker = recorded.get(label)
+        if worker is None:
+            folder = f"problem-{match['problem']}-worker-{match['worker']}"
+            worker = run_dir / run_layout.AGENTS_DIRNAME / f"node-{match['node']}" / folder
+            if worker in claimed:
+                continue
+        if worker.is_dir():
             found.append(Episode(label, pathlib.PurePosixPath(worker.relative_to(run_dir)), tuple(shared)))
     return found
 
 
-def job_running(run_dir: pathlib.Path) -> bool:
-    """Whether the Slurm job a run directory is named for is still in ``squeue``; False for a directory named for no
-    job."""
-    if not run_dir.name.isdigit():
-        return False
+def slurm_jobs(run_dir: pathlib.Path) -> list[str]:
+    """The Slurm jobs ``run_dir`` ran in, as its launch stamp and ``RUN.json`` record them. A run from before both is
+    named for its job, or for ``<job><k>`` with a two-digit ``k`` when a fused job ran it: either may be its job."""
     try:
-        listed = subprocess.run(
-            ["squeue", "-h", "-j", run_dir.name, "-o", "%i"], capture_output=True, text=True, check=False
-        )
-    except FileNotFoundError:
-        return False  # no Slurm on this host: no job of it runs here
-    return listed.returncode == 0 and bool(listed.stdout.strip())
+        stamp, record = inventory.launch_stamp(run_dir), run_identity.read(run_dir)
+    except ValueError as damaged:
+        raise SystemExit(f"artifacts: cannot read which Slurm job {run_dir} ran in: {damaged}") from damaged
+    recorded = (stamp.slurm_job_id if stamp else "", record.slurm_job_id if record else "")
+    named = (run_dir.name, run_dir.name[:-2]) if run_dir.name.isdigit() else ()
+    return list(OrderedSet(job for job in recorded if job) or OrderedSet(job for job in named if job))
+
+
+#: What squeue prints, with a nonzero exit, for a job Slurm no longer knows.
+UNKNOWN_JOB = "Invalid job id"
+
+
+def job_running(run_dir: pathlib.Path) -> bool:
+    """Whether a Slurm job of ``run_dir`` (:func:`slurm_jobs`) is still in ``squeue``; False without one. Exits when
+    squeue fails for another reason than an unknown job: the job may still run."""
+    for job in slurm_jobs(run_dir):
+        try:
+            listed = subprocess.run(
+                ["squeue", "-h", "-j", job, "-o", "%i"], capture_output=True, text=True, check=False
+            )
+        except FileNotFoundError:
+            return False  # no Slurm on this host: no job of it runs here
+        if listed.returncode == 0:
+            if listed.stdout.strip():
+                return True
+        elif UNKNOWN_JOB not in listed.stderr:
+            raise SystemExit(
+                f"artifacts: squeue exited {listed.returncode}, so job {job} of {run_dir} may still run: "
+                f"{listed.stderr.strip()}"
+            )
+    return False
 
 
 def refuse_running(run_dir: pathlib.Path) -> None:
     """Exit if the run's job is still in the Slurm queue."""
     if job_running(run_dir):
-        raise SystemExit(f"artifacts: job {run_dir.name} is still in squeue; its episodes are not packed")
+        raise SystemExit(f"artifacts: the Slurm job of {run_dir} is still in squeue; its episodes are not packed")
+
+
+def unmerged(run_dir: pathlib.Path) -> str | None:
+    """Why no loose file of ``run_dir`` may be removed: its merge failed or never ran, and a merge reads the loose
+    files. None once the results DB is merged."""
+    merged = run_dir / run_layout.MERGED_DB_NAME
+    if merged.is_file() and results_db.finished_db(merged):
+        return None
+    script = paths.repo_root() / "hpcagent_bench" / "cluster" / "merge_results.py"
+    return (
+        f"{run_dir}: {merged.name} is not merged, so no loose file was removed. Merge it with "
+        f"`{sys.executable} {script} {run_dir}`, then pack again"
+    )
 
 
 def index(run_dir: pathlib.Path) -> dict[str, IndexEntry]:
@@ -529,7 +596,8 @@ def packed(
         append_line(
             run_dir / run_layout.EPISODES_DIRNAME / run_layout.EPISODES_INDEX, entry.model_dump_json(by_alias=True)
         )
-    if remove_loose:
+    # Without a record the job's end cut the episode off: owed finds and times it by its loose prompt and transcript.
+    if remove_loose and (run_dir / episode.worker / run_layout.TOKENS_NAME).is_file():
         proven(run_dir, episode, directory, tars, totals=True)
         remove_worker_files(run_dir / episode.worker)
     return directory
@@ -625,26 +693,9 @@ def finished(run_dir: pathlib.Path, episode: Episode) -> bool:
     return bool(attempt_ledger(run_dir / episode.worker))
 
 
-def pack_episode(
-    run_dir: pathlib.Path, label: str, *, remove_loose: bool = False, threads: int = 0, cut: bool = False
-) -> pathlib.Path:
-    """Idempotently archive episode ``label`` of ``run_dir``: write under a temporary name, verify against source files,
-    rename and index, then with ``remove_loose`` remove loose worker files after token totals match (:data:`LOOSE_KEEP`
-    stays). Refuses a job in squeue or an episode with no ended attempt unless ``cut`` (job end cut it off).
-    """
-    run_dir = data_guard.real(run_dir)
-    refuse_running(run_dir)
-    episode = next((one for one in episodes_of(run_dir) if one.label == label), None)
-    if episode is None or not (cut or finished(run_dir, episode)):
-        raise SystemExit(f"artifacts: {run_dir} holds no ended episode {label}")
-    with data_guard.unsealed(run_dir):
-        (run_dir / run_layout.EPISODES_DIRNAME).mkdir(exist_ok=True)
-        return packed(run_dir, episode, workspace_members(run_dir), remove_loose=remove_loose, threads=threads)
-
-
 class PackFailed(SystemExit):
-    """Raised by :func:`pack_run` at its end when an episode could not be packed: what it did pack, and why each other
-    failed (its loose files untouched)."""
+    """Raised at the end of a pack that left something undone: what it did pack, and each problem (an episode it could
+    not pack, its loose files untouched, or a run whose merge must be repaired before loose files go)."""
 
     def __init__(self, written: list[pathlib.Path], problems: list[str]) -> None:
         super().__init__("\n".join(problems))
@@ -652,33 +703,74 @@ class PackFailed(SystemExit):
         self.problems = problems
 
 
+#: What packing one episode or run may raise: a refusal, an unreadable or malformed file (``pydantic.ValidationError`` is
+#: a ValueError), a damaged archive.
+PACK_ERRORS = (SystemExit, OSError, ValueError, EOFError, tarfile.TarError, ZstdError)
+
+
+def pack_episode(
+    run_dir: pathlib.Path, label: str, *, remove_loose: bool = False, threads: int = 0, cut: bool = False
+) -> pathlib.Path:
+    """Idempotently archive episode ``label`` of ``run_dir``: write under a temporary name, verify against source files,
+    rename and index, then with ``remove_loose`` remove loose worker files after token totals match (:data:`LOOSE_KEEP`
+    stays, and every file of an episode without ``tokens.json``). Refuses a job in squeue or an episode with no ended
+    attempt unless ``cut`` (job end cut it off). Raises :class:`PackFailed` when an :func:`unmerged` run kept them.
+    """
+    run_dir = data_guard.real(run_dir)
+    refuse_running(run_dir)
+    episode = next((one for one in episodes_of(run_dir) if one.label == label), None)
+    if episode is None or not (cut or finished(run_dir, episode)):
+        unreadable = "".join(f"\n{problem}" for problem in worker_labels(run_dir)[1].values())
+        raise SystemExit(f"artifacts: {run_dir} holds no ended episode {label}{unreadable}")
+    blocked = unmerged(run_dir) if remove_loose else None
+    with data_guard.unsealed(run_dir):
+        (run_dir / run_layout.EPISODES_DIRNAME).mkdir(exist_ok=True)
+        directory = packed(
+            run_dir,
+            episode,
+            workspace_members(run_dir),
+            remove_loose=remove_loose and blocked is None,
+            threads=threads,
+        )
+    if blocked is not None:
+        raise PackFailed([directory], [blocked])
+    return directory
+
+
 def pack_run(run_dir: pathlib.Path, *, remove_loose: bool = False, threads: int = 0) -> list[pathlib.Path]:
     """:func:`pack_episode` over every ended episode of ``run_dir``, skipping unfinished ones; with ``remove_loose``
-    remove job :func:`redundant` files after the last. Failed episodes are left untouched and collected in
-    :class:`PackFailed`.
+    remove job :func:`redundant` files after the last. Failed episodes and unreadable workers are left untouched and
+    collected in :class:`PackFailed`, as is a run whose merge is not done (:func:`unmerged`), which keeps every file.
     """
     run_dir = data_guard.real(run_dir)
     refuse_running(run_dir)
     members = workspace_members(run_dir)
+    blocked = unmerged(run_dir) if remove_loose else None
+    remove = remove_loose and blocked is None
     written: list[pathlib.Path] = []
-    problems: list[str] = []
     with data_guard.unsealed(run_dir):
         # Inside: a finished run directory is sealed read-only (data_guard.seal), so episodes/ is made unsealed too.
         (run_dir / run_layout.EPISODES_DIRNAME).mkdir(exist_ok=True)
         every = episodes_of(run_dir)
+        problems = list(worker_labels(run_dir)[1].values())
+        total = len(every) + len(problems)
         done: list[Episode] = []
-        for episode in (one for one in every if finished(run_dir, one)):
+        for episode in every:
             try:
-                written.append(packed(run_dir, episode, members, remove_loose=remove_loose, threads=threads))
-            except (SystemExit, OSError, tarfile.TarError) as failed:
+                if not finished(run_dir, episode):
+                    continue
+                written.append(packed(run_dir, episode, members, remove_loose=remove, threads=threads))
+            except PACK_ERRORS as failed:
                 problems.append(f"{episode.label}: {failed}")
                 continue
             done.append(episode)
-        if remove_loose:
-            # A failed episode counts as unpacked: workspaces.tar stays while one is.
-            for path in redundant(run_dir, done, len(every)):
+        if remove:
+            # A failed episode or unreadable worker counts as unpacked: workspaces.tar stays while one is.
+            for path in redundant(run_dir, done, total):
                 path.unlink()
                 print(f"removed {path}")
+    if blocked is not None:
+        problems.append(blocked)
     if problems:
         raise PackFailed(written, problems)
     return written
@@ -717,6 +809,29 @@ def unpack_run(run_dir: pathlib.Path, label: str | None = None) -> list[pathlib.
         return [
             unpack_episode(run_dir / entry.path, run_dir) for name, entry in entries.items() if label in (None, name)
         ]
+
+
+def archived_workers(run_dir: pathlib.Path) -> dict[pathlib.PurePosixPath, pathlib.Path]:
+    """The archive folder of each packed episode of ``run_dir``, by its run-relative worker directory."""
+    folders = [run_dir / entry.path for entry in index(run_dir).values()]
+    return {
+        pathlib.PurePosixPath(ArchiveWorker.model_validate_json((folder / EPISODE_JSON).read_bytes()).worker): folder
+        for folder in folders
+    }
+
+
+def archived_log(directory: pathlib.Path, name: str) -> list[str]:
+    """The lines of the worker's transcript file ``name`` in the :data:`LOGS` of the archive ``directory``; exits naming
+    the episode when it holds none that reads."""
+    worker = ArchiveWorker.model_validate_json((directory / EPISODE_JSON).read_bytes()).worker
+    try:
+        with zst_tar(directory / LOGS, "r") as tar:
+            for member in tar:
+                if member.name == f"{worker}/{name}" and (data := tar.extractfile(member)) is not None:
+                    return io.TextIOWrapper(io.BytesIO(data.read()), encoding="utf-8", errors="replace").readlines()
+    except (OSError, EOFError, tarfile.TarError, ZstdError) as failed:
+        raise SystemExit(f"artifacts: {name} of packed episode {directory.name} is unreadable: {failed}") from failed
+    raise SystemExit(f"artifacts: packed episode {directory.name} holds no {name} in {directory / LOGS}")
 
 
 def verify_run(run_dir: pathlib.Path) -> list[str]:
@@ -873,8 +988,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                     for problem in failed.problems:
                         print(problem, file=sys.stderr)
                     status = 1
-                except SystemExit as refused:  # a job still in squeue
-                    print(refused, file=sys.stderr)
+                except PACK_ERRORS as refused:  # a job still in squeue, a run directory that does not read
+                    print(f"{run_dir}: {refused}", file=sys.stderr)
                     status = 1
             return status
         case "unpack":
@@ -882,8 +997,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         case "stage":
             return report(stage(args.problems, args.run_dir), "staged")
         case "inventory" | "nodehours":
-            from hpcagent_bench.results import inventory  # lazy: only these two verbs read the DBs
-
             return inventory.main(args.command, args.runs, args.out, args.sacct_file)
         case _:
             run_dir = data_guard.real(args.run_dir)
