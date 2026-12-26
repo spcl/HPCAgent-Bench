@@ -12,7 +12,7 @@ import pathlib
 from typing import Annotated
 
 from hpcagent_agent.job_facts import JobFacts
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, StrictInt, StrictStr
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, StrictInt
 
 __all__ = ["FusedConfig", "JobFacts", "Role", "load_fused_config"]
 
@@ -38,11 +38,11 @@ class FusedConfig(Frozen):
     min_left_seconds: Positive
     #: Seconds between polls. A float so a test can poll in fractions of a second.
     poll_seconds: Annotated[StrictFloat, Field(gt=0)]
+    #: How long free nodes wait for an inbox file before they are released.
     release_grace_seconds: NodeCount
     reassign: StrictBool
     #: The inbox directory for further lines files, None for no inbox.
     inbox: pathlib.Path | None
-    note_file: StrictStr
 
 
 def load_fused_config(path: pathlib.Path) -> FusedConfig:

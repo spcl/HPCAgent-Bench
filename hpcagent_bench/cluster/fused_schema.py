@@ -54,9 +54,11 @@ class DropReason(enum.Enum):
 
 
 class WarnReason(enum.Enum):
-    """The ``reason`` of a ``warn`` event: the launcher could not read the job's state from ``source``."""
+    """The ``reason`` of a ``warn`` event: what ``source`` said, or could not say, about the job."""
 
     TIME_UNKNOWN = "time-unknown"
+    #: Slurm took ``nodes`` out of the job: a node failure the job survived (``--no-kill``).
+    NODE_LOST = "node-lost"
     UNAVAILABLE = "unavailable"
 
 

@@ -45,14 +45,13 @@ scheduler:
   limits_ceiling: ''
   # Launcher knobs, compiled from this file: the launcher takes no shell default for any of them.
   fused_min_left_seconds: 3600
-  # Booked on top of the fused plan's makespan, for the launcher's startup and polls.
-  fused_start_margin_seconds: 600
+  # Booked on top of the fused plan's makespan, for the launcher's startup and polls. Longer than the ten minutes the launcher waits for a squeue that fails (``launch.fused.BLIND_ROUNDS``): a line whose floor is its whole walltime must still start after them.
+  fused_start_margin_seconds: 1800
   fused_poll_seconds: 30
+  # How long free nodes wait for a ``fused_inbox`` file before they go back; without an inbox they go at once.
   fused_release_grace_seconds: 1800
   fused_reassign: false
   fused_inbox: ''
-  # The suffix of each run's note file under the launcher's logs directory.
-  fused_note_file: note
 
 resources:
   # The hardware the setups run on (systems.yaml names it per system); empty: the system's.

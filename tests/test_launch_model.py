@@ -18,7 +18,7 @@ PLAN_SCHEMA = paths.ROOT / "hpcagent_bench" / "launch" / "plan_schema.py"
 
 
 def test_fused_config_takes_whole_or_fractional_poll_seconds(tmp_path: pathlib.Path) -> None:
-    base = {"min_left_seconds": 3600, "release_grace_seconds": 0, "reassign": False, "inbox": None, "note_file": "note"}
+    base = {"min_left_seconds": 3600, "release_grace_seconds": 0, "reassign": False, "inbox": None}
     path = tmp_path / "fused.json"
     for poll in (30, 0.1):
         path.write_text(json.dumps({**base, "poll_seconds": poll}))

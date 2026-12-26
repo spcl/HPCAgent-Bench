@@ -167,6 +167,8 @@ joint: <N> setups (<names>) as <name>, <HH:MM:SS>                      # joint
 prepared <name> (<n> nodes ...) -- not submitted
 ```
 
+A dry run ends with everything a submission would refuse (`refusing to submit: ...`, on stderr).
+
 The allocation defaults to `scheduler.launch: allocation` even when the experiment file does not spell a mode;
 see [launch.md](launch.md#several-setups-in-one-job) for the instance-line format, the launcher's start floors and
 the health check. A pool setup cannot be submitted by `submit.sh`: the path refuses it naming the pool, because no

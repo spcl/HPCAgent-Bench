@@ -316,6 +316,8 @@ def resolve(
         if field not in values:
             option, variable = FIELDS[field]
             raise SystemExit(f"job submit: no {field.replace('_', ' ')}: pass {option} or set ${variable}")
+    if "account" in required and values["account"] == "root":
+        raise SystemExit("job submit: account root is not a project account: set scheduler.account")
     extras = {extra: str(flags.get(extra) or environ.get(EXTRAS[extra][1]) or entry.get(extra, "")) for extra in EXTRAS}
     extras["fast_scratch"] = string.Template(extras["fast_scratch"]).safe_substitute(environ)
     return Resolved(name, values, extras)

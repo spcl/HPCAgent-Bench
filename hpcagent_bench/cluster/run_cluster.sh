@@ -837,13 +837,15 @@ wait_step_bounded() {
 # stop the agents through Slurm: their TERM handler records attempts as cancelled by the job (resumable)
 # and steps exit, ending the run through the normal path.
 job_end_watch() {
-    local end_at
+    local end_at agents
     while sleep 60; do
         end_at="$(SLURM_TIME_FORMAT=standard squeue -h -j "${SLURM_JOB_ID:-0}" -o %e 2>/dev/null)" || continue
         [[ "${end_at}" == 20* ]] || continue
         if (( $(date -d "${end_at}" +%s) - $(date +%s) <= ${JOB_END_RESERVE_SECONDS:-1800} )); then
+            # A squeue that fails now is asked again in a minute: giving up here would lose the merge to the time limit.
+            agents="$(resolve_step_id "${AGENT_NODELIST}")" || continue
             echo "===== the job ends at ${end_at}: stopping the agents to record, grade and merge before it =====" >&2
-            signal_step "$(resolve_step_id "${AGENT_NODELIST}" || true)"
+            signal_step "${agents}"
             break
         fi
     done
@@ -902,6 +904,17 @@ else
     fi
 fi
 
+# read_job_end: the job's end (epoch seconds), or the last error once squeue failed for five minutes: a short outage of
+# the controller must not leave a finished run without its grades and its results DB.
+read_job_end() {
+    local tries=10 answer
+    until answer="$(hpcagent_bench_site job-end "${SLURM_JOB_ID:-0}" 2>&1)"; do
+        (( --tries )) || { printf '%s\n' "${answer}"; return 1; }
+        sleep 30
+    done
+    printf '%s\n' "${answer}"
+}
+
 # Post-run utilization verdicts into the job log; best-effort, never fails the run. No promotion pass
 # here: agent_driver promotes each worker's last correct score while the judge is up.
 
@@ -917,11 +930,13 @@ echo "===== grading deferred /submits ====="
 # Bounded so the drain and the fold below keep JUDGE_DRAIN_RESERVE_SECONDS of the allocation.
 deferred_budget=0
 # An unreadable job end is not an unbounded budget: grade-deferred would run past the allocation and lose its claims.
-if deferred_end_epoch=$(hpcagent_bench_site job-end "${SLURM_JOB_ID:-0}" 2>&1); then
-    deferred_budget=$(( deferred_end_epoch - ${JUDGE_DRAIN_RESERVE_SECONDS:-900} - $(date +%s) ))
+job_end_known=1
+job_end_epoch="$(read_job_end)" || job_end_known=0
+if (( job_end_known )); then
+    deferred_budget=$(( job_end_epoch - ${JUDGE_DRAIN_RESERVE_SECONDS:-900} - $(date +%s) ))
     (( deferred_budget > 0 )) || deferred_budget=1
 else
-    echo "grade-deferred: refusing to start without a time budget: ${deferred_end_epoch}" >&2
+    echo "grade-deferred: refusing to start without a time budget: ${job_end_epoch}" >&2
     deferred_budget=failed
 fi
 IFS=, read -r -a deferred_nodes <<<"${JUDGE_NODELIST}"
@@ -951,14 +966,14 @@ done
 # merge waits for every rank to drain them, leaving JUDGE_DRAIN_RESERVE_SECONDS (default 900).
 drain_args=()
 merge_refusal=""
-if drain_end_epoch=$(hpcagent_bench_site job-end "${SLURM_JOB_ID:-0}" 2>&1); then
-    drain_args=(--drain-deadline "$(( drain_end_epoch - ${JUDGE_DRAIN_RESERVE_SECONDS:-900} ))")
+if (( job_end_known )); then
+    drain_args=(--drain-deadline "$(( job_end_epoch - ${JUDGE_DRAIN_RESERVE_SECONDS:-900} ))")
     IFS=, read -r -a drain_nodes <<<"${JUDGE_NODELIST}"
     for drain_node in "${drain_nodes[@]}"; do
         drain_args+=(--drain-url "http://${drain_node}:$(judge_router_port 0)/in-flight")
     done
 else
-    merge_refusal="squeue cannot report this job's end, so the fold has no drain deadline: in-flight /submit grades would be lost. ${drain_end_epoch}"
+    merge_refusal="squeue cannot report this job's end, so the fold has no drain deadline: in-flight /submit grades would be lost. ${job_end_epoch}"
     echo "FATAL: ${merge_refusal}" >&2
 fi
 
