@@ -1,11 +1,18 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Collect an experiment's recorded data into one self-describing directory, verify it, archive it (copy-only:
-sources read-only, overlapping outputs refused, DBs copied as consistent snapshots, every episode's logs, its Claude
-Code sessions and the extract of its transcripts (:mod:`hpcagent_bench.results.transcripts`; the stream logs and the
-other harnesses' transcripts whole with ``--full-transcripts``), no secret, with every file a re-grade reads: prebuilt libraries, agent libraries). Verify checks every file by hash, every graded source and library by its own hash
-and every recorded episode's transcript extract by presence; ``archive --remove-sources`` is the only removal of run
-data.
+"""Collect an experiment's recorded data into one self-describing directory, verify it, archive it.
+
+Copy-only: sources are read-only, overlapping outputs are refused, DBs are copied as consistent snapshots. A copy holds
+every episode's logs, its Claude Code sessions and the extract of its transcripts
+(:mod:`hpcagent_bench.results.transcripts`, with ``--full-transcripts`` also the stream logs and the other harnesses'
+transcripts whole), the whole archive of every packed episode (:mod:`hpcagent_bench.harness.artifacts`) and every
+file a re-grade reads: prebuilt libraries, agent libraries. Files with the name of a secret (:data:`SECRET_GLOBS`) are
+left out. File contents are not searched: sessions and episode archives hold raw tool output, which can show a key that
+was in the agent's environment.
+
+Verify checks every file by hash, every graded source and library by its own hash, every episode archive against its
+index, and that every recorded episode has a transcript extract that holds its transcript. ``archive
+--remove-sources`` is the only removal of run data.
 
     hpcagent-bench collect copy --out $DATA          # run roots + their DBs, transcripts as extracts
     hpcagent-bench collect copy --full-transcripts --out $DATA   # ... and every transcript file whole
@@ -45,6 +52,9 @@ from hpcagent_bench.results import data_guard, run_identity, transcripts
 from hpcagent_bench.run_layout import (
     AGENTS_DIRNAME,
     CAPTURES_DIRNAME,
+    CLAUDE_SESSIONS,
+    EPISODES_DIRNAME,
+    EPISODES_INDEX,
     JUDGE_DIRNAME,
     MERGE_FAILED_NAME,
     MERGED_DB_NAME,
@@ -53,6 +63,7 @@ from hpcagent_bench.run_layout import (
     TOKENS_NAME,
     TRANSCRIPT_DIRS,
     WORKER_GLOB,
+    WORKSPACES_ARCHIVE,
     run_path,
 )
 from hpcagent_bench.support.zst import ZstdError, zst_tar
@@ -74,12 +85,17 @@ __all__ = [
     "Root",
     "Worker",
     "archive",
+    "archive_damage",
+    "archive_folders",
+    "archive_job",
     "archive_problems",
+    "archived_workers",
     "build_parser",
     "check_roots",
     "copy",
     "copy_db",
     "copy_file",
+    "covers",
     "descended",
     "env_script",
     "extract_kept",
@@ -89,6 +105,7 @@ __all__ = [
     "graded",
     "graded_of",
     "graded_problems",
+    "holds_transcript",
     "in_copy",
     "in_session",
     "in_worker",
@@ -102,11 +119,11 @@ __all__ = [
     "over_extracts",
     "plan",
     "quick_check",
-    "readable",
     "remove_sources",
     "roots_of",
     "secret",
     "skipped_dir",
+    "stranded",
     "uncopied",
     "verify",
     "walk",
@@ -247,9 +264,9 @@ def wanted(kind: DataSource, rel: pathlib.PurePath) -> bool:
 
 
 def in_session(rel: pathlib.PurePath) -> bool:
-    """Whether ``rel`` lies in a session folder (:data:`TRANSCRIPT_DIRS`) of an episode's worker directory."""
+    """Whether ``rel`` lies in the Claude Code sessions (:data:`CLAUDE_SESSIONS`) of an episode's worker directory."""
     inner = in_worker(rel)
-    return inner is not None and any(inner.is_relative_to(t) for t in TRANSCRIPT_DIRS)
+    return inner is not None and inner.is_relative_to(CLAUDE_SESSIONS)
 
 
 def worker_of(rel: pathlib.PurePosixPath) -> pathlib.PurePosixPath | None:
@@ -282,29 +299,160 @@ def workers(root: Root, files: Iterable[pathlib.PurePosixPath]) -> list[Worker]:
 
 @dataclasses.dataclass(frozen=True, slots=True)
 class Plan:
-    """What a copy takes of one root: its files, the workers it writes an extract for, and the workers it refuses
-    (a harness with no extractor, unless the transcripts are kept whole)."""
+    """What a copy takes of one root: its files (``place in the copy -> file of the root``, both relative), the workers
+    it writes an extract for, and why it refuses the root."""
 
-    files: list[pathlib.PurePosixPath]
+    files: dict[pathlib.PurePosixPath, pathlib.PurePosixPath]
     extracts: list[Worker]
     refused: list[str]
 
 
-def plan(root: Root, *, full: bool) -> Plan:
+def archive_folders(top: pathlib.Path) -> list[pathlib.Path]:
+    """The absolute path of every folder under ``top`` that holds an episode archive or the index of a job's archives,
+    whatever the folders above it are named. The leftovers of a pack that was cut off (``.<label>.partial``) are none."""
+    from hpcagent_bench.harness import artifacts  # Lazy: artifacts imports this module.
+
+    found: list[pathlib.Path] = []
+    for directory, dirs, files in top.absolute().walk():
+        if AGENTS_DIRNAME in dirs and any(directory.glob(WORKER_GLOB)):
+            dirs[:] = [name for name in dirs if name == EPISODES_DIRNAME]  # a job: no other job lies in it
+        dirs[:] = sorted(name for name in dirs if not fnmatch.fnmatch(name, ".*.partial"))
+        if artifacts.EPISODE_JSON in files or (directory.name == EPISODES_DIRNAME and EPISODES_INDEX in files):
+            found.append(directory)
+    return found
+
+
+def archive_job(folder: pathlib.Path) -> pathlib.Path:
+    """The run directory of a folder of :func:`archive_folders`."""
+    return folder.parent if folder.name == EPISODES_DIRNAME else folder.parents[2]
+
+
+def archive_damage(folders: Iterable[pathlib.Path], threads: int) -> list[str]:
+    """What is wrong with the episode archives in ``folders`` (:func:`archive_folders`): a member that is missing or
+    does not have the sha256 its job's index states, an archive no index lists, an index that does not parse."""
+    from hpcagent_bench.harness import artifacts  # Lazy: artifacts imports this module.
+
+    jobs: dict[pathlib.Path, list[pathlib.Path]] = {}
+    for folder in folders:
+        jobs.setdefault(archive_job(folder), []).extend([folder] if folder.name != EPISODES_DIRNAME else [])
+
+    def damage(job: pathlib.Path) -> list[str]:
+        try:
+            indexed = {job / entry.path for entry in artifacts.index(job).values()}
+            problems = artifacts.verify_run(job)
+        except ValueError as exc:
+            return [f"{job / EPISODES_DIRNAME / EPISODES_INDEX}: {exc}"]
+        return problems + [
+            f"{folder}: an episode archive that {EPISODES_INDEX} does not list. `hpcagent-bench runs pack {job}` "
+            "checks and lists it"
+            for folder in jobs[job]
+            if folder not in indexed
+        ]
+
+    with concurrent.futures.ThreadPoolExecutor(threads) as pool:
+        return [problem for problems in pool.map(damage, sorted(jobs)) for problem in problems]
+
+
+def archived_workers(top: pathlib.Path, folders: Iterable[pathlib.Path]) -> dict[pathlib.PurePosixPath, pathlib.Path]:
+    """The episode archive among ``folders`` of each worker directory, relative to the root ``top``, that has one."""
+    from hpcagent_bench.harness import artifacts  # Lazy: artifacts imports this module.
+
+    found: dict[pathlib.PurePosixPath, pathlib.Path] = {}
+    for folder in folders:
+        if folder.name != EPISODES_DIRNAME:
+            worker = artifacts.ArchiveWorker.model_validate_json((folder / artifacts.EPISODE_JSON).read_bytes()).worker
+            found[pathlib.PurePosixPath(archive_job(folder).relative_to(top).as_posix()) / worker] = folder
+    return found
+
+
+def covers(extract: pathlib.Path, root: Root, worker: Worker) -> bool:
+    """Whether the archived ``extract`` was read from every transcript file ``worker`` still has loose, as it is now."""
+    read = transcripts.sources_read(extract)
+    return all(
+        read.get(source.relative_to(worker.rel).as_posix()) == file_sha256(root.path / source)
+        for source in worker.sources
+    )
+
+
+def stranded(job_dir: pathlib.Path) -> set[pathlib.PurePosixPath]:
+    """The worker directories of ``job_dir``, relative to it, with a file of :data:`TRANSCRIPT_DIRS` that is only in
+    the job's workspaces.tar: up to release 1.2.0 the end of a job moved the OpenHands state there."""
+    from hpcagent_bench.harness import artifacts  # Lazy: artifacts imports this module.
+
+    try:
+        members = artifacts.workspace_members(job_dir)
+    except tarfile.TarError as exc:
+        raise SystemExit(f"{job_dir / WORKSPACES_ARCHIVE}: {exc}") from None
+    found: set[pathlib.PurePosixPath] = set()
+    for member in members:
+        rel = pathlib.PurePosixPath(member.name)
+        inner, worker = in_worker(rel), worker_of(rel)
+        if inner is None or worker is None or not member.isreg() or (job_dir / rel).is_file():
+            continue
+        if any(inner.is_relative_to(folder) for folder in TRANSCRIPT_DIRS):
+            found.add(worker)
+    return found
+
+
+def plan(root: Root, *, full: bool, threads: int = 8) -> Plan:
     """:class:`Plan` of ``root``: every collected file (:func:`walk`) but, unless ``full``, the logs an extract
-    replaces. A session file (:data:`TRANSCRIPT_DIRS`) stays whole: it is small and holds the tool results no extract
-    does."""
-    files = list(walk(root))
-    found = workers(root, files) if root.kind is DataSource.RUNS else []
-    extracts = [w for w in found if w.harness in transcripts.EXTRACTORS]
-    refused = [
-        f"{root.path / w.rel}: harness {w.harness!r} has no transcript extractor; collect with --full-transcripts"
-        for w in found
-        if w.harness not in transcripts.EXTRACTORS and not full
-    ]
+    replaces, and every file of every episode archive. A Claude Code session file stays whole: it is small and holds
+    the tool results no extract does.
+
+    The extract of a packed episode is the archive's own, unless the worker directory holds a transcript file the
+    archive does not (an episode that went on after the pack). An archive with no extract (a harness without an
+    extractor, a runner that failed before its first call) stands alone: none is made from the files the pack left.
+    Refused: a damaged archive, and among the workers with no archive one of a harness with no extractor unless
+    ``full``, one with transcript files only in the job's workspaces.tar, and one whose agent ran and whose transcript
+    is gone."""
+    files = {rel: rel for rel in walk(root)}
+    if root.kind is not DataSource.RUNS:
+        return Plan(files, [], [])
+    top = root.path.absolute()
+    folders = archive_folders(top)
+    if cut := [folder for folder in folders if not data_guard.within(archive_job(folder), top)]:
+        return Plan(files, [], [f"{folder}: its job's folder is not in the root {top}" for folder in cut])
+    if damaged := archive_damage(folders, threads):
+        return Plan(files, [], damaged)
+    for folder in folders:
+        for file in sorted(path for path in folder.iterdir() if path.is_file()):
+            rel = pathlib.PurePosixPath(file.relative_to(top).as_posix())
+            files[rel] = rel
+    found = {worker.rel: worker for worker in workers(root, files)}
     if not full:
-        replaced = {source for w in extracts for source in w.sources if not in_session(source)}
-        files = [rel for rel in files if rel not in replaced]
+        for source in (source for worker in found.values() for source in worker.sources if not in_session(source)):
+            files.pop(source, None)
+    archived = archived_workers(top, folders)
+    for rel, folder in archived.items():
+        extract = folder / transcripts.EXTRACT_NAME
+        if extract.is_file() and (rel not in found or covers(extract, root, found[rel])):
+            files[rel / transcripts.EXTRACT_NAME] = pathlib.PurePosixPath(extract.relative_to(top).as_posix())
+            found.pop(rel, None)
+    jobs = {rel.parents[2] for rel in found if rel not in archived}
+    moved = {job / worker for job in jobs for worker in stranded(root.path / job)}
+    extracts: list[Worker] = []
+    refused: list[str] = []
+    for rel, worker in found.items():
+        path = root.path / rel
+        extracted = worker.harness in transcripts.EXTRACTORS
+        lost = transcripts.lost(path, worker.harness, worker.sources)
+        if rel in archived:
+            if extracted and not lost:
+                extracts.append(worker)
+        elif not extracted:
+            if not full:
+                refused.append(
+                    f"{path}: harness {worker.harness!r} has no transcript extractor; collect with --full-transcripts"
+                )
+        elif rel in moved:
+            refused.append(
+                f"{path}: part of its transcript is only in {WORKSPACES_ARCHIVE}. `hpcagent-bench runs pack "
+                f"{root.path / rel.parents[2]}` puts it in an episode archive, which a copy takes whole"
+            )
+        elif lost:
+            refused.append(f"{path}: its agent ran, and its transcript is neither here nor in an episode archive")
+        else:
+            extracts.append(worker)
     return Plan(files, extracts, refused)
 
 
@@ -528,27 +676,34 @@ def worker_dir(job_dir: pathlib.Path, label: str) -> pathlib.Path | None:
 def missing_transcripts(
     db: pathlib.Path, episodes: Iterable[tuple[int, str]], *, full: bool = True
 ) -> list[pathlib.Path]:
-    """For the episodes the job DB ``db`` records in its own job: the worker directories that hold no file, and
-    unless ``full`` (a copy of transcript extracts) the extracts that are missing or unreadable."""
+    """For the episodes the job DB ``db`` records in its own job: the worker directories that hold no file, the
+    extracts that hold no transcript (:func:`holds_transcript`), and unless ``full`` (a copy of transcript extracts) the
+    extracts that are missing, but for an episode whose archive in the copy has none."""
+    from hpcagent_bench.harness import artifacts  # Lazy: artifacts imports this module.
+
     job_dir = job_dir_of(db)
     if job_dir is None or (job := record_identity.job_of_dir(job_dir)) == results_schema.LOCAL_JOB:
         return []
-    folders = set(worker_dirs(job_dir, (label for episode_job, label in episodes if episode_job == job)).values())
-    missing = {f for f in folders if not any(p.is_file() for p in f.rglob("*"))}
-    if not full:
-        missing |= {
-            f / transcripts.EXTRACT_NAME for f in folders - missing if not readable(f / transcripts.EXTRACT_NAME)
-        }
+    archives = artifacts.index(job_dir)
+    missing: set[pathlib.Path] = set()
+    for label, folder in worker_dirs(job_dir, (label for episode_job, label in episodes if episode_job == job)).items():
+        extract = folder / transcripts.EXTRACT_NAME
+        optional = full or (label in archives and transcripts.EXTRACT_NAME not in archives[label].members)
+        if not any(path.is_file() for path in folder.rglob("*")):
+            missing.add(folder)
+        elif (extract.is_file() or not optional) and not holds_transcript(folder):
+            missing.add(extract)
     return sorted(missing)
 
 
-def readable(extract: pathlib.Path) -> bool:
-    """Whether ``extract`` is a transcript extract :func:`transcripts.read` reads."""
+def holds_transcript(worker: pathlib.Path) -> bool:
+    """Whether the extract in the worker directory ``worker`` of a copy reads, and was read from a transcript if the
+    agent ran (:func:`transcripts.lost`)."""
     try:
-        transcripts.read(extract)
+        read = transcripts.sources_read(worker / transcripts.EXTRACT_NAME)
     except ValueError:
         return False
-    return True
+    return not transcripts.lost(worker, transcripts.harness_of(worker), read)
 
 
 def full_copy(out: pathlib.Path) -> bool:
@@ -585,13 +740,13 @@ def copy(roots: Sequence[Root], out: pathlib.Path, *, threads: int = 8, full_tra
     """Copy every collected file of ``roots`` and every file their grades need (:func:`graded`) under ``out``, and
     write each episode's transcript extract in its worker directory there (:func:`plan`; with ``full_transcripts``
     beside the transcript files themselves); write SOURCES.tsv, TRANSCRIPTS, env.sh, SHA256SUMS. Refused
-    (SystemExit, nothing written) for an episode of a harness without an extractor unless ``full_transcripts``."""
+    (SystemExit, nothing written) for every reason :func:`plan` names."""
     check_roots(roots, out)
-    plans = {root: plan(root, full=full_transcripts) for root in roots}
+    plans = {root: plan(root, full=full_transcripts, threads=threads) for root in roots}
     if refused := [line for p in plans.values() for line in p.refused]:
         raise SystemExit("nothing collected:\n" + "\n".join(refused))
     out.mkdir(parents=True, exist_ok=True)
-    jobs = {out / r.dest / rel: r.path.absolute() / rel for r in roots for rel in plans[r].files}
+    jobs = {out / r.dest / rel: r.path.absolute() / file for r in roots for rel, file in plans[r].files.items()}
     jobs |= needed_jobs(roots, [src for dst, src in jobs.items() if is_db(dst)], out)
     over_extracts(write_extract, [(r, w, out / r.dest) for r in roots for w in plans[r].extracts], threads)
     with concurrent.futures.ThreadPoolExecutor(threads) as pool:
@@ -621,7 +776,8 @@ def write_sums(out: pathlib.Path, *, threads: int = 8) -> None:
 
 
 def verify(out: pathlib.Path, *, threads: int = 8) -> list[str]:
-    """Problems with a collected directory: checksum mismatches, missing/extra files, corrupt DBs."""
+    """Problems with a collected directory: checksum mismatches, missing/extra files, corrupt DBs, episode archives
+    that are not what their index states (:func:`archive_damage`), graded answers and transcripts it lacks."""
     sums = out / SUMS
     if not sums.is_file():
         return [f"{sums} missing"]
@@ -638,6 +794,8 @@ def verify(out: pathlib.Path, *, threads: int = 8) -> list[str]:
     for rel in common:
         if is_db(pathlib.PurePath(rel)):
             problems += [f"sqlite {rel}: {msg}" for msg in quick_check(present[rel])]
+    if damaged := archive_damage(archive_folders(out), threads):
+        return problems + damaged
     return problems + graded_problems(out)
 
 
@@ -731,7 +889,8 @@ def listed_roots(out: pathlib.Path) -> list[tuple[Root, pathlib.Path]]:
 
 def uncopied(out: pathlib.Path, *, threads: int = 8) -> list[str]:
     """What removing the roots of ``out`` would lose, checked against the roots as they are now: a file collect takes
-    that the copy lacks or holds other bytes of, a transcript extract the copy lacks or that differs from the one the
+    that the copy lacks or holds other bytes of, an episode archive the copy lacks, whatever the kind of its root, or
+    whose sha256 is not its index's, a transcript extract the copy lacks or that differs from the one the
     root gives now (a transcript that went on growing), an episode of a harness without an extractor in a copy of
     extracts, a row of a results DB its copy lacks or holds other values of (:func:`results_rewrite.held_rows`: an
     episode's ingest or a canon row after the copy is as much a loss as a grade), a copy of one that no longer
@@ -742,16 +901,21 @@ def uncopied(out: pathlib.Path, *, threads: int = 8) -> list[str]:
     texts = frozenset[str]().union(*(entry.texts for entry in graded_of(out)[0].values()))
     problems: list[str] = []
     for root, dest in listed:
-        planned = plan(root, full=full)
+        planned = plan(root, full=full, threads=threads)
         problems += planned.refused
+        if root.kind is not DataSource.RUNS:
+            problems += [
+                f"{folder}: a {root.kind.text} root's episode archives are not collected"
+                for folder in archive_folders(root.path)
+            ]
         current = over_extracts(extract_kept, [(root, worker, dest) for worker in planned.extracts], threads)
         problems += [
             f"{root.path / worker.rel}: its transcript extract is not in the copy as it is now"
             for worker, held in zip(planned.extracts, current, strict=True)
             if not held
         ]
-        for rel in planned.files:
-            src, kept = root.path / rel, dest / rel
+        for rel, file in planned.files.items():
+            src, kept = root.path / file, dest / rel
             if not kept.is_file() or (not is_db(rel) and file_sha256(src) != file_sha256(kept)):
                 problems.append(f"{src}: not in the copy as it is now")
                 continue

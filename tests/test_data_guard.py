@@ -288,6 +288,8 @@ def test_archive_tars_the_workspaces_and_keeps_what_a_regrade_a_merge_and_an_aud
         worker / "tokens.json": "{}",
         worker / "claude.log": "transcript",
         worker / "home" / ".claude" / "projects" / "p" / "session.jsonl": "session",
+        worker / "openhands-state" / "c1" / "base_state.json": "usage per response",
+        worker / "openhands-state" / "c1" / "events" / "event-00000.json": "event",
     }
     for path, text in {**archived, **kept}.items():
         path.parent.mkdir(parents=True, exist_ok=True)
