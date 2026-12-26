@@ -431,8 +431,7 @@ def impact_rows(pairs: list[tuple[str, str]], setup_frame: pd.DataFrame, pair_fr
 
 def load_observations(paths: list[pathlib.Path], card: cost.CostModel | None = None) -> pd.DataFrame:
     """Load observations restricted to setups with an experiment episode id and price task tokens."""
-    frames = [studies.read_observations(path) for path in paths]
-    combined = pd.concat(frames, ignore_index=True) if len(frames) > 1 else frames[0]
+    combined = studies.joined([studies.read_observations(path) for path in paths])
     return population.condition_rows(cost.priced(combined, card or theme.cost_card()))
 
 

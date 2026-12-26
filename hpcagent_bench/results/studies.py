@@ -4,17 +4,19 @@
 run-root files are judge records, and the rules every figure applies on read (:func:`read_observations`).
 Databases are opened READ-ONLY."""
 
+import collections
 import contextlib
 import pathlib
+from collections.abc import Iterable, Mapping, Sequence
 from typing import TYPE_CHECKING, NamedTuple
 
 import numpy as np
 
 from hpcagent_bench import packets, study_tags
-from hpcagent_bench.harness import record_identity, results_db
+from hpcagent_bench.harness import record_identity, results_db, results_schema
 from hpcagent_bench.results import recorded_rows
 from hpcagent_bench.results.observation_columns import RowKind
-from hpcagent_bench.run_layout import JUDGE_DIRNAME, MERGE_FAILED_NAME, MERGED_DB_NAME
+from hpcagent_bench.run_layout import AGENTS_DIRNAME, JUDGE_DIRNAME, MERGE_FAILED_NAME, MERGED_DB_NAME
 from hpcagent_bench.spec import excluded_by_default
 from hpcagent_bench.stats import population
 
@@ -26,6 +28,7 @@ __all__ = [
     "OBSERVATION_DB_SUFFIXES",
     "SHARD_DEPTH",
     "AgentIndices",
+    "LocalRunsMergedError",
     "agent_indices",
     "drop_adhoc_rows",
     "drop_cancelled_episode_rows",
@@ -35,12 +38,14 @@ __all__ = [
     "episode_labels",
     "episode_rows",
     "group_answer",
+    "joined",
     "judge_database",
     "merge_failed",
     "merged_shard",
     "numeric",
     "read_observations",
     "read_table",
+    "refuse_merged_local_runs",
     "setup_rows",
 ]
 
@@ -112,9 +117,11 @@ def setup_rows(
     setup name and ``packet`` canonical (blank = the control); unregistered models dropped, no speedup/token filter."""
     from hpcagent_bench.stats import cost
 
-    frame = population.condition_rows(cost.priced(read_observations(path), card or cost.resolve()))
+    recorded = read_observations(path)
+    require_column(recorded, path, "packet")
+    frame = population.condition_rows(cost.priced(recorded, card or cost.resolve()))
     frame = population.select_setups(frame, prefix, setups)
-    packet = frame["packet"].fillna("").astype(str).map(packets.canonical) if "packet" in frame else ""
+    packet = frame["packet"].fillna("").astype(str).map(packets.canonical)
     frame = frame.assign(model=frame["setup"].astype(str).map(study_tags.model_of), packet=packet)
     return frame.loc[frame["model"] != "other"]
 
@@ -128,6 +135,8 @@ def read_observations(path: pathlib.Path, platform: str = population.DEFAULT_PLA
         frame = pd.read_csv(path, low_memory=False)
     else:
         frame = read_table(path, OBSERVATIONS_TABLE)
+    require_column(frame, path, population.SLOT_COLUMN)
+    refuse_merged_local_frame(frame)
     # first: a re-timing elsewhere shares its answer's key and would read as a resubmission
     frame = drop_adhoc_rows(population.on_platform(frame, platform))
     for rule in (
@@ -300,3 +309,72 @@ def drop_cancelled_episode_rows(frame: "pd.DataFrame") -> "pd.DataFrame":
     dropped = episode_labels(frame).isin(cancelled)
     warnings.warn(f"dropped {int(dropped.sum())} row(s) of {len(cancelled)} cancelled task(s) (spec X8)", stacklevel=2)
     return frame.loc[~dropped]
+
+
+class LocalRunsMergedError(ValueError):
+    """Two local runs hold an episode of one name, and no job id tells them apart."""
+
+
+def run_directory(judge_db: str) -> pathlib.Path:
+    """The run directory a row's ``judge_db`` lies in: above its ``judge/`` tree (above ``agents/`` in an old extract,
+    whose episode rows name the worker directory), else the database's own folder."""
+    path = pathlib.Path(judge_db)
+    inside = (parent.parent for parent in path.parents if parent.name in (JUDGE_DIRNAME, AGENTS_DIRNAME))
+    return next(inside, path.parent)
+
+
+def refuse_merged_local_runs(rows: Iterable[Mapping[str, object]]) -> None:
+    """Raise :class:`LocalRunsMergedError` when observation ``rows`` of several local runs share an episode.
+
+    An episode is named by run root, job, episode id and kernel. A local run has no job, so a repeat of it under the
+    same run root carries the same name. Runs are told apart by ``run_uid``, and by the run directory of the judge
+    database where the uid is not known."""
+    uids: dict[tuple[str, str], dict[str, None]] = collections.defaultdict(dict)
+    named: dict[tuple[str, str], dict[str, None]] = collections.defaultdict(dict)
+    unnamed: dict[tuple[str, str], dict[str, None]] = collections.defaultdict(dict)
+    for row in rows:
+        label = recorded_rows.cell_text(row.get("episode_id"))
+        if recorded_rows.cell_text(row.get("job")) or label in ("", recorded_rows.ADHOC_EPISODE_ID):
+            continue
+        episode = (recorded_rows.cell_text(row.get("run_root")), label)
+        uid = recorded_rows.cell_text(row.get("run_uid"))
+        directory = str(run_directory(recorded_rows.cell_text(row.get("judge_db"))))
+        if uid in ("", results_schema.UNKNOWN_RUN_UID):
+            unnamed[episode][directory] = None
+        else:
+            uids[episode][uid] = None
+            named[episode][directory] = None
+    for episode in sorted({*uids, *unnamed}):
+        runs = [*uids[episode], *(folder for folder in unnamed[episode] if folder not in named[episode])]
+        if len(runs) > 1:
+            raise LocalRunsMergedError(
+                f"episode {episode[1]} under run root {episode[0]!r} was recorded by {len(runs)} local runs without a "
+                f"job id ({', '.join(runs)}), which would read as one: give each run a run root of its own name"
+            )
+
+
+def joined(frames: "Sequence[pd.DataFrame]") -> "pd.DataFrame":
+    """The observation ``frames`` of several files as one; local runs that would merge are refused
+    (:func:`refuse_merged_local_runs`)."""
+    import pandas as pd
+
+    frame = pd.concat(frames, ignore_index=True)
+    refuse_merged_local_frame(frame)
+    return frame
+
+
+def refuse_merged_local_frame(frame: "pd.DataFrame") -> None:
+    """:func:`refuse_merged_local_runs` over the job-less rows of ``frame``."""
+    if not set(JOB_EPISODE_KEY) <= set(frame.columns):
+        return
+    local = frame.loc[frame["job"].map(recorded_rows.cell_text) == ""]
+    columns = [name for name in (*JOB_EPISODE_KEY, "run_uid", "judge_db") if name in local.columns]
+    refuse_merged_local_runs(local[columns].drop_duplicates().to_dict("records"))
+
+
+def require_column(frame: "pd.DataFrame", path: pathlib.Path, column: str) -> None:
+    """Refuse a table at ``path`` without ``column``: a default in its place would state what the file does not."""
+    if column not in frame.columns:
+        raise population.MixedPopulationError(
+            f"{path}: no {column!r} column; extract the observations again (hpcagent-bench extract)"
+        )

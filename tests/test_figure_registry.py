@@ -67,7 +67,7 @@ def test_setup_rows_read_the_condition_off_the_recorded_packet(tmp_path: pathlib
     packet, read as the CPU tool packet it was: the recorded column decides, never the setup name."""
     path = tmp_path / "observations.csv"
     pd.DataFrame(
-        [{"setup": "renamed-qwen38-c", "packet": "cpf-tool-cpu", "kernel": "k", "row_kind": "submission"}]
+        [{"setup": "renamed-qwen38-c", "packet": "cpf-tool-cpu", "kernel": "k", "row_kind": "submission", "slot": 1}]
     ).to_csv(path, index=False)
 
     frame = studies.setup_rows(path, prefix="")
