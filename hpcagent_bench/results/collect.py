@@ -37,7 +37,6 @@ import stat
 import sys
 import tarfile
 from collections.abc import Callable, Iterable, Iterator, Sequence
-from collections.abc import Set as AbstractSet
 
 from hpcagent_agent.coded import Coded
 from hpcagent_agent.driver.driver_env import MCP_SERVER_NAME
@@ -128,7 +127,6 @@ __all__ = [
     "verify",
     "walk",
     "wanted",
-    "worker_dir",
     "worker_of",
     "workers",
     "write_extract",
@@ -587,8 +585,6 @@ class Need:
     #: Its sha256; ``""`` for an agent folder, whose grades recorded only a digest of its files' times.
     sha256: str
     what: str
-    #: A source text: a copy holds it as well in any results DB storing a text of that hash.
-    text: bool = False
 
     def files(self) -> list[pathlib.Path]:
         """The files of this need where it is: the file, or an agent folder's ``lib``/``include``."""
@@ -597,10 +593,8 @@ class Need:
         listings = [data_guard.listed(self.path / sub) for sub in data_guard.ARCHIVE_KEEP]
         return sorted(file for listing in listings for file in listing.files if file.is_file())
 
-    def met(self, kept: pathlib.Path | None, texts: AbstractSet[str]) -> bool:
-        """Whether a copy holds this need at ``kept``, or as one of the source ``texts`` its results DBs store."""
-        if self.text and self.sha256 in texts:
-            return True
+    def met(self, kept: pathlib.Path | None) -> bool:
+        """Whether a copy holds this need at ``kept``."""
         if kept is None:
             return False
         if self.sha256:
@@ -615,8 +609,6 @@ class Graded:
     #: Sources a grade names whose stored text is missing or does not hash to its key.
     unhashed: list[str]
     needs: list[Need]
-    #: The hashes of every source text the DB stores whole.
-    texts: frozenset[str]
     #: ``(job, label)`` of every episode it records.
     episodes: list[tuple[int, str]] = dataclasses.field(default_factory=list)
 
@@ -629,14 +621,9 @@ def graded(db: pathlib.Path, *, finished: bool) -> Graded:
         libraries = conn.execute("SELECT DISTINCT library, library_hash FROM grades WHERE library != ''").fetchall()
         folders = conn.execute("SELECT DISTINCT agent_root FROM grades WHERE agent_libs != ''").fetchall()
         episodes = [(int(job), str(label)) for job, label in conn.execute("SELECT DISTINCT job, label FROM episodes")]
-        texts = frozenset(
-            str(digest)
-            for digest, text in conn.execute("SELECT hash, text FROM sources")
-            if results_db.source_hash(str(text)) == digest
-        )
     needs = [Need(run_path(str(lib), db), str(digest), f"library {lib}") for lib, digest in libraries]
     needs += [Need(run_path(str(root), db), "", f"agent libraries {root}") for (root,) in folders]
-    return Graded(unhashed, needs, texts, episodes)
+    return Graded(unhashed, needs, episodes)
 
 
 def job_dir_of(db: pathlib.Path) -> pathlib.Path | None:
@@ -688,12 +675,6 @@ def worker_dirs(job_dir: pathlib.Path, labels: Iterable[str]) -> dict[str, pathl
         elif composed not in claimed:
             found[label] = composed
     return found
-
-
-def worker_dir(job_dir: pathlib.Path, label: str) -> pathlib.Path | None:
-    """The worker directory of episode ``label`` in ``job_dir`` (:func:`worker_dirs`); None for a label of no driver
-    episode or one whose composed folder another episode's record claims."""
-    return worker_dirs(job_dir, (label,)).get(label)
 
 
 def missing_transcripts(
@@ -843,7 +824,6 @@ def graded_problems(out: pathlib.Path) -> list[str]:
     homes = [(root.path, dest) for root, dest in listed_roots(out)] if (out / SOURCES).is_file() else []
     full = full_copy(out)
     found, problems = graded_of(out)
-    texts = frozenset[str]().union(*(entry.texts for entry in found.values()))
     for db, entry in found.items():
         rel = db.relative_to(out).as_posix()
         problems += [f"source {digest} of {rel}: missing, or its text does not hash to it" for digest in entry.unhashed]
@@ -853,7 +833,7 @@ def graded_problems(out: pathlib.Path) -> list[str]:
         ]
         for need in entry.needs:
             inside = data_guard.within(data_guard.real(need.path), data_guard.real(out))
-            if not need.met(need.path if inside else in_copy(need.path, homes), texts):
+            if not need.met(need.path if inside else in_copy(need.path, homes)):
                 problems.append(
                     f"{need.what} of {rel}: not in the copy" + (f" with sha256 {need.sha256}" if need.sha256 else "")
                 )
@@ -917,7 +897,6 @@ def uncopied(out: pathlib.Path, *, threads: int = 8) -> list[str]:
     listed = listed_roots(out)
     full = full_copy(out)
     homes = [(data_guard.real(root.path), dest) for root, dest in listed]
-    texts = frozenset[str]().union(*(entry.texts for entry in graded_of(out)[0].values()))
     problems: list[str] = []
     for root, dest in listed:
         planned = plan(root, full=full, threads=threads)
@@ -966,9 +945,7 @@ def uncopied(out: pathlib.Path, *, threads: int = 8) -> list[str]:
                 problems.append(f"{src}: the files its grades need are not checked ({exc})")
                 continue
             problems += [
-                f"{need.what} of {src}: not in the copy"
-                for need in needs
-                if not need.met(in_copy(need.path, homes), texts)
+                f"{need.what} of {src}: not in the copy" for need in needs if not need.met(in_copy(need.path, homes))
             ]
     return problems
 
