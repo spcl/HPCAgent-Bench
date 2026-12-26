@@ -8,7 +8,7 @@ and in `docs/serving/<tag>.md`; copy them from there.
 
 | File | Change |
 |---|---|
-| `experiments.yaml` `model.<tag>` (in the site directory, `experiments/` or `$HPCAGENT_BENCH_EXPERIMENTS_DIR`) | the model, once: `extends` names its serving layers (`replicas`, `sglang`, `pp`, `service`), `env` its serving keys, and `name` (display name) and `serves` (`org/Name`) give it a colour and marker slot in figures, so add it after the existing models; see [registry.md](registry.md) |
+| `experiments.yaml` `model.<tag>` (in the site directory, `experiments/` or `$HPCAGENT_BENCH_EXPERIMENTS_DIR`) | the model, once: `extends` names its serving layers (`replicas`, `sglang`, `service`), `config` its serving keys, and `name` (display name) and `serves` (`org/Name`) give it a colour and marker slot in figures, so add it after the existing models; see [registry.md](registry.md) |
 | `experiments.yaml` `experiment.<experiment>.models.<tag>` | effort ladder, context and engine args (a model with a layer renders in any experiment; add an entry only for what differs) |
 | `docs/serving/<tag>.md` | the measurements behind the recipe |
 
@@ -22,34 +22,32 @@ layout. Success prints `WEIGHTS READY`.
 MODELS="org/Name" INFERENCE_CE_ENV=<edf name> sbatch containers/inference/fetch_weights.sbatch
 ```
 
-**2. Write the env files.** Copy the pair with the same engine and node shape (`qwen38`, `oss120b`:
-one node; `kimi27sglang`: four nodes in `pp` mode). From `model.qwen38` with its layers resolved and
-`experiments.yaml` `experiment.experiment.models.qwen38`, trimmed:
-
-```bash
-# model.qwen38, extends: [replicas, sglang]
-INFERENCE_NODES=1                    # layer.replicas
-INFERENCE_MODE=replicas              # layer.replicas
-INFERENCE_CE_ENV=hpcagent-bench-sglang-mi300-latest
-INFERENCE_ENGINE=sglang              # layer.sglang
-VLLM_MODEL=Qwen/Qwen3.8-27B
-VLLM_SERVED_MODEL=hpcagent-bench-vllm   # layer.served
-HPCAGENT_BENCH_OPTIMIZER=Qwen/Qwen3.8-27B
-```
+**2. Write the model's tables.** Copy the model with the same engine and node shape. From `qwen38` of the example site
+(`hpcagent_bench/examples/experiments/experiments.yaml`):
 
 ```yaml
 # experiments.yaml
+model:
+  qwen38:
+    name: Qwen3.8-27B
+    serves: Qwen/Qwen3.8-27B
+    extends: [replicas, sglang]
+    config:
+      images.edf.inference: hpcagent-bench-sglang-mi300-latest
+      inference.model: Qwen/Qwen3.8-27B
+      agent.optimizer: Qwen/Qwen3.8-27B
+
 experiment:
-  experiment:
+  example-mi300:
     models:
       qwen38:
-        HPCAGENT_BENCH_AGENT_EFFORT_LADDER: [low, medium, xhigh]
-        CONTEXT_LENGTH: 262144
-        SGLANG_EXTRA_ARGS: "--chat-template ${HPCAGENT_BENCH_REPO}/containers/inference/chat-template-qwen38.jinja --context-length 262144 --mem-fraction-static 0.306 --reasoning-parser qwen3 --tool-call-parser qwen3_coder --enable-metrics"
+        agent.effort_ladder: [low, medium, xhigh]
+        inference.context_length: 262144
+        inference.extra_args: "--chat-template ${HPCAGENT_BENCH_REPO}/containers/inference/chat-template-qwen38.jinja --context-length 262144 --reasoning-parser qwen3 --tool-call-parser qwen3_coder --enable-metrics"
 ```
 
-A list is written once as its words in double quotes (an empty list is `""`) and a text with whitespace is
-double-quoted too, so no value carries its own shell quotes.
+Every key is a dotted key of `config.yaml`, checked when the file loads. The job's environment holds them under the names
+below:
 
 | Key | Meaning |
 |---|---|

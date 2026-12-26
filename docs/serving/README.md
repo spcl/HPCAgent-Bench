@@ -176,7 +176,8 @@ thrashing ([`knobs.md`](knobs.md#the-kv-pool-threshold)). For vLLM, grep
 **Empty is a value.** `inference.sglang.attention_backend` defaults to `aiter`, and an empty string omits the flag, for a
 checkpoint whose architecture selects a backend of its own.
 
-**Layers, last assignment wins.** `common` < `site` < `experiments.yaml` experiment < `model.<m>` < `experiments.yaml` `models.<m>`
+**Layers, last assignment wins.** `config.yaml` < `site` < the requests preset < experiment `config` < the
+model's layers and `config` < experiment `models.<m>`
 ([Env layers](../experiments.md#env-layers)); a layer can override a key, never unset it.
 Render one with `hpcagent_bench/cluster/env_layers.sh render experiment:<m>`. `serve-only.sbatch` sources the render, then
 `serve` (zero judge and agent nodes, `RUN_ROOT`) and an optional `SERVE_ENV_FILE`, under `set -a`.
@@ -197,7 +198,7 @@ Node-to-node spread is about 30%. Re-measure a flag change **on one node, back t
 ## 8. Benchmarking a configuration, and the guards
 
 A serving configuration is measured, not guessed. `bench.<name>` of `experiments.yaml` is one candidate: the
-`model` whose `SGLANG_EXTRA_ARGS` it edits, flags to `set` (a bare flag is `""`) or `drop`, and other env keys in `env`.
+`model` whose `SGLANG_EXTRA_ARGS` it edits, flags to `set` (a bare flag is `""`) or `drop`, and other config keys in `config`.
 
 ```bash
 hpcagent-bench serve-bench submit kimi27sglang --config kimi-base --config kimi-ep4-triton   # 1 to 3 serve-only jobs

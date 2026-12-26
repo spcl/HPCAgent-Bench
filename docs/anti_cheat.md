@@ -520,7 +520,7 @@ endpoint, the policy and the override in the message. The override is one line i
 entry or its env file):
 
 ```
-HPCAGENT_BENCH_AGENT_NETWORK: open    # experiments.yaml, in the model's env
+agent.network: open                   # experiments.yaml, in the model's config
 HPCAGENT_BENCH_AGENT_NETWORK=open     # an env file
 ```
 
