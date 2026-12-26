@@ -26,10 +26,10 @@ from collections.abc import Mapping, Sequence
 
 import numpy as np
 import pandas as pd
-from scipy.stats import binom, binomtest, norm  # pyright: ignore[reportMissingTypeStubs]
+from scipy.stats import binom, binomtest  # pyright: ignore[reportMissingTypeStubs]
 
 from hpcagent_bench import config_codes
-from hpcagent_bench.stats import limits, population, population_answers, rules, significance, summary, theme
+from hpcagent_bench.stats import limits, population, population_answers, rules, significance, summary
 
 __all__ = [
     "AA_NULL_COLUMNS",
@@ -43,7 +43,6 @@ __all__ = [
     "clopper_pearson",
     "compare_cells",
     "compare_setups",
-    "detectable_ratio",
     "log2_spread",
     "median_interval",
     "median_ranks",
@@ -53,7 +52,6 @@ __all__ = [
     "refuse_unrun",
     "reliability_table",
     "sd_log",
-    "sigma_log",
     "solve_count",
 ]
 
@@ -125,29 +123,6 @@ def sd_log(values: Sequence[float]) -> float:
     if not np.all(np.isfinite(ordered)) or not np.all(ordered > 0.0):
         raise rules.FigureInputError(f"sd_log needs finite positive values; got {ordered.tolist()}")
     return float(np.std(np.log(ordered), ddof=1))
-
-
-def sigma_log(values: Sequence[float], min_repetitions: int | None = None) -> float:
-    """σ_ln of a designed repeat, refusing a cell below ``statistics.min_repetitions`` runs: a spread from a
-    handful of runs is not the paper's σ."""
-    floor = theme.min_repetitions() if min_repetitions is None else min_repetitions
-    if len(values) < floor:
-        raise rules.FigureInputError(f"σ_ln needs at least {floor} runs; got {len(values)}")
-    return sd_log(values)
-
-
-def detectable_ratio(sigma: float, alpha: float | None = None, power: float | None = None) -> float:
-    """The smallest ratio a repeat of this spread can detect at ``alpha`` and ``power`` (``alpha`` defaulting to
-    ``statistics.alpha``, ``power`` to :data:`significance.DETECTABLE_POWER`):
-    ``exp((z(1-alpha/2) + z(power)) * sigma)``."""
-    if not math.isfinite(sigma) or sigma < 0.0:
-        raise rules.FigureInputError(f"detectable_ratio needs a finite non-negative σ_ln; got {sigma!r}")
-    level = summary.default_alpha() if alpha is None else alpha
-    achieved = significance.DETECTABLE_POWER if power is None else float(power)
-    if not 0.0 < level < 1.0 or not 0.0 < achieved < 1.0:
-        raise rules.FigureInputError(f"alpha {level!r} and power {achieved!r} must both lie in (0, 1)")
-    critical = float(norm.ppf(1.0 - level / 2.0)) + float(norm.ppf(achieved))
-    return math.exp(critical * sigma)
 
 
 @dataclasses.dataclass(frozen=True, slots=True)

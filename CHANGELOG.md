@@ -274,6 +274,7 @@ Runs at float64, the default, are unchanged unless a line says so.
 - `plot scaling`: a geomean is drawn only where every kernel and input was measured.
 - Two setups on one side, line or cell of a figure are refused.
 - `statistics.bootstrap.resamples`, `replicates` and `seed` take effect.
+- `reliability.sigma_log`, `reliability.detectable_ratio` and `theme.min_repetitions`, which nothing used, are gone.
 
 ### Episodes and collected data
 

@@ -72,25 +72,13 @@ def test_the_rate_and_median_intervals_follow_statistics_alpha() -> None:
         assert reliability.median_ranks(20) == (4, 17)
 
 
-def test_sigma_log_is_the_papers_spread_of_logged_solved_runs() -> None:
+def test_sd_log_is_the_papers_spread_of_logged_solved_runs() -> None:
     values = (2.0, 4.0, 8.0, 16.0)
     expected = math.log(2.0) * math.sqrt(5.0 / 3.0)  # logs ln2..4ln2, sample sd of four equally spaced values
     assert reliability.sd_log(values) == pytest.approx(expected)
     assert math.isnan(reliability.sd_log([2.0]))
     with pytest.raises(rules.FigureInputError, match="finite positive"):
         reliability.sd_log([2.0, math.nan])
-    with (
-        config.overridden("statistics.min_repetitions", 25),
-        pytest.raises(rules.FigureInputError, match="at least 25"),
-    ):
-        reliability.sigma_log(values)
-
-
-def test_detectable_ratio_grows_with_spread_and_refuses_a_bad_spread() -> None:
-    assert reliability.detectable_ratio(0.0) == pytest.approx(1.0)
-    assert reliability.detectable_ratio(0.3) > reliability.detectable_ratio(0.1)
-    with pytest.raises(rules.FigureInputError, match="non-negative"):
-        reliability.detectable_ratio(-0.1)
 
 
 def test_the_aa_null_helpers_are_reachable_from_reliability() -> None:
