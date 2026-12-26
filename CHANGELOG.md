@@ -351,6 +351,7 @@ Runs at float64, the default, are unchanged unless a line says so.
 - Session files and episode archives can show a key that an agent printed. `collect` does not search file contents.
 - The OpenHands runner waits for a `/submit` as long as its grade may take. A shell command of the native runners
   returns at its time limit although a detached process still runs.
+- Two `collect archive` runs that write into one folder keep each other's lines of `archives.jsonl`.
 
 ### Studies
 
