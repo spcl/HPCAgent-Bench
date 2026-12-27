@@ -11,7 +11,7 @@
 #
 # Order: move our packages' `>=` pins to their newest PyPI releases (in the release commit, no pull request), bump the versions (unless pyproject.toml already holds an untagged version), commit and tag locally, build
 # + check + smoke-test the dists, upload them to PyPI, and only then push main and the tag and create the GitHub
-# release. A failure before the upload leaves nothing pushed:
+# release. A failure after the upload began keeps the dists and prints how to finish. One before it leaves nothing pushed:
 # `git reset --hard origin/main && git tag -d vX.Y.Z` undoes it. The CHANGELOG's top "## Unreleased" section (or a
 # staged "## X.Y.Z (unreleased)") becomes "## X.Y.Z (<today's date>)". Needs gh, uv and the checkout's .venv
 # (uv sync); TWINE_USER and TWINE_TOKEN in the environment.
@@ -42,6 +42,7 @@ done
 git fetch -q origin main --tags
 [[ "$(git rev-parse HEAD)" == "$(git rev-parse origin/main)" ]] || die "main is not origin/main; pull or push first"
 ((dry)) || [[ -n "${TWINE_USER:-}" && -n "${TWINE_TOKEN:-}" ]] || die "TWINE_USER and TWINE_TOKEN must be set"
+export -n TWINE_USER TWINE_TOKEN  # the upload alone gets them
 if ! gh run list -R "${SLUG}" -c "$(git rev-parse HEAD)" -w CI --json conclusion -q '.[].conclusion' | grep -qx success; then
     ((without_ci || dry)) || die "no green CI run on $(git rev-parse --short HEAD) (--without-green-ci releases anyway)"
     echo "release.sh: WARNING: $(git rev-parse --short HEAD) has no green CI run" >&2
@@ -241,7 +242,13 @@ if ((dry)); then
     echo "dry run OK: ${tag} builds and passes the smoke; nothing kept"
     exit 0
 fi
+git fetch -q origin main
+[[ "$(git rev-parse HEAD^)" == "$(git rev-parse origin/main)" ]] || die "origin/main moved during the build; nothing uploaded"
+# PyPI takes a file name once: a rebuild after half an upload has other hashes, so these files stay until all is done.
+trap 'echo "release.sh: stopped after the upload began. Finish by hand with the files in ${work}/dist: twine upload --skip-existing, git push --atomic origin main refs/tags/${tag}, gh release create ${tag}" >&2' EXIT
 TWINE_USERNAME="${TWINE_USER}" TWINE_PASSWORD="${TWINE_TOKEN}" uvx twine upload --non-interactive "${dists[@]}"
-git push -q origin main "refs/tags/${tag}"  # a branch can share the tag name
+git push -q --atomic origin main "refs/tags/${tag}"  # a branch can share the tag name
 gh release create "${tag}" -R "${SLUG}" --verify-tag --title "HPCAgent-Bench ${new}" --generate-notes "${dists[@]}"
+trap - EXIT
+rm -rf "${work:?}"
 echo "released https://github.com/${SLUG}/releases/tag/${tag} and https://pypi.org/project/hpcagent-bench/${new}/"
