@@ -211,7 +211,8 @@ Never collected, by name, anywhere: files that hold a key or a token (`.env`, `.
 `.netrc`, `auth.json`, `*secret*`, `*api*key*`, `*.pem`, `*.key`); no extract reads one. The names are all that is
 checked: file contents are not searched. Claude Code's session files and the logs in an episode archive hold raw tool
 output, and the model provider's key of a hosted setup is in the agent's environment, so a command that prints the
-environment puts the key into a copy. Search a copy for your keys before you share it.
+environment puts the key into a copy. Search a copy for your keys before you share it. A copy and a paper bundle are not
+anonymous either: `SOURCES.tsv`, `INDEX.tsv`, `SHA256SUMS`, `README.md` and the databases hold absolute paths, user names among them.
 
 Not collected either, and so removed with the root by `--remove-sources`. The first two rows and the shared folder of a
 packed episode are in its archive, which is collected:
