@@ -80,7 +80,10 @@ def fingerprint(value: object) -> str:
     """A cheap spelling of what a plugin can rely on in ``value``: the kind, and the signature, fields or members."""
     if inspect.isclass(value):
         if issubclass(value, pydantic.BaseModel):
-            return "model:" + ",".join(value.model_fields)
+            # An optional field reads ``name=``, as in a dataclass. A model takes its fields by name, in any order.
+            return "model:" + ",".join(
+                name + ("" if field.is_required() else "=") for name, field in value.model_fields.items()
+            )
         if dataclasses.is_dataclass(value):
             # A defaulted field reads ``name=``: appending one keeps every caller working.
             return "dataclass:" + ",".join(
@@ -141,6 +144,15 @@ def dataclass_grew(before: str, after: str) -> bool:
     return kept and all(field.endswith("=") for field in new[len(old) :])
 
 
+def model_grew(before: str, after: str) -> bool:
+    """Whether pydantic model fingerprint ``after`` keeps every field of ``before`` (none newly required) and adds only
+    optional ones, anywhere: a model is built by field name."""
+    if not (before.startswith("model:") and after.startswith("model:")):
+        return False
+    old, new = (set(text.removeprefix("model:").split(",")) for text in (before, after))
+    return all(field in new or f"{field}=" in new for field in old) and all(field.endswith("=") for field in new - old)
+
+
 def surface_problems(old: dict[str, dict[str, str]], new: dict[str, dict[str, str]]) -> list[str]:
     """What moved between two surface snapshots: a removed or changed name is breaking, an added one needs a regen."""
     problems: list[str] = []
@@ -150,8 +162,9 @@ def surface_problems(old: dict[str, dict[str, str]], new: dict[str, dict[str, st
         for name in sorted(before.keys() & after.keys()):
             if before[name] == after[name]:
                 continue
-            # A dataclass that only appended defaulted fields grew; any other change breaks a plugin.
-            suffix = "added" if dataclass_grew(before[name], after[name]) else f"{before[name]} -> {after[name]}"
+            # A dataclass or model that only gained optional fields grew; any other change breaks a plugin.
+            grew = dataclass_grew(before[name], after[name]) or model_grew(before[name], after[name])
+            suffix = "added" if grew else f"{before[name]} -> {after[name]}"
             problems.append(f"{module_name}.{name}: {suffix}")
         problems += [f"{module_name}.{name}: added" for name in sorted(after.keys() - before.keys())]
     return problems
@@ -386,6 +399,14 @@ async def main():
 
 anyio.run(main)
 """
+
+
+def test_a_model_that_gains_an_optional_field_grew() -> None:
+    assert model_grew("model:name,sizes=", "model:name,by_precision=,sizes=")
+    assert model_grew("model:name,sizes", "model:name,sizes=")
+    assert not model_grew("model:name,sizes=", "model:name,by_precision,sizes=")
+    assert not model_grew("model:name,sizes=", "model:name,sizes")
+    assert not model_grew("model:name,sizes=", "model:name")
 
 
 def test_a_dataclass_that_appends_a_defaulted_field_grew() -> None:
