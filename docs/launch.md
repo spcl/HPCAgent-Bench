@@ -154,13 +154,15 @@ The experiment file's `scheduler.launch` is the one mode key; it takes `waves`, 
 - `waves`: one `services.sbatch` job per setup, packed into waves under `scheduler.max_nodes`.
 - `allocation`: one `launch_fused.sbatch` allocation carrying every setup as its own line (see below). This is
   the default.
-- `joint`: fuse every setup into one setup with `fuse_setups` — one inference server, one judge, every setup's
-  kernels dealt over the same agents — and submit that single job as a wave. Each worker still gets its own
+- `joint`: fuse the setups of each model into one setup with `fuse_setups` — one inference server, one judge, every setup's
+  kernels dealt over the same agents. Each worker still gets its own
   setup's env and the judge grades each request under its setup (`hpcagent_bench/fused.py`), so every episode
-  keeps its own setup's name in the records.
+  keeps its own setup's name in the records. One model is submitted as one `services.sbatch` job. Several models
+  become the lines of one `launch_fused.sbatch` allocation ([a job with several models](#a-job-with-several-models)).
 
-The joint job is named `scheduler.joint_name` (default `joint-<first setup>`; a setup name without separators or
-`..`) and runs for the longest setup's time limit. It holds at least one judge node per `AGENTS_PER_JUDGE_NODE`
+The joint setup is named `scheduler.joint_name` (default `joint-<first setup>`; a setup name without separators or
+`..`), with `-<model>` after it when there are several models. Its time limit covers the problems of all its setups, which
+share the agent nodes. It holds at least one judge node per `AGENTS_PER_JUDGE_NODE`
 (40) agents it runs at once, whatever `JUDGE_NODES` the setups name. A setup split into parts (`-p<k>`) is
 refused. The fusing step alone is `python -m hpcagent_bench.cluster.fuse_setups [--name <job>] <out> <setup env>
 ...`, and `sbatch hpcagent_bench/cluster/services.sbatch <out>/job.env` runs its output. A pool setup
@@ -173,8 +175,9 @@ A dry run (no `--submit`) prints the mode's launch without queueing anything:
 waves:       prepared <setup> (<n> nodes ...) -- not submitted      # once per setup
 allocation:  fused: <N> setups on <M> nodes for <HH:MM:SS>, lines <instances>
              prepared fused job (<M> nodes, <HH:MM:SS>) -- not submitted
-joint:       joint: <N> setups (<names>) as <name>, <HH:MM:SS>
-             prepared <name> (<n> nodes ...) -- not submitted
+joint:       joint: <N> setups (<names>) as <name>, <HH:MM:SS>        # once per model
+             prepared <name> (<n> nodes ...) -- not submitted         # one model
+             the two lines of an allocation                           # several models
 ```
 
 It then lists on stderr what `--submit` would refuse, all of it at once: uncommitted changes, an empty submodule, a
@@ -186,6 +189,39 @@ naming its `env_file` and `setup`), and `<out>/setups.json` each setup's overlay
 (`fused_split.py`). Setups that differ in a key one job holds once are refused (`fuse_setups.JOB_LEVEL`: the served
 model and its server, the judge and service, the node shape, the run root, the limits, and the keys a judge reads once
 per process).
+
+### A job with several models
+
+`examples/experiments/mixed-example.yaml` is one job whose setups use three inference sources at the same time:
+
+| Model | Source | Nodes |
+|---|---|---|
+| `qwen38` | a server of the job (`inference.source: node`) | 1 inference, 1 agent, 1 judge |
+| `dsv41flash` | a gateway with one key (`OPENCODE_API_KEY`) | 1 agent, 1 judge |
+| `kimik31` | a service with a pool of keys (`SWISSAI_RESEARCH_API_KEY*`) | 1 agent, 1 judge |
+
+The parts of the file that make it so:
+
+```yaml
+scheduler:
+  launch: joint
+  joint_name: mixed
+resources:
+  agent_nodes: 1
+  agents_per_node: 40
+run:
+  models: [qwen38, dsv41flash, kimik31]
+  languages: [hip, c]
+  packets: [none, lang-skills]
+```
+
+What belongs to one model (its address, its key variables, its limits per key) stands in the `model.<name>` block of the
+site's `experiments.yaml`, because `config:` in the experiment file sets a key for every model. Submit it from the
+shell that holds the keys ([Swiss AI research service](serving/swiss-ai-research.md)).
+
+Each model is one line of the allocation, with its own agents, judge, run directory, `inference.json` and exit status. A
+service that stops answering ends its own line alone, and the nodes of a line that ended go back to Slurm. Each agent
+node reaches a hosted model through one proxy per key, so the agents stay isolated and hold no key.
 
 ### Many runs in one allocation
 

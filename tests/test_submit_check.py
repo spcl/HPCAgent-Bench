@@ -11,6 +11,7 @@ from hpcagent_agent.judge_key import JUDGE_KEY_ENV, PUBLIC_DEV_KEY
 from hpcagent_bench import config
 from hpcagent_bench.cluster import submit_check
 from hpcagent_bench.harness import hidden_seeds
+from tests.env_render import rendered
 from tests.test_submit_waves import run_bash
 
 #: An account and GPUs per node: the job options no system names.
@@ -130,3 +131,48 @@ def test_a_submission_reads_the_keys_file_its_job_reads(tmp_path: pathlib.Path) 
     keys.chmod(0o444)
     refused = hosted_reasons(tmp_path, hosted, INFERENCE_SERVICE_KEYS_FILE=str(keys))
     assert "is readable by others" in refused["pool"]
+
+
+# Reproducer (never remove): an address that only the submitting shell exported passed every check and never reached the
+# proxies, whose empty api_base falls back to another provider's address, with the keys of this one (protocol.yaml service)
+def test_an_exported_address_does_not_stand_in_for_the_model_blocks(tmp_path: pathlib.Path) -> None:
+    env = tmp_path / "hosted.env"
+    env.write_text(rendered("experiment:oss120bhosted") + "SETUP=hosted\n")
+    done = run_bash(
+        tmp_path,
+        f"ask_service {env} --check-network",
+        SCRATCH=str(tmp_path),
+        FX_API_KEY="sk-fx-c4n4ry",
+        INFERENCE_SERVICE_BASE_URL="https://exported.example.org/v1",
+    )
+    assert done.returncode == 1
+    assert "a service setup must set INFERENCE_SERVICE_BASE_URL (inference.service.base_url)" in done.stderr
+
+
+# Reproducer (never remove): two setups on one key started more agents than it serves, and a whole line held its nodes and
+# waited for the other (submit_common.sh report_key_demand)
+def test_a_launch_says_when_its_setups_start_more_agents_than_their_keys_serve(tmp_path: pathlib.Path) -> None:
+    pool = {"INFERENCE_SERVICE_BASE_URL": "https://pool.example.org/v1", "AGENT_NODES": "2", "AGENTS_PER_NODE": "8"}
+    capped = pool | {"HPCAGENT_BENCH_INFERENCE_SERVICE_KEY_PARALLEL": "10"}
+    setups = {
+        "a": capped,
+        # Another variable, the same key.
+        "b": capped | {"INFERENCE_SERVICE_KEY_ENV": "ALIAS_API_KEY"},
+        "alone": capped | {"INFERENCE_SERVICE_KEY_ENV": "OTHER_API_KEY*"},
+        "uncapped": pool,
+        "no-key": capped | {"INFERENCE_SERVICE_KEY_ENV": "UNSET_API_KEY"},
+        "served": {"INFERENCE_SOURCE": "node"},
+    }
+    envs = []
+    for name, over in setups.items():
+        envs.append(str(tmp_path / f"{name}.env"))
+        text = "".join(f"{key}={value}\n" for key, value in ({"SETUP": name} | HOSTED | over).items())
+        pathlib.Path(envs[-1]).write_text(text)
+    keys = {"POOL_API_KEY": "sk-1", "POOL_API_KEY_1": "sk-2", "ALIAS_API_KEY": "sk-1"}
+    keys |= {"OTHER_API_KEY": "sk-3", "OTHER_API_KEY_1": "sk-4"}
+    done = run_bash(tmp_path, f"WAVE_ENVS=({' '.join(envs)})\nreport_key_demand", **keys)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.splitlines() == [
+        "keys: a, b start 32 agents at once on keys that serve 20 (inference.service.key_parallel): 12 hold their nodes "
+        "and wait"
+    ]
