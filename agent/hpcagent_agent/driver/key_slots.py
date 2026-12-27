@@ -122,14 +122,13 @@ class KeySlots:
         if first not in ("", episode) and not answered and rested <= since <= rested + DOUBT_SECONDS:
             self.refuse(slot)
             return True
-        fresh = now > rested + DOUBT_SECONDS or (answered and since >= rested)
-        if fresh:
+        if now > rested + DOUBT_SECONDS or (answered and since >= rested):
             partial = path.with_name(f"{path.name}.{uuid.uuid4().hex}")
             partial.write_text(episode, encoding="utf-8")
             os.utime(partial, (now + seconds, now + seconds))
             partial.replace(path)
-        if fresh or first == episode:
-            # The others whose requests were out just then ask again after this rest, and do not lengthen it.
+        if now >= rested:
+            # While it rests, the others whose requests were out just then wait for the same moment.
             self.rest(slot, seconds)
         return False
 

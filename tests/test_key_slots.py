@@ -192,6 +192,19 @@ def test_the_episodes_refused_in_one_moment_do_not_lengthen_the_rest(
     assert slots.resting(0) <= 60
 
 
+# Reproducer (never remove): a request sent before the key's rest and refused after it set no new rest, so the episode asked
+# again at once and a second short outage took the key out for the run (key_slots.KeySlots.doubt)
+def test_a_second_refusal_after_the_rest_is_followed_by_a_rest_too(
+    tmp_path: pathlib.Path, run_config: RunFileWriter
+) -> None:
+    slots = slots_of(launched(tmp_path, run_config, keys=1))
+    now = time.time()
+    assert not slots.doubt(0, "a", now - 5000, answered=True, seconds=-100.0)  # its rest ended 100 s ago
+    assert not slots.doubt(0, "b", now - 500, answered=True, seconds=60.0)
+    assert slots.resting(0) > 0
+    assert slots.doubt(0, "b", now + 61, answered=False, seconds=60.0), "refused once more, it is out"
+
+
 def test_a_throttled_key_rests_while_another_serves(tmp_path: pathlib.Path, run_config: RunFileWriter) -> None:
     slots = slots_of(launched(tmp_path, run_config, inference__service__key_agents=1))
     with slots.lease(never()) as lease:
