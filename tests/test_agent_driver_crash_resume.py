@@ -1085,6 +1085,10 @@ HOSTED_ENV = (
 )
 
 
+#: How the pinned CLI ends on a proxy or server that is gone.
+CONNECTION_REFUSED = "API Error: Connection refused — a firewall or proxy may be blocking it (ConnectionRefused)"
+
+
 def service_keys(tmp_path: pathlib.Path, *names: str) -> key_slots.KeySlots:
     return key_slots.KeySlots(names, tmp_path / "key-slots")
 
@@ -1103,6 +1107,8 @@ def refused_leg(text: str) -> list[str]:
         ("API Error: 402 insufficient credit", True),
         ("Failed to authenticate. API Error: 403 no access", True),
         ("API Error: 500 upstream failed", False),
+        (CONNECTION_REFUSED, False),
+        ("Request timed out", False),
         ("API Error: Request rejected (429) · allowance used up", False),
     ],
 )
@@ -1119,6 +1125,20 @@ def test_an_episode_goes_on_with_another_key_when_its_own_is_of_no_use(
     assert ledger_causes(tmp_path) == [(False, "agent")]
     assert (slots.refused(0), slots.resting(0) > 0) == (refused, not refused)
     assert slots.leased == [0, 0]
+
+
+# Reproducer (never remove): an agent whose own model server was gone ended as the agent's failure on its first attempt,
+# since no mark knew the CLI's text (service_faults.service_fault)
+@pytest.mark.parametrize(("failures", "launched"), [(1, 2), (4, 4)])
+def test_a_dead_server_of_the_job_is_infrastructure_which_the_attempts_bound(
+    tmp_path: pathlib.Path, failures: int, launched: int
+) -> None:
+    launches: list[dict[str, str]] = []
+    run_agent(tmp_path, service_spawner([refused_leg(CONNECTION_REFUSED)] * failures, launches))
+    record = EpisodeRecord.model_validate_json((tmp_path / capture.WORKDIR / "tokens.json").read_bytes())
+    assert len(launches) == launched
+    ended = ("agent", 0) if failures == 1 else ("relaunch_limit", driver_records.RC_API_TIMEOUT)
+    assert (record.cause, record.returncode) == ended
 
 
 def test_a_single_key_that_is_refused_ends_its_episodes_as_owed(tmp_path: pathlib.Path) -> None:

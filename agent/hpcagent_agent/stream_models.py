@@ -192,6 +192,10 @@ class ClaudeEvent(StreamBody):
     duration_api_ms: Tokens = None
     is_error: bool | None = None
     result: str | None = None
+    #: The HTTP status of the request a ``result`` ended on, when that failed with one.
+    api_error_status: Tokens = None
+    #: The class of the error an ``assistant`` event stands for (an object in session files).
+    error: pydantic.JsonValue = None
     modelUsage: dict[str, ModelUsage] | None = None  # noqa: N815 -- the CLI's spelling
 
     def body(self) -> StreamBody:

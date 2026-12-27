@@ -24,6 +24,11 @@ def driver_fixture() -> ModuleType:
     return fresh("agent_driver")
 
 
+def final_result(log: pathlib.Path) -> tuple[str, int]:
+    closing = driver_launch.transcript_closing(log)
+    return closing.subtype, closing.turns
+
+
 def usage(input_tokens: int = 0, cache_creation: int = 0, cache_read: int = 0, output_tokens: int = 0) -> dict:
     """A ``message.usage`` block with all four consumed-token fields the CLI reports."""
     return {
@@ -424,7 +429,7 @@ def test_the_closing_result_event_gives_the_subtype_and_turn_count(
         '{"type":"result","subtype":"error_max_turns","num_turns":40,"is_error":true}\n',
         encoding="utf-8",
     )
-    assert driver_launch.final_result(log) == ("error_max_turns", 40)
+    assert final_result(log) == ("error_max_turns", 40)
 
 
 def test_a_killed_agent_wrote_no_result_and_that_is_not_an_error(
@@ -434,8 +439,8 @@ def test_a_killed_agent_wrote_no_result_and_that_is_not_an_error(
     as 'nothing to say' rather than raise and take the problem with it."""
     log = tmp_path / "claude.log"
     log.write_text('{"type":"assistant","message":{"id":"a","usage":{"output_tokens":5}}}\n', encoding="utf-8")
-    assert driver_launch.final_result(log) == ("", 0)
-    assert driver_launch.final_result(tmp_path / "absent.log") == ("", 0)
+    assert final_result(log) == ("", 0)
+    assert final_result(tmp_path / "absent.log") == ("", 0)
 
 
 def test_only_the_tail_is_read_and_a_partial_first_line_is_skipped(
@@ -447,7 +452,7 @@ def test_only_the_tail_is_read_and_a_partial_first_line_is_skipped(
     filler = '{"type":"assistant","message":{"id":"a","usage":{"output_tokens":1}}}\n' * 8000
     log.write_text(filler + '{"type":"result","subtype":"success","num_turns":7}\n', encoding="utf-8")
     assert log.stat().st_size > driver_records.RESULT_TAIL_BYTES, "fixture must exceed the tail window"
-    assert driver_launch.final_result(log) == ("success", 7)
+    assert final_result(log) == ("success", 7)
 
     # The live watcher's reader leaves a partial tail line for the next poll.
     live = tmp_path / "live.log"
@@ -471,4 +476,4 @@ def test_the_last_result_wins_over_an_earlier_one(driver: types.ModuleType, tmp_
         '{"type":"result","subtype":"error_max_turns","num_turns":40}\n',
         encoding="utf-8",
     )
-    assert driver_launch.final_result(log) == ("error_max_turns", 40)
+    assert final_result(log) == ("error_max_turns", 40)

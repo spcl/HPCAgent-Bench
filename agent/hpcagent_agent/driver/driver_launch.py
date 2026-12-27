@@ -10,7 +10,7 @@ import pathlib
 import subprocess
 import time
 from collections.abc import Callable, Mapping, Sequence
-from typing import NamedTuple, NotRequired, TextIO, TypedDict
+from typing import NotRequired, TextIO, TypedDict
 
 import pydantic
 
@@ -32,7 +32,6 @@ from hpcagent_agent.driver.driver_env import (
     start_gate,
 )
 from hpcagent_agent.driver.driver_records import (
-    API_TIMEOUT_MARKS,
     CONTEXT_OVERFLOW_MARK,
     JOB_CANCELLED,
     MODEL_ERROR_MARKS,
@@ -57,6 +56,7 @@ from hpcagent_agent.driver.driver_sandbox import (
     terminate,
 )
 from hpcagent_agent.driver.harnesses import Closing, Context, Harness
+from hpcagent_agent.driver.service_faults import ServiceFault, service_fault
 from hpcagent_agent.harness import runner_common, subagents
 from hpcagent_agent.stream_models import ClaudeEvent, claude_event
 from hpcagent_agent.tools import http_json
@@ -70,13 +70,10 @@ __all__ = [
     "GRADE_FIELD",
     "INIT_PREFIX",
     "NATIVE_TOOLS_ENV",
-    "REFUSED_MARKS",
     "RETRY_SUBTYPE",
-    "THROTTLE_MARKS",
     "THROTTLE_WAITS",
     "AgentState",
-    "ResultEvent",
-    "api_timeout",
+    "asked_at",
     "claude_bare",
     "claude_binary",
     "claude_closing",
@@ -88,24 +85,19 @@ __all__ = [
     "closing_crashed",
     "closing_event",
     "closing_record",
-    "closing_text_has",
-    "context_overflow",
     "dead_stream_threshold_seconds",
-    "final_result",
     "harness_spec",
-    "last_request",
+    "last_leg",
     "leg_start",
     "open_tool_use_index",
     "open_tool_use_stall_seconds",
     "promote_at_agent_exit",
-    "result_event",
     "resume_command",
     "spent_its_submission",
     "start_agent",
     "start_runner",
     "submission_graded",
     "throttle_wait",
-    "throttled",
     "transcript_closing",
     "transcript_tail",
     "watch_dead_stream",
@@ -180,16 +172,6 @@ def closing_crashed(returncode: int, closing: Closing) -> bool:
     return attempt_cause(returncode, closing) is AttemptCause.INFRA
 
 
-class ResultEvent(NamedTuple):
-    """The transcript's closing ``result`` event, as the four fields this driver reads (``is_error`` and ``text``
-    tell the context and timeout deaths from a finished run)."""
-
-    subtype: str
-    num_turns: int
-    is_error: bool
-    text: str
-
-
 #: The CLI's ``system`` event for each time it sends a failed request again.
 RETRY_SUBTYPE = "api_retry"
 
@@ -229,88 +211,42 @@ def closing_record(log_path: pathlib.Path) -> ClaudeEvent | None:
     return closing_event(transcript_tail(log_path))
 
 
-def last_request(lines: Sequence[str], turns: int | None) -> tuple[float | None, bool]:
-    """The request open at the end of a transcript's last ``lines``: when it was sent (:attr:`Closing.asked_at`) and
-    whether the CLI was sending it again (:attr:`Closing.retrying`). The CLI sends a tool's result next, so that dates
-    the request. ``turns``: what the closing event counts, the request the CLI gave up on included; None without one."""
-    begun, events = False, list[ClaudeEvent]()  # the last leg's, newest first, without its subagents'
+def last_leg(lines: Sequence[str]) -> tuple[list[ClaudeEvent], bool]:
+    """What the last leg in a transcript's last ``lines`` told of its own requests, newest first, without its subagents'
+    events, and whether the lines reach back to its start."""
+    events: list[ClaudeEvent] = []
     for event in map(claude_event, reversed(lines)):
         if event is None or event.type == "result" or event.parent_tool_use_id:
             continue
         if leg_start(event):
-            begun = True
-            break
+            return events, True
         if event.type != "system" or event.subtype in (RETRY_SUBTYPE, "thinking_tokens"):
             events.append(event)
-    retrying = bool(events) and events[0].subtype == RETRY_SUBTYPE
+    return events, False
+
+
+def asked_at(events: Sequence[ClaudeEvent], begun: bool, turns: int | None) -> float | None:
+    """When the request open at the end of the leg of ``events`` was sent (:attr:`Closing.asked_at`). The CLI sends a
+    tool's result next, so that dates the request. ``turns``: what the closing event counts, the request the CLI gave up
+    on included; None without one."""
     for event in events:
         if event.type == "user":
-            sent = datetime.datetime.fromisoformat(event.timestamp).timestamp() if event.timestamp else None
-            return sent, retrying
+            return datetime.datetime.fromisoformat(event.timestamp).timestamp() if event.timestamp else None
         if event.type == "assistant" and event.message is not None and event.message.calls_a_tool():
-            return None, retrying  # the tool was running
+            return None  # the tool was running
     replied = any(event.subtype != RETRY_SUBTYPE for event in events) if turns is None else turns > 1
-    return (0.0 if begun and not replied else None), retrying
+    return 0.0 if begun and not replied else None
 
-
-def result_event(log_path: pathlib.Path) -> ResultEvent | None:
-    """The transcript's closing ``result`` event, ``None`` when there is none; never raises."""
-    event = closing_record(log_path)
-    if event is None:
-        return None
-    return ResultEvent(
-        subtype=event.subtype or "",
-        num_turns=event.num_turns or 0,
-        is_error=bool(event.is_error),
-        text=event.result or "",
-    )
-
-
-def final_result(log_path: pathlib.Path) -> tuple[str, int]:
-    """The closing ``result`` event as ``(subtype, num_turns)``: how a ``--max-turns`` end becomes visible."""
-    event = result_event(log_path)
-    return ("", 0) if event is None else (event.subtype, event.num_turns)
-
-
-def context_overflow(log_path: pathlib.Path) -> bool:
-    """True when the run died on the served context window (the CLI closes it as ``success``)."""
-    event = result_event(log_path)
-    return event is not None and event.is_error and CONTEXT_OVERFLOW_MARK in event.text
-
-
-def api_timeout(log_path: pathlib.Path) -> bool:
-    """True when the run ended on a request that outlived the client's timeout (also closed as ``success``)."""
-    return closing_text_has(log_path, API_TIMEOUT_MARKS)
-
-
-#: The CLI's closing texts for a request the service refused as throttled (HTTP 429), after the CLI's retries
-#: (e.g. newer CLIs: ``API Error: Request rejected (429) · ...``).
-THROTTLE_MARKS = ("api error: 429", "request rejected (429)", "rate limit")
 
 #: The driver's wait before resuming a throttled session: doubling from the first to the last, seconds, over the
 #: throttles in a row; a leg that took a turn before it was throttled starts the doubling again.
 THROTTLE_WAITS = (30.0, 600.0)
 
 
-#: The CLI's closing texts for a request whose key the service refused: unknown, out of credit or without access.
-REFUSED_MARKS = ("api error: 401", "api error: 402", "api error: 403", "invalid api key")
-
-
-def throttled(log_path: pathlib.Path) -> bool:
-    """True when the run ended on a throttled request (:data:`THROTTLE_MARKS`)."""
-    return closing_text_has(log_path, THROTTLE_MARKS)
-
-
 def throttle_wait(streak: int) -> float:
     """Seconds to wait before resuming after the ``streak``-th throttled end in a row (counted from 0)."""
     first, last = THROTTLE_WAITS
     return min(last, first * 2.0 ** min(streak, 16))
-
-
-def closing_text_has(log_path: pathlib.Path, marks: tuple[str, ...]) -> bool:
-    """Whether the run's closing event is an error whose text holds one of ``marks`` (lower case)."""
-    event = result_event(log_path)
-    return event is not None and event.is_error and any(mark in event.text.lower() for mark in marks)
 
 
 def open_tool_use_index(tail: str) -> int | None:
@@ -399,21 +335,25 @@ def watch_silence(
 
 def transcript_closing(log_path: pathlib.Path) -> Closing:
     """claude's transcript as a :class:`~harnesses.Closing`, read off its closing ``result`` event."""
-    subtype, turns = final_result(log_path)
-    recorded = result_event(log_path) is not None
-    asked_at, retrying = last_request(transcript_tail(log_path), turns if recorded else None)
+    lines = transcript_tail(log_path)
+    closing = closing_event(lines)
+    events, begun = last_leg(lines)
+    turns = None if closing is None else closing.num_turns or 0
+    named = next((event.error for event in events if event.type == "assistant"), None)
+    fault = None if closing is None else service_fault(closing, named if isinstance(named, str) else "")
+    text = (closing.result or "") if closing is not None and closing.is_error else ""
     return harnesses.Closing(
-        recorded=recorded,
-        subtype=subtype,
-        turns=turns,
-        context_overflow=context_overflow(log_path),
-        api_timeout=api_timeout(log_path),
-        output_cap=closing_text_has(log_path, (OUTPUT_CAP_MARK,)),
-        model_error=closing_text_has(log_path, MODEL_ERROR_MARKS),
-        throttled=throttled(log_path),
-        refused=closing_text_has(log_path, REFUSED_MARKS),
-        asked_at=asked_at,
-        retrying=retrying,
+        recorded=closing is not None,
+        subtype=(closing.subtype or "") if closing is not None else "",
+        turns=turns or 0,
+        context_overflow=CONTEXT_OVERFLOW_MARK in text,
+        api_timeout=fault in (ServiceFault.LOST, ServiceFault.THROTTLED),
+        output_cap=OUTPUT_CAP_MARK in text.lower(),
+        model_error=any(mark in text.lower() for mark in MODEL_ERROR_MARKS),
+        throttled=fault is ServiceFault.THROTTLED,
+        refused=fault is ServiceFault.REFUSED,
+        asked_at=asked_at(events, begun, turns),
+        retrying=bool(events) and events[0].subtype == RETRY_SUBTYPE,
     )
 
 
