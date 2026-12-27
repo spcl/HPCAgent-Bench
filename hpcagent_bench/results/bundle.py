@@ -18,7 +18,7 @@ end; the others are bundled.
 """
 
 import argparse
-import dataclasses
+import collections
 import enum
 import os
 import pathlib
@@ -27,6 +27,7 @@ import sqlite3
 import sys
 import tomllib
 from collections.abc import Iterable
+from typing import Self
 
 import pydantic
 from hpcagent_agent.coded import Coded
@@ -70,17 +71,49 @@ class Kind(Coded):
     TAR = enum.auto()
 
 
-@dataclasses.dataclass(frozen=True, slots=True)
-class Source:
-    """One manifest entry."""
+def expand(text: str) -> pathlib.Path:
+    """A manifest path with ``$VAR`` and ``~`` expanded; an unset variable is refused."""
+    path = os.path.expanduser(os.path.expandvars(text))
+    if "$" in path:
+        raise ValueError(f"{text}: an environment variable it names is not set")
+    return pathlib.Path(path)
+
+
+class Source(pydantic.BaseModel):
+    """One ``[[source]]`` table of a manifest file: exactly one of ``runs``, ``db`` and ``tar`` says what it is."""
+
+    model_config = pydantic.ConfigDict(frozen=True, extra="forbid", strict=True)
 
     phase: str
     name: str
-    kind: Kind
-    path: pathlib.Path
-    remove: bool
-    copy: bool
-    note: str
+    runs: str | None = None
+    db: str | None = None
+    tar: str | None = None
+    remove: bool = False
+    copy_tar: bool = pydantic.Field(default=True, alias="copy")
+    note: str = ""
+
+    @pydantic.model_validator(mode="after")
+    def consistent(self) -> Self:
+        """Refuse a source of no or two kinds, a path that does not expand, and a key its kind has no use for."""
+        if [self.runs, self.db, self.tar].count(None) != 2:
+            raise ValueError(f"source {self.name} needs exactly one of {', '.join(Kind.texts())}")
+        if self.remove and self.kind is Kind.TAR:
+            raise ValueError(f"source {self.name}: an existing tar is never removed")
+        if not self.copy_tar and self.kind is not Kind.TAR:
+            raise ValueError(f"source {self.name}: only an existing tar stays in place")
+        expand(self.runs or self.db or self.tar or "")
+        return self
+
+    @property
+    def kind(self) -> Kind:
+        """What the source is."""
+        return Kind.RUNS if self.runs is not None else Kind.DB if self.db is not None else Kind.TAR
+
+    @property
+    def path(self) -> pathlib.Path:
+        """Where the source is."""
+        return expand(self.runs or self.db or self.tar or "")
 
     @property
     def tar_name(self) -> str:
@@ -96,73 +129,31 @@ class Source:
         return f"{self.phase}/{self.tar_name}"
 
 
-@dataclasses.dataclass(frozen=True, slots=True)
-class Manifest:
-    """A parsed manifest."""
+class Manifest(pydantic.BaseModel):
+    """A manifest file."""
+
+    model_config = pydantic.ConfigDict(frozen=True, extra="forbid", strict=True)
 
     title: str
-    description: str
-    sources: tuple[Source, ...]
-
-
-class SourceEntry(pydantic.BaseModel):
-    """One ``[[source]]`` table of a manifest file, as written."""
-
-    model_config = pydantic.ConfigDict(frozen=True, extra="forbid", strict=True)
-
-    phase: str
-    name: str
-    runs: str | None = None
-    db: str | None = None
-    tar: str | None = None
-    remove: bool = False
-    copy_tar: bool = pydantic.Field(default=True, alias="copy")
-    note: str = ""
-
-
-class ManifestFile(pydantic.BaseModel):
-    """A manifest file, as written."""
-
-    model_config = pydantic.ConfigDict(frozen=True, extra="forbid", strict=True)
-
-    title: str = ""
     description: str = ""
-    source: list[SourceEntry] = []
+    sources: list[Source] = pydantic.Field(default=[], alias="source")
 
-
-def expand(text: str) -> pathlib.Path:
-    """A manifest path with ``$VAR`` and ``~`` expanded; an unset variable is refused."""
-    path = os.path.expanduser(os.path.expandvars(text))
-    if "$" in path:
-        raise SystemExit(f"bundle: {text}: an environment variable it names is not set")
-    return pathlib.Path(path)
+    @pydantic.model_validator(mode="after")
+    def one_tar_each(self) -> Self:
+        """Refuse two sources that would write one tar."""
+        for rel, count in collections.Counter(source.rel for source in self.sources).items():
+            if count > 1:
+                raise ValueError(f"{rel} is named twice")
+        return self
 
 
 def load(manifest: pathlib.Path) -> Manifest:
-    """Parse ``manifest``: every source names exactly one of ``runs``, ``db``, ``tar``; names are unique per phase."""
+    """Parse ``manifest``, titled with its file name when it states no title."""
     data = tomllib.loads(manifest.read_text(encoding="utf-8"))
     try:
-        parsed = ManifestFile.model_validate(data)
+        return Manifest.model_validate({"title": manifest.stem, **data})
     except pydantic.ValidationError as exc:
         raise SystemExit(f"bundle: {manifest}: {exc}") from None
-    sources: list[Source] = []
-    for entry in parsed.source:
-        paths = {Kind.RUNS: entry.runs, Kind.DB: entry.db, Kind.TAR: entry.tar}
-        named = [(kind, path) for kind, path in paths.items() if path is not None]
-        if len(named) != 1:
-            raise SystemExit(f"bundle: {manifest}: source {entry.name} needs exactly one of {', '.join(Kind.texts())}")
-        ((kind, path),) = named
-        if entry.remove and kind is Kind.TAR:
-            raise SystemExit(f"bundle: {manifest}: source {entry.name}: an existing tar is never removed")
-        if not entry.copy_tar and kind is not Kind.TAR:
-            raise SystemExit(f"bundle: {manifest}: source {entry.name}: only an existing tar stays in place")
-        sources.append(Source(entry.phase, entry.name, kind, expand(path), entry.remove, entry.copy_tar, entry.note))
-    seen: set[str] = set()
-    for source in sources:
-        if source.rel in seen:
-            raise SystemExit(f"bundle: {manifest}: {source.rel} is named twice")
-        seen.add(source.rel)
-    return Manifest(parsed.title or manifest.stem, parsed.description, tuple(sources))
 
 
 class IndexRow(pydantic.BaseModel):
@@ -247,7 +238,7 @@ def bundle_one(source: Source, out: pathlib.Path, threads: int) -> IndexRow:
     row."""
     if not source.path.exists():
         raise SystemExit(f"{source.path} does not exist")
-    if source.kind is Kind.TAR and not source.copy:
+    if source.kind is Kind.TAR and not source.copy_tar:
         final, location = source.path.resolve(), str(source.path.resolve())
     else:
         staging = out / STAGING
@@ -292,7 +283,7 @@ def readme(manifest: Manifest, rows: dict[str, IndexRow]) -> str:
         for source in (s for s in manifest.sources if s.phase == phase):
             row = rows.get(source.rel)
             size = f"{row.bytes / 1e9:.2f}" if row else "not yet"
-            where = "" if source.copy else f" (in place: `{source.path}`)"
+            where = "" if source.copy_tar else f" (in place: `{source.path}`)"
             lines.append(f"| `{source.tar_name}` | {source.kind.text} | {size} | {source.note}{where} |")
         lines.append("")
     return "\n".join(lines)
