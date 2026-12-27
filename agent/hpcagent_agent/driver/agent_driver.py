@@ -117,6 +117,7 @@ from hpcagent_agent.driver.driver_records import (
     restored_episode,
     spent_seconds,
     stamp_promoted_leg,
+    stamp_service_seconds,
     transcript_total_tokens,
     watch_for_job_cancellation,
     write_cost_record,
@@ -475,6 +476,7 @@ def run_agent(
                     held_back = held_back_by(returncode, closing) if attempt_crashed else ""
                     if held_back:
                         service.charge(closing, leg_started)
+                        stamp_service_seconds(workdir, service.seconds)
                         deadline = clock_end + service.seconds if timeout_s else 0.0
                     spent = deadline and time.monotonic() >= deadline
                     cause = attempt_cause(returncode, closing)
@@ -505,6 +507,7 @@ def run_agent(
                         cause = AttemptCause.LIMIT
                     if held_back:
                         stopped_by = service.wait(closing, leg_started, held_back, log)
+                        stamp_service_seconds(workdir, service.seconds)
                         if stopped_by:
                             cut, cut_by = True, stopped_by
                             break

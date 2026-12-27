@@ -1324,6 +1324,8 @@ def test_an_outage_longer_than_the_agents_clock_costs_it_no_time(
     record = EpisodeRecord.model_validate_json((tmp_path / capture.WORKDIR / "tokens.json").read_bytes())
     assert (len(launches), record.cause, record.returncode) == (9, "agent", 0)
     assert record.throttled_seconds == pytest.approx(8 * GIVEN_UP_S, abs=60)
+    stamp = http_json.read_episode_stamp(tmp_path / capture.WORKDIR / http_json.EPISODE_FILE)
+    assert stamp.service_seconds == record.throttled_seconds, "`owed` times an episode without a record by it"
     assert record.spent_seconds == pytest.approx(600, abs=60)
 
 
