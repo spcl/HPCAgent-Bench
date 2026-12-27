@@ -17,6 +17,7 @@
   "tests/test_api.py": 63.6,
   "tests/test_artifacts.py": 8.7,
   "tests/test_assignment_ledger.py": 3.9,
+  "tests/test_audit_inputs.py": 60.0,
   "tests/test_autopar_probe.py": 5.1,
   "tests/test_baseline_db.py": 3.4,
   "tests/test_baseline_model.py": 21.5,

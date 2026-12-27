@@ -312,7 +312,12 @@ def test_a_device_count_report_is_sent_as_built(tool: str) -> None:
         else None
     )
     run = compute_profiling.ComputeRun(
-        tool, pathlib.Path("/nonexistent"), kernels, None if kernels else "k(int)", metrics, None if kernels else "x"
+        tool,
+        pathlib.Path("/nonexistent"),
+        kernels,
+        ["gemm_k"] if kernels else ["k(int)"],
+        metrics,
+        None if kernels else "x",
     )
     staged = report_staging.StagedReport("/shared/r", ("a.csv", "b.txt"), (("big.bin", "over the cap"),))
     report = compute_profiling.compute_payload(

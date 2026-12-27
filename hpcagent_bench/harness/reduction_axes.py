@@ -14,6 +14,9 @@ axis (contracted, stencil, light cone, scan) contributes its full extent, so
 Soundness: every doubt counts an axis as contributing (a hyperplane that moves nothing, a reference that raises
 or changes shape, an axis of extent 1 at S). Terms below the probe's resolution (``2**-6`` relative on fp64) are
 not counted, and the probe can only shorten ``l`` (``grading`` takes ``min(symbolic, probed)``), never lengthen it.
+
+An output that only selects input values (a maximum, a sort, a gather) rounds nothing however many it reads.
+:func:`probe_selected` finds those by running the reference on values that support comparison and negation but no other arithmetic.
 """
 
 import functools
@@ -33,12 +36,14 @@ __all__ = [
     "PROBE_TRIES",
     "REDUCTION_AXES_PATH",
     "UNMEASURED",
+    "ComparedValue",
     "ReductionTable",
     "TableEntry",
     "changed_mask",
     "load_table",
     "probe_axis_roles",
     "probe_cancellation",
+    "probe_selected",
     "probed_length",
     "shipped_table",
     "table_entry",
@@ -218,6 +223,85 @@ def probe_cancellation(
     return {name: max(1.0, value) for name, value in kappa.items() if name not in failed}
 
 
+class ComparedValue:
+    """An input element that can be compared, copied and negated, which rounds nothing. It has no other arithmetic and no
+    conversion to a number, so a reference that computes with it raises."""
+
+    __slots__ = ("value",)
+
+    def __init__(self, value: float) -> None:
+        self.value = value
+
+    def __lt__(self, other: "ComparedValue | float") -> bool:
+        return bool(self.value < plain_value(other))
+
+    def __le__(self, other: "ComparedValue | float") -> bool:
+        return bool(self.value <= plain_value(other))
+
+    def __gt__(self, other: "ComparedValue | float") -> bool:
+        return bool(self.value > plain_value(other))
+
+    def __ge__(self, other: "ComparedValue | float") -> bool:
+        return bool(self.value >= plain_value(other))
+
+    def __eq__(self, other: object) -> bool:
+        return bool(self.value == (other.value if isinstance(other, ComparedValue) else other))
+
+    def __hash__(self) -> int:
+        return hash(self.value)
+
+    def __bool__(self) -> bool:
+        return bool(self.value != 0)
+
+    def __neg__(self) -> "ComparedValue":
+        return ComparedValue(-self.value)
+
+    def __abs__(self) -> "ComparedValue":
+        return ComparedValue(abs(self.value))
+
+
+def plain_value(operand: ComparedValue | float) -> float:
+    """The number a comparison reads: a :class:`ComparedValue`'s own, else ``operand``."""
+    return operand.value if isinstance(operand, ComparedValue) else operand
+
+
+def compared_values(values: np.ndarray) -> np.ndarray:
+    """``values`` as an object array of :class:`ComparedValue`."""
+    return np.asarray(np.frompyfunc(ComparedValue, 1, 1)(values), dtype=object)
+
+
+def probe_selected(
+    output_args: tuple[str, ...] | list[str],
+    input_args: tuple[str, ...] | list[str],
+    data: Mapping[str, object],
+    reference: Callable[[dict], Mapping[str, object]],
+) -> tuple[str, ...]:
+    """The outputs whose every element is an element of a float input up to its sign, so that no rounding error reaches
+    them. ``reference`` runs on :class:`ComparedValue` inputs: one rounding operation on an input, in any output's
+    computation, raises, and then no output is selected. A branch ``data`` does not take is not seen, so callers
+    intersect several draws.
+    """
+    floats = {
+        arg: values
+        for arg in input_args
+        if isinstance(values := data.get(arg), np.ndarray) and values.dtype.kind in "fc" and values.size
+    }
+    base = reference(dict(data))
+    # Necessary and cheap: spares wrapping the inputs of a reference whose outputs hold new values.
+    outputs = [np.asarray(base[name]) for name in output_args]
+    peaks = [np.max(np.abs(values)) for values in outputs if values.size]
+    if not any(np.any(np.abs(values) == peak) for values in floats.values() for peak in peaks):
+        return ()
+    probe = {**data, **{arg: compared_values(values) for arg, values in floats.items()}}
+    try:
+        result = reference(probe)
+    except Exception:  # noqa: BLE001 - the reference computes with an input, or cannot run on objects: it accumulates
+        return ()
+    return tuple(
+        name for name in output_args if all(isinstance(v, ComparedValue) for v in np.ravel(np.asarray(result[name])))
+    )
+
+
 def probed_length(roles: Mapping[str, list[float]], data: Mapping[str, object], kappa: float = 1.0) -> int | None:
     """``l`` for one output from measured roles on ``data`` shapes: per input product of contributing axes extents
     (``h > KEPT_MAX``), max over inputs, at least 1, times ``kappa**2``. None when an input rank no longer matches roles
@@ -238,13 +322,15 @@ def probed_length(roles: Mapping[str, list[float]], data: Mapping[str, object], 
 
 class TableEntry(BaseModel):
     """One kernel of the shipped table: the fingerprint it was measured under, its measured roles
-    ``{output: {input: [h per axis]}}`` and its cancellation factors ``{output: kappa}``. Fields in the file's order."""
+    ``{output: {input: [h per axis]}}``, its cancellation factors ``{output: kappa}`` and the outputs that only select
+    input values (:func:`probe_selected`). Fields in the file's order."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     fingerprint: str
     kappa: dict[str, float]
     roles: dict[str, dict[str, list[float]]]
+    selected: tuple[str, ...]
 
 
 class ReductionTable(RootModel[dict[str, TableEntry]]):

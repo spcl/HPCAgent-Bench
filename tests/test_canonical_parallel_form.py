@@ -18,6 +18,8 @@ from tests.cpf_forms import publish_form
 from tests.fresh_module import fresh
 from tests.test_container_agent_tools import served_tool
 
+pytestmark = pytest.mark.usefixtures("c_task")
+
 
 def test_a_miss_is_not_an_error(monkeypatch: pytest.MonkeyPatch) -> None:
     """No pre-render directory: 200 unavailable, with the absence explained."""
