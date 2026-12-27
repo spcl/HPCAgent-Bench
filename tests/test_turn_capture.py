@@ -34,11 +34,20 @@ from hpcagent_bench.harness import (
 )
 from hpcagent_bench.harness.episodes import EpisodeRecord
 from hpcagent_bench.harness.hidden_seeds import Purpose
-from hpcagent_bench.results import assignment_ledger, assignments, collect, data_guard
+from hpcagent_bench.results import (
+    assignment_ledger,
+    assignments,
+    collect,
+    data_guard,
+    owed_classes,
+    policy_outcomes,
+)
+from hpcagent_bench.run_layout import ASSIGNMENTS_DB_NAME
+from tests.study_plans import arm
 from tests.test_agent_driver_crash_resume import CRASHED_LEG, RESUMED_LEG, init_line, run_agent, turn
 from tests.test_agent_driver_crash_resume import capture as golden
-from tests.test_attempt_costs import PLAN, RECORD, T0, ledger_line, ledger_row, study_job
-from tests.test_extract_llr40_episode_rows import KERNEL, merged
+from tests.test_attempt_costs import PLAN, RECORD, SETUP, T0, ledger_line, ledger_row, study_job
+from tests.test_extract_llr40_episode_rows import JOB, KERNEL, merged
 
 LABEL = str(RECORD["episode_id"])
 A, B, C = "int a;\n", "int b;\n", "int c;\n"
@@ -474,6 +483,67 @@ def test_a_search_that_submitted_nothing_locks_its_absence(
     assert (choice.bundle_id, choice.event_id, choice.absence_reason) == ("", "", reason)
     assert choice.lock_ms == T0 + 8_000, "the end of the search"
     assert final_opens(db)
+
+
+#: :data:`PLAN` with an hour for a first launch and two in total.
+EXTENSIBLE = assignments.AssignmentPlan.model_validate(
+    PLAN.model_dump() | {"final_time_limit_s": 7200, "conditions": [arm("on", SETUP, agent__timeout_s=3600)]}
+)
+
+
+LIMITS = {"max_tokens": 0, "max_output_tokens": 0}
+
+
+def ran(job_dir: pathlib.Path, worker_dir: pathlib.Path, engine: net_relay.Endpoint) -> Session:
+    """A session of a job that was held to :data:`EXTENSIBLE`."""
+    (job_dir / ASSIGNMENTS_DB_NAME).unlink(missing_ok=True)
+    assignments.persist(job_dir / ASSIGNMENTS_DB_NAME, EXTENSIBLE)
+    return Session(job_dir, worker_dir, engine)
+
+
+@pytest.mark.parametrize("submits", [True, False], ids=["submits", "times-out-again"])
+def test_a_search_stopped_below_the_final_time_limit_stays_open_until_its_extension_ends(
+    tmp_path: pathlib.Path, engine: net_relay.Endpoint, submits: bool
+) -> None:
+    """The first job's results are read before the extension runs, and both are merged into the study's DB."""
+    job_dir, worker_dir = study_job(tmp_path)
+    ledger_line(worker_dir, 1, (0, 8))
+    first = ran(job_dir, worker_dir, engine)
+    first.turn({SOURCE: A})
+    stopped = first.end(finished=False, reason="rc=124")
+    study = tmp_path / "study.db"
+    results_merge.merge(
+        study, [finish(first, stopped, **TIMED_OUT, result="", limits=LIMITS | {"timeout_seconds": 3600})]
+    )
+
+    request = policy_outcomes.OutcomeRequest(policies=("delivery",), gate_policy_revision="p1")
+    with results_db.reading(study) as conn:
+        (outcome,) = policy_outcomes.outcomes(conn, request).outcomes
+    assert (outcome.success, outcome.reason) == (None, policy_outcomes.OutcomeReason.NO_CHOICE)
+    assert choices(study) == [] and not ledger_row(study).strict and not final_opens(study)
+    assert [run.kernel for run in owed_classes.extendable([job_dir], 7200)] == [KERNEL]
+
+    launch = {"launch": 2, "launch_kind": "extend", "launch_mode": "resume"}
+    next_job = study_job(tmp_path / "next", **launch)[0].rename(tmp_path / str(JOB + 1))
+    (next_worker,) = next_job.glob("agents/node-0/*")
+    ledger_line(next_worker, 2, (3600, 3610), resume_of=1, launch=2)
+    second = ran(next_job, next_worker, engine)
+    second.turn({SOURCE: B})
+    if submits:
+        submit(next_job, C)
+    ending = QUIT if submits else TIMED_OUT
+    closure = second.end(finished=submits, submitted=submits, reason="" if submits else "rc=124")
+    results_merge.merge(study, [finish(second, closure, **ending, limits=LIMITS | {"timeout_seconds": 7200})])
+    results_merge.merge(study, [merged(job_dir)])  # the first job, read again, changes nothing
+
+    (choice,) = choices(study)
+    delivered = [str(row["bundle_id"]) for row in rows(study) if row["boundary"] == "submit"]
+    assert ([choice.bundle_id], choice.absence_reason) == ((delivered, "") if submits else ([""], "timeout"))
+    assert final_opens(study)
+    row = ledger_row(study)
+    assert [one.time_limit_s for one in row.launches] == [3600, 7200]
+    assert [segment.attempt for segment in row.clock.segments] == [1, 2] and row.clock.attempts_ms == 18_000
+    assert (row.captures.turns, row.captures.turn_bundles, row.captures.complete) == (2, 2, True)
 
 
 def test_a_submission_the_judge_still_holds_blocks_the_absence(

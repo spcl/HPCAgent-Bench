@@ -12,7 +12,7 @@ import pytest
 from hpcagent_bench import config, problem_file, run_file
 from hpcagent_bench.cluster import env_spec, experiment
 from hpcagent_bench.launch import prepare
-from hpcagent_bench.results import assignments, setup_identity
+from hpcagent_bench.results import assignments, owed_classes, setup_identity
 from hpcagent_bench.results.assignments import AssignmentPlan, PlanError
 from tests import test_submit as submitter
 from tests.study_plans import arm, task
@@ -75,6 +75,36 @@ def test_a_job_that_is_not_what_was_planned_is_refused(
     with pytest.raises(PlanError) as refused:
         assignments.check_job(plan(), setup, found, run)
     assert why in str(refused.value)
+
+
+@pytest.mark.parametrize(
+    ("limit", "final", "why"),
+    [
+        (7200, 7200, ""),
+        (5400, 7200, ""),
+        (7201, 7200, "agent.timeout_s: planned 3600, found 7201"),
+        (1800, 7200, "agent.timeout_s: planned 3600, found 1800"),
+        (7200, None, "agent.timeout_s: planned 3600, found 7200"),
+    ],
+)
+def test_an_extension_runs_up_to_the_plans_final_time_limit(limit: int, final: int | None, why: str) -> None:
+    arms = [arm("on", "s-on", agent__timeout_s=3600, record__limits_source="common")]
+    planned = plan(conditions=arms, final_time_limit_s=final)
+    found = settings("on", agent__timeout_s=limit, record__limits_source="extended")
+    if why:
+        with pytest.raises(PlanError) as refused:
+            assignments.check_job(planned, "s-on", found, WAVE)
+        assert why in str(refused.value)
+    else:
+        assignments.check_job(planned, "s-on", found, WAVE)
+    with pytest.raises(PlanError, match="agent.harness_version"):
+        assignments.check_job(planned, "s-on", found | {"agent.harness_version": '"2.0.1"'}, WAVE)
+
+
+@pytest.mark.parametrize("first", [7200, None])
+def test_a_final_time_limit_below_a_first_one_is_refused(first: int | None) -> None:
+    with pytest.raises(ValueError, match="final_time_limit_s 3600"):
+        plan(conditions=[arm("on", "s-on", agent__timeout_s=first)], final_time_limit_s=3600)
 
 
 @pytest.mark.parametrize("field", ["task_hash", "sizes_hash"])
@@ -196,7 +226,9 @@ def test_a_plan_generated_from_a_dry_run_admits_each_setup_of_its_joint_job_and_
         env_file = site / f".env.wave-qwen38-hip-icml-preview-{arm_name}-subset"
         env = prepare.sourced(env_file, base)
         arms[arm_name] = (env["SETUP"], setup_identity.of_staged(env_file, env, root))
-    planned = assignments.load_plan(assignments.generate(site / "run.yaml", "r1", "pilot", "cap", ["delivery"], arms))
+    planned = assignments.load_plan(
+        assignments.generate(site / "run.yaml", "r1", "pilot", "cap", ["delivery"], arms, 10**6)
+    )
     with pytest.raises(PlanError, match="is never replaced"):
         assignments.generate(site / "run.yaml", "r1", "pilot", "cap", ["delivery"], arms)
 
@@ -227,3 +259,18 @@ def test_a_plan_generated_from_a_dry_run_admits_each_setup_of_its_joint_job_and_
     one, other = found
     with pytest.raises(PlanError, match=r"agent\.submission_mode"):
         assignments.check_job(planned, one, found[other], wave)
+
+    # What `owed run --class extend` appends to the env of the setup it continues.
+    extension = tmp_path / ".env.extension"
+    staged = (site / ".env.wave-qwen38-hip-icml-preview-on-subset").read_text(encoding="utf-8")
+    for limit in (10**6, 10**6 + 1):
+        raised = {"AGENT_TIMEOUT_SECONDS": str(limit)} | env_spec.limits_stamp(owed_classes.EXTENDED)
+        lines = "".join(f"{name}={value}\n" for name, value in raised.items())
+        extension.write_text(f"{staged}\n{lines}", encoding="utf-8")
+        env = prepare.sourced(extension, base)
+        resolved_settings = setup_identity.of_staged(extension, env, root)
+        if limit == planned.final_time_limit_s:
+            assignments.check_job(planned, env["SETUP"], resolved_settings, wave)
+        else:
+            with pytest.raises(PlanError, match=r"agent\.timeout_s"):
+                assignments.check_job(planned, env["SETUP"], resolved_settings, wave)
