@@ -114,6 +114,9 @@ def test_a_wedged_gpu_profiler_is_a_timed_out_refusal_not_a_raw_timeout(
     assert caught.value.cause == "timed_out", caught.value.cause
     assert "3s" in str(caught.value), str(caught.value)
     assert f"{profiler[0]} wedged" in str(caught.value), "the message must name the tracer that ran"
+    # Reproducer (never remove): the message quoted the command, and with it every path the seal hides (profiler review,
+    # round 2, finding 1).
+    assert "--hide" not in str(caught.value), str(caught.value)
 
 
 def stem(name: str) -> str:
