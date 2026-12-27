@@ -918,8 +918,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--setup",
         action="append",
         required=True,
-        metavar="CONDITION=ENV_FILE",
-        help="one study arm and the env file its dry run staged (.env.<setup>); one per arm",
+        metavar="[CONDITION=]ENV_FILE",
+        help="one study arm and the env file its dry run staged (.env.<setup>); one per arm. Without a name the arm is "
+        "called after what its setup runs, model/language/packet/harness",
     )
     planning = sub.add_parser("assignments", help="persist a run file's assignment plan before launch")
     planning.add_argument("run", type=pathlib.Path, help="the experiment file naming run.assignments")

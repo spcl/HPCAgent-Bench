@@ -197,11 +197,20 @@ early-stop policy (`best-of-v3`, `best-of-v4`) `race_leader` is the reference ti
 A study plans its assignments before launch, in the file `run.assignments` names. The plan is generated and never typed:
 
 1. Submit the experiment file without `--submit`. The dry run stages every setup.
-2. `hpcagent-bench results plan RUNFILE --revision R --budget-id B --setup CONDITION=.env.<setup> ...` freezes what each
-   staged setup resolved to, with the fingerprints of every task's definition and sizes. It needs
+2. `hpcagent-bench results plan RUNFILE --revision R --budget-id B --setup .env.<setup> ...` freezes what each
+   staged setup resolved to, with the fingerprints of every task's definition and sizes. A condition is called after what
+   its setup runs, `model/language/packet/harness`. `--setup NAME=.env.<setup>` gives it another name, which nothing can
+   check. It needs
    `inference.model_revision` and `agent.harness_version`, and never replaces a plan. `--final-time-limit-s T` lets a
    search continue after its first time limit ([below](#searches-that-continue-after-their-time-limit)).
 3. Submit. A run whose tasks, setups or repeats differ from the plan is refused.
+
+One plan holds a joint job of several models and conditions, such as
+[mixed-example.yaml](../hpcagent_bench/examples/experiments/mixed-example.yaml) with a `run.assignments`: one `--setup` per
+staged setup, and one `--final-time-limit-s` for all of them. Conditions of one task and repeat share a block, whatever
+their model. What belongs to one model (`inference.model_revision`, `inference.nodes`, `agent.nodes`) goes under
+`experiment.<name>.models.<model>` of the site's `experiments.yaml`, because the run file's `config` states it for every
+model.
 
 Every job checks itself again before it prepares anything, a requeued or rerun one too: its setup's settings and its
 tasks' fingerprints must be the planned ones, and the refusal names each field that is not. A longer time limit
