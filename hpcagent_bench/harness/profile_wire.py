@@ -57,6 +57,7 @@ class ConfigReport(TypedDict):
     threads: int
     elapsed_ns: int
     samples: int
+    lost: str
     kernel_pct: float
     scope: str
     hotspots: list[FlatRow]
