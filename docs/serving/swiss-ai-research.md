@@ -38,7 +38,8 @@ staging, so the address belongs in the model block.
 
 The keys live only in the launching environment, never in a file of the repository. Source the owner-only key file in the
 shell that submits the job (`set -a; . FILE; set +a`), or export `INFERENCE_SERVICE_KEYS_FILE=FILE` (mode 400 or 600,
-`NAME=key` lines). `inference.service.key_env` names the variables, not the keys:
+`NAME=key` lines, outside the checkout and the site folder, which a judge mounts beside the code it grades).
+`inference.service.key_env` names the variables, not the keys:
 
 - `SWISSAI_RESEARCH_API_KEY*` takes every set variable named `SWISSAI_RESEARCH_API_KEY` or
   `SWISSAI_RESEARCH_API_KEY_<n>`, one proxy slot per distinct key (`expand_key_env`).
