@@ -342,7 +342,7 @@ def test_a_sample_plugin_installs_checks_and_serves_its_tool(tmp_path: pathlib.P
     env_packet = {registry_env: "sample_echo" for registry_env in ("HPCAGENT_BENCH_PACKET_TOOLS",)}
     done = subprocess.run(
         [sys.executable, "-c", script],
-        env={**os.environ, agent_plugins.USER_PLUGIN_DIRS_ENV: str(SAMPLE), **env_packet},
+        env={**os.environ, "LANGUAGE": "c", agent_plugins.USER_PLUGIN_DIRS_ENV: str(SAMPLE), **env_packet},
         cwd=tmp_path,
         capture_output=True,
         text=True,

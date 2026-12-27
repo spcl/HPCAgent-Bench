@@ -16,7 +16,7 @@ from collections.abc import Generator, Mapping
 from typing import Any
 
 from hpcagent_agent import judge_key, plugins, prompt_blocks, run_config, submission_mode
-from hpcagent_agent.driver.driver_problems import Problem, kernel_stem
+from hpcagent_agent.driver.driver_problems import Problem, kernel_stem, problem_language
 from hpcagent_agent.tools import http_json, mcp_server
 
 __all__ = [
@@ -55,7 +55,6 @@ __all__ = [
     "acquire_start_slot",
     "agent_env_allowed",
     "agent_runtime",
-    "agent_tools",
     "build_command_text",
     "build_fragment",
     "build_list_status_text",
@@ -89,6 +88,8 @@ __all__ = [
     "start_stagger_s",
     "startup_load_offered",
     "task_dir",
+    "tool_environment",
+    "tool_problem_env",
     "tool_registry",
     "unstaged_kernel",
 ]
@@ -338,20 +339,43 @@ def agent_runtime() -> pathlib.Path:
     return pathlib.Path(bound) if bound else pathlib.Path(__file__).resolve().parents[2]
 
 
-@functools.lru_cache(maxsize=1, typed=True)
-def tool_registry() -> dict[str, Any]:
-    """What the agent's MCP server offers this setup: ``allowed_tools``, ``prompt`` and ``prompt_cli``."""
-    return mcp_server.describe(os.environ)
+def tool_problem_env(problem: Problem) -> dict[str, str]:
+    """What ``problem`` itself decides about its tools: its language, and what they offer and add in ``requests``."""
+    return {
+        "LANGUAGE": problem_language(problem),
+        **request_actions_env(problem),
+        **default_load_env(problem),
+        **default_workspace_env(problem),
+    }
+
+
+#: The variables of :func:`tool_problem_env`: an inherited value would be another problem's.
+TOOL_PROBLEM_NAMES = frozenset(
+    {"LANGUAGE", http_json.REQUEST_ACTIONS_ENV, http_json.DEFAULT_LOAD_ENV, http_json.DEFAULT_WORKSPACE_ENV}
+)
+
+
+def tool_environment(problem: Problem) -> dict[str, str]:
+    """The environment ``problem``'s tools are decided from: what a worker inherits of the driver's, and the problem's
+    own. The prompt is written from it (:func:`tool_registry`) and the MCP server starts in it
+    (:func:`driver_prompt.agent_environment`), so the two describe the same tools."""
+    settings = plugins.judge_mcp_settings()
+    inherited = {
+        name: value
+        for name, value in os.environ.items()
+        if (agent_env_allowed(name) or name in settings) and name not in TOOL_PROBLEM_NAMES
+    }
+    return {**inherited, **tool_problem_env(problem)}
+
+
+def tool_registry(problem: Problem) -> dict[str, Any]:
+    """What ``problem``'s MCP server offers: ``allowed_tools``, ``prompt`` and ``prompt_cli``."""
+    return mcp_server.describe(tool_environment(problem))
 
 
 def plugin_mcp_names(environ: Mapping[str, str] = os.environ) -> tuple[str, ...]:
     """The plugin MCP servers the setup's packet carries (:data:`hpcagent_agent.plugins.PACKET_MCP_ENV`), in order."""
     return tuple(name.strip() for name in environ.get(plugins.PACKET_MCP_ENV, "").split(",") if name.strip())
-
-
-def agent_tools() -> tuple[str, ...]:
-    """Claude Code's ``--allowedTools``. A served tool left out is invisible to the model and nothing fails."""
-    return tuple(str(name) for name in tool_registry()["allowed_tools"])
 
 
 #: The library catalog paragraph of a build fragment (``helpers/scripts/gen_build_fragments.py``): under the
@@ -379,9 +403,7 @@ def build_fragment(problem: Problem) -> str:
     name = os.environ.get("AGENT_BUILD_FILE", "").strip()
     if name:
         return resolve_shared_file(name).read_text(encoding="utf-8").strip()
-    language = str(problem.get("language", "") or os.environ.get("LANGUAGE", "")).strip()
-    if not language:
-        return ""
+    language = problem_language(problem)
     runtime = agent_runtime()
     for candidate in (
         resolve_shared_file(f"build-{language}.md"),

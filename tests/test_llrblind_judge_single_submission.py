@@ -13,6 +13,8 @@ from tests.fresh_module import fresh
 from tests.judge_router_stub import StubJudge, router_client, through_router
 from tests.test_submit import staged, submit, tree
 
+pytestmark = pytest.mark.usefixtures("c_task")
+
 if TYPE_CHECKING:
     from fastapi.testclient import TestClient
 

@@ -208,7 +208,7 @@ def test_the_driver_allows_the_packet_tools(
     for name, value in env.items():
         monkeypatch.setenv(name, value)
     load_driver()
-    assert driver_env.agent_tools().count("experiment") == tool_count
+    assert driver_env.tool_registry({"language": "c"})["allowed_tools"].count("experiment") == tool_count
 
 
 def workflow_vars(packet: str) -> dict[str, str]:
