@@ -532,6 +532,28 @@ def test_a_throttled_runner_waits_resumes_and_costs_no_attempt(tmp_path: pathlib
     assert (record["cause"], record["throttled_seconds"], record["resumes"]) == ("agent", 0.2, 0)
 
 
+# Reproducer (never remove): a runner whose very first request was throttled has no checkpoint to resume, and it was
+# started again at once, without a wait and without end (agent_driver.run_agent)
+def test_a_runner_throttled_before_its_first_checkpoint_waits_and_starts_over(tmp_path: pathlib.Path) -> None:
+    launches: list[list[str]] = []
+    recorded = runner_spawner(launches, (([], "api_timeout", 1), ([], "api_timeout", 1), *RUNNER_LEGS))
+
+    def spawn(command: list[str], cwd: pathlib.Path, env: dict[str, str], stdout: TextIO, stderr: int) -> object:
+        process = recorded(command, cwd, env, stdout, stderr)
+        if len(launches) <= 2:
+            folder = pathlib.Path(env["HPCAGENT_BENCH_USAGE_PATH"]).parent
+            (folder / "harness-checkpoint.json").unlink()
+            end = json.dumps({"reason": "api_timeout", "turns": 0, "throttled": True})
+            (folder / "harness-end.json").write_text(end)
+        return process
+
+    # Two attempts are left: the two refusals spend none, the lost request of the third launch spends one.
+    run_agent(tmp_path, spawn, infra_attempts=2, throttle_waits=(0.2, 1.0), config=RUNNER_CONFIG)
+    record = runner_record(tmp_path)
+    assert len(launches) == 4
+    assert (record["cause"], record["throttled_seconds"]) == ("agent", pytest.approx(0.2 + 0.4))
+
+
 def unresumable_init() -> str:
     """An ``init`` line whose MCP server connected but that names no session: a crash in it has nothing to resume."""
     event = json.loads(init_line())
