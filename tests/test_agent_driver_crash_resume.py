@@ -1145,6 +1145,17 @@ def test_an_episode_goes_on_with_another_key_when_its_own_is_of_no_use(tmp_path:
     assert slots.leased == [0, 0]
 
 
+def test_a_killed_proxy_costs_a_setup_with_one_key_only_the_wait(tmp_path: pathlib.Path) -> None:
+    """The node starts it again, and the session goes on through it after the key's rest."""
+    slots, launches = service_keys(tmp_path, "K0"), list[dict[str, str]]()
+    legs = [[*CRASHED_LEG[:-1], result(CONNECTION_REFUSED, is_error=True, turns=3)], refused_leg(CONNECTION_REFUSED)]
+    run_agent(tmp_path, service_spawner(legs, launches), HOSTED_ENV, throttle_waits=(0.05, 0.05), slots=slots)
+    record = EpisodeRecord.model_validate_json((tmp_path / capture.WORKDIR / "tokens.json").read_bytes())
+    assert (len(launches), record.cause, record.returncode, record.inference_key) == (3, "agent", 0, "K0")
+    assert ledger_causes(tmp_path) == [(False, "agent")]
+    assert not slots.refused(0)
+
+
 # Reproducer (never remove): an agent whose own model server was gone ended as the agent's failure on its first attempt,
 # since no mark knew the CLI's text (service_faults.service_fault)
 @pytest.mark.parametrize(("failures", "launched"), [(1, 2), (4, 4)])
@@ -1409,6 +1420,8 @@ def job_stop() -> threading.Event:
         pytest.param([THROTTLED_END], "resume", 0, id="throttled"),
         pytest.param([CAPPED_END], "resume", 0, id="reply_cap"),
         pytest.param([result("API Error: Connection error.", is_error=True, turns=3)], "resume", 0, id="proxy_gone"),
+        pytest.param([result(CONNECTION_REFUSED, is_error=True, turns=3)], "resume", 0, id="server_gone"),
+        pytest.param([result("Request timed out", is_error=True, turns=3)], "resume", 3, id="server_hung"),
     ],
 )
 def test_an_agent_the_job_stopped_ends_once_and_stays_owed(
