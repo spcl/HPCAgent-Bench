@@ -558,6 +558,13 @@ Runs at float64, the default, are unchanged unless a line says so.
   `docs/serving/glm53.md`, the figure label, and from the sglang image the two patches only it needed (the DSA decode
   `kv_indptr` slice and the `SGLANG_UNBALANCED_MODEL_LOADING_TIMEOUT_S` read). The sglang image needs a rebuild.
 
+### GPU profiles
+
+- `profile` with `nsys` works. Every trace was refused as `nsys_report_missing`: the reader looked for banners that
+  `nsys stats --format csv` does not print. It reads one CSV per report now.
+- `nsys` answers sizes in exact bytes (`unit` and `shared_memory_unit` are `B`). Shared memory below about 500 B read
+  as 0.
+
 ### MPI
 
 - One rank driver and one ABI for every distributed kernel. The scatter/gather route is gone: the generated C driver

@@ -36,7 +36,6 @@ from hpcagent_bench.harness.gpu_profile_stats import (
     parse_csv,
     range_stats,
     rocprof_launch_configs,
-    split_reports,
     wavefront_size,
 )
 from hpcagent_bench.harness.sandbox import OFFLOAD_VENDOR
@@ -59,6 +58,7 @@ __all__ = [
     "MEM_SIZE_REPORT",
     "MEM_TIME_REPORT",
     "MODULE",
+    "NSYS_FORMAT",
     "NSYS_SAMPLE",
     "NSYS_TRACE",
     "NVIDIA_DEVICE",
@@ -76,6 +76,7 @@ __all__ = [
     "ROCTX_HEADER",
     "ROCTX_LIBRARY",
     "SEALED_OUTSIDE_FLAG",
+    "STATS_STEM",
     "TRACE_REPORT",
     "GpuRun",
     "child_argv",
@@ -120,6 +121,12 @@ REPORT_STEM = "gpu-profile"
 
 #: Recording extensions, newest first (``.nsys-rep`` from 2021.4, ``.qdrep`` before).
 REPORT_SUFFIXES = (".nsys-rep", ".qdrep")
+
+#: Base name of the CSVs ``nsys stats --output`` writes: ``<base>_<report>.csv`` each.
+STATS_STEM = "stats"
+
+#: CSV with every memory column in bytes: the default ``MB`` rounds a small shared memory to 0.000.
+NSYS_FORMAT = "csv:mem=B"
 
 #: The ``nsys stats`` reports read, in request and render order.
 KERNEL_REPORT = "cuda_gpu_kern_sum"
@@ -354,27 +361,24 @@ def record_failure(proc: subprocess.CompletedProcess[str]) -> GpuProfilerUnavail
 
 
 def nsys_stats(report: pathlib.Path, *, language: Language, timeout: float) -> dict[str, list[CsvRow]]:
-    """Run :data:`REPORTS` over ``report`` in one ``nsys stats`` call; returns ``{report name: rows}``."""
-    cmd = [nsys_check(language), "stats", "--format", "csv", "--force-export=true", "--output", "-"]
+    """Export :data:`REPORTS` from ``report`` in one ``nsys stats`` call, a CSV per report beside it; returns
+    ``{report name: rows}``. A report without data is an EMPTY file, a report nsys does not know is no file."""
+    base = report.with_name(STATS_STEM)
+    cmd = [nsys_check(language), "stats", "--format", NSYS_FORMAT, "--force-export=true", "--output", str(base)]
     for name in REPORTS:
         cmd += ["--report", name]
-    proc = subprocess.run([*cmd, str(report)], capture_output=True, text=True, timeout=timeout, check=False)
-    sections = split_reports(proc.stdout)
-    if not sections:
+    proc = run_command([*cmd, str(report)], env=config.environment(), cwd=str(report.parent), timeout=timeout)
+    written = {name: base.with_name(f"{STATS_STEM}_{name}.csv") for name in REPORTS}
+    missing = [name for name, path in written.items() if not path.is_file()]
+    if missing:
         detail = (proc.stderr or proc.stdout).strip()[-400:]
         raise GpuProfilerUnavailable(
             "nsys_report_missing",
-            f"nsys stats returned none of {list(REPORTS)} for {report.name}: {detail}. "
+            f"nsys stats (exit {proc.returncode}) wrote no {missing} for {report.name}: {detail}. "
             "These report names need nsys >= 2022.1 (older builds spell them gpukernsum / "
             "gpumemtimesum / gpumemsizesum / gputrace) -- upgrade Nsight Systems",
         )
-    if proc.returncode != 0 and KERNEL_REPORT not in sections:
-        # Read as an empty trace, the missing section would blame the submission for launching no kernel.
-        detail = (proc.stderr or proc.stdout).strip()[-400:]
-        raise GpuProfilerUnavailable(
-            "nsys_report_missing", f"nsys stats exited {proc.returncode} without {KERNEL_REPORT}: {detail}"
-        )
-    return {name: parse_csv(text) for name, text in sections.items()}
+    return {name: parse_csv(path.read_text()) for name, path in written.items()}
 
 
 def rocprof_check() -> tuple[str, str]:

@@ -1,7 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Readers of what ``nsys stats`` and ``rocprofv3`` wrote, for :mod:`hpcagent_bench.harness.gpu_profiling`: report
-sections, per-kernel shares, memory copies by direction, launch configurations and marker ranges. A field a tool
+"""Readers of what ``nsys stats`` and ``rocprofv3`` wrote, for :mod:`hpcagent_bench.harness.gpu_profiling`:
+per-kernel shares, memory copies by direction, launch configurations and marker ranges. A field a tool
 does not record comes back ``None``, never zero.
 """
 
@@ -16,8 +16,6 @@ from hpcagent_bench.perf_reports import ProfilerUnavailable
 __all__ = [
     "DIRECTIONS",
     "KERNEL_SHARE_COLUMNS",
-    "SECTION",
-    "STATS_NOISE",
     "UNIT",
     "WARP_SIZE",
     "CsvRow",
@@ -39,19 +37,12 @@ __all__ = [
     "parse_csv",
     "range_stats",
     "rocprof_launch_configs",
-    "split_reports",
     "unit_of",
     "wavefront_size",
 ]
 
-#: One ``nsys stats`` section header; the parenthesised report id keys the section.
-SECTION = re.compile(r"^\s*\*\*\s+.*\((?P<report>[a-z0-9_]+)\):\s*$")
-
 #: The unit ``nsys`` carries in a column header, e.g. ``Total Time (ns)`` -> ``ns``.
 UNIT = re.compile(r"\(([^)]+)\)")
-
-#: Progress and "no data" lines ``nsys stats`` interleaves with the CSV; dropped before parsing.
-STATS_NOISE = ("Processing", "SKIPPED", "Generating", "Exporting", "Using")
 
 #: Threads per warp on every NVIDIA architecture; AMD's width is measured (:func:`wavefront_size`).
 WARP_SIZE = 32
@@ -176,33 +167,12 @@ def wavefront_size(agent_rows: Sequence[CsvRow]) -> int | None:
     return None
 
 
-def split_reports(stdout: str) -> dict[str, str]:
-    """Split one ``nsys stats`` stdout into ``{report name: its CSV}``."""
-    sections: dict[str, str] = {}
-    name = ""
-    lines: list[str] = []
-    for line in stdout.splitlines():
-        match = SECTION.match(line)
-        if match is None:
-            lines.append(line)
-            continue
-        if name:
-            sections[name] = "\n".join(lines)
-        name, lines = match.group("report"), []
-    if name:
-        sections[name] = "\n".join(lines)
-    return sections
-
-
 def parse_csv(text: str) -> list[CsvRow]:
-    """One report's CSV as ordered row dicts, :data:`STATS_NOISE` lines dropped first."""
-    lines = [ln for ln in text.splitlines() if ln.strip() and not ln.lstrip().startswith(STATS_NOISE)]
-    if len(lines) < 2:
-        return []
+    """One report's CSV as ordered row dicts; an empty report (no such activity) has none."""
     # A short row's missing cells are None; overflow goes under a None key.
     return [
         {header: value or "" for header, value in row.items() if isinstance(header, str)}
-        for row in csv.DictReader(lines)
+        for row in csv.DictReader(line for line in text.splitlines() if line.strip())
     ]
 
 
