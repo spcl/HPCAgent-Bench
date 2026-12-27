@@ -658,6 +658,10 @@ def test_a_throttled_service_is_asked_again_and_a_refused_key_ends_the_launch(
             self.end_headers()
             self.wfile.write(body)
 
+        def do_POST(self) -> None:  # noqa: N802  # the stdlib's handler name
+            self.send_response(200)
+            self.end_headers()
+
         def log_message(self, *args: object) -> None:
             del args
 

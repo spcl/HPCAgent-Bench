@@ -84,5 +84,6 @@ waits on the other's leases.
 ## Checks before a long run
 
 1. Run `submit.sh` without `--submit` first, in the shell that holds the keys: it resolves the service and its keys.
+   The job itself then asks for the model list and one short reply per key, before it starts an agent.
 2. In the first minutes of the run, look at `<run dir>/key-slots`: `<variable>.refused` names a key that is
    out, `<variable>.doubted` one that refused an episode, and `<variable>.resting` one that rests. `inference.json` lists the keys the launch check accepted.

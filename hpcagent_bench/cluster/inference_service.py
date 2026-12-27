@@ -7,21 +7,28 @@ key reference (:func:`launcher_env`). Keys travel only by variable or file name.
 import argparse
 import dataclasses
 import enum
+import http.client
+import json
 import os
 import pathlib
 import re
 import shlex
 import sys
 import time
+import urllib.error
 import urllib.parse
-from collections.abc import Callable, Iterable, Mapping
+import urllib.request
+import uuid
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from http import HTTPStatus
 
 import pydantic
-from hpcagent_agent import judge_key, network_policy
+from hpcagent_agent import judge_key, network_policy, run_config
 from hpcagent_agent.coded import Coded
-from hpcagent_agent.driver import harnesses, key_slots
+from hpcagent_agent.driver import effort, harnesses, key_slots
 from hpcagent_agent.driver.driver_problems import PoolServer
 from hpcagent_agent.tools import registry
+from hpcagent_agent.user_agent import USER_AGENT
 
 from hpcagent_bench import config
 from hpcagent_bench.cache_files import write_atomic
@@ -63,6 +70,7 @@ __all__ = [
     "provenance",
     "record",
     "required_value",
+    "sent_efforts",
     "served_endpoint",
     "service_harnesses",
     "shell_block",
@@ -474,35 +482,106 @@ def model_list_headers(service: Service, key: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {key}"}
 
 
-#: Waits between model-list attempts a throttled or unreachable service gets, doubling from the first to the last,
-#: seconds: the launch waits it out and never refuses on it (user 12-01: a throttled key is retried over time).
+def sent_efforts(environ: Mapping[str, str]) -> list[str]:
+    """The efforts that the agents of the job send (:func:`effort.current`), "" for none. The setups of a joint job have
+    a run file each (``launch/prepare.py``)."""
+    folder = environ.get("RUN_DIR", "").strip()
+    runs = pathlib.Path(folder, "setups").glob("*.run.json") if folder else ()
+    setups: list[Mapping[str, str]] = [{**environ, run_config.RUN_ENV: str(run)} for run in runs]
+    return sorted({effort.current(setup) for setup in setups or [environ]})
+
+
+def agent_request(service: Service, key: str, rung: str) -> urllib.request.Request:
+    """The smallest request that an agent of the setup could send: a reply of a few tokens at effort ``rung``."""
+    headers = {**USER_AGENT, **model_list_headers(service, key), "Content-Type": "application/json"}
+    body: dict[str, object] = {
+        "model": service.model,
+        "max_tokens": 16,
+        "messages": [{"role": "user", "content": "Reply with ok."}],
+    }
+    if service.api is Api.ANTHROPIC:
+        # The names a key goes under (hpcagent_agent.node.service_config) and the session, which some gateways ask for.
+        headers |= {"x-api-key": key, "anthropic-version": "2023-06-01", "x-claude-code-session-id": str(uuid.uuid4())}
+        body |= {"output_config": {"effort": rung}} if rung else {}
+    else:
+        body |= {"reasoning_effort": rung} if rung else {}
+    route = "messages" if service.api is Api.ANTHROPIC else "chat/completions"
+    return urllib.request.Request(f"{service.base_url.rstrip('/')}/{route}", json.dumps(body).encode(), headers)
+
+
+#: Waits between the attempts a throttled or unreachable service gets, doubling from the first to the last, seconds: the
+#: launch waits it out and never refuses on it (user 12-01: a throttled key is retried over time).
 CHECK_WAITS = (30.0, 600.0)
+#: How long the service has for the first request of an agent, which may start a model or wait in its queue.
+REPLY_TIMEOUT_S = 300.0
+#: What a service says of an account that has nothing left, whatever the status.
+OUT_OF_CREDIT = re.compile(r"\bcredits?\b|\bbilling\b|insufficient[ _](balance|quota|funds)", re.IGNORECASE)
+#: How much of a service's answer a message quotes.
+QUOTED_CHARS = 500
 
 
-def transient(exc: Exception) -> bool:
-    """Whether a model-list failure may pass with time: a 429, a 5xx, or a lost or refused connection."""
-    import urllib.error
+class Answer(pydantic.BaseModel):
+    """What a service answered a request of the launch check."""
 
-    if isinstance(exc, urllib.error.HTTPError):
-        return exc.code == 429 or exc.code >= 500
-    return isinstance(exc, OSError)
+    model_config = pydantic.ConfigDict(frozen=True)
+
+    status: int
+    #: Without the key, which a service may repeat.
+    text: str
+
+    @property
+    def refused(self) -> bool:
+        return self.status >= HTTPStatus.BAD_REQUEST
+
+    @property
+    def out_of_credit(self) -> bool:
+        return self.status == HTTPStatus.PAYMENT_REQUIRED or bool(self.refused and OUT_OF_CREDIT.search(self.text))
+
+    def said(self) -> str:
+        """The refusal in the service's words."""
+        account = "the account is out of credit: " if self.out_of_credit else ""
+        return f"{account}HTTP {self.status}: {' '.join(self.text.split())[:QUOTED_CHARS]}"
 
 
-def key_refusal(service: Service, key: str, timeout: float) -> str:
-    """Why ``service`` does not serve the setup's model to ``key``, "" when it does. A failure that may pass with time
-    (:func:`transient`) raises."""
-    import urllib.request
-
-    url = f"{service.base_url.rstrip('/')}/models"
-    request = urllib.request.Request(url, headers=model_list_headers(service, key))
+def ask(request: urllib.request.Request, key: str, timeout: float) -> Answer:
+    """What the service answers ``request``. What may pass with time raises :class:`OSError`: a 429, a 5xx, or a lost or
+    refused connection."""
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
-            listing = ModelList.model_validate_json(response.read())
-    except (OSError, ValueError) as exc:
-        if transient(exc):
-            raise
+            status, body = response.status, response.read()
+    except urllib.error.HTTPError as exc:
+        with exc:
+            status, body = exc.code, exc.read()
+    except http.client.HTTPException as exc:
+        raise ConnectionError(f"the reply broke off: {exc}") from exc
+    answer = Answer(status=status, text=body.decode("utf-8", "replace").replace(key, "<key>"))
+    if status == HTTPStatus.TOO_MANY_REQUESTS or status >= HTTPStatus.INTERNAL_SERVER_ERROR:
+        raise ConnectionError(answer.said())
+    return answer
+
+
+def key_refusal(service: Service, key: str, efforts: Sequence[str], timeout: float) -> str:
+    """Why ``service`` does not serve the setup's model to ``key``, "" when it does: it lists the model and answers an
+    agent's request at each of ``efforts``. A failure that may pass with time raises (:func:`ask`). A request that it
+    refuses as invalid ends the launch, since every agent would send the same."""
+    url = f"{service.base_url.rstrip('/')}/models"
+    listed = ask(urllib.request.Request(url, headers={**USER_AGENT, **model_list_headers(service, key)}), key, timeout)
+    if listed.refused:
+        return f"cannot list the models of {url}: {listed.said()}"
+    try:
+        listing = ModelList.model_validate_json(listed.text)
+    except ValueError as exc:
         return f"cannot list the models of {url}: {exc}"
-    return missing_model(listing, service.model) or ""
+    if missing := missing_model(listing, service.model):
+        return missing
+    for rung in efforts:
+        answer = ask(agent_request(service, key, rung), key, REPLY_TIMEOUT_S)
+        if answer.status == HTTPStatus.BAD_REQUEST and not answer.out_of_credit:
+            sent = f"at effort {rung} (agent.effort, agent.effort_ladder)" if rung else "without an effort"
+            raise SystemExit(f"{service.model} refuses an agent's request {sent}: {answer.said()}; refusing to launch")
+        if answer.refused:
+            return f"no reply from {service.model}: {answer.said()}"
+    return ""
 
 
 def check_model(
@@ -511,11 +590,13 @@ def check_model(
     timeout: float = 30.0,
     sleep: Callable[[float], None] = time.sleep,
 ) -> Service:
-    """``service`` with the keys it accepts: each is asked for the model list, and one it refuses, or that does not see
-    the setup's exact model, is left out by name. The launch is refused when no key is left. A key that is throttled, or
+    """``service`` with the keys it accepts: each is asked for the model list and one reply (:func:`key_refusal`), and one
+    it refuses, or that does not see the setup's exact model, is left out by name. The launch is refused when no key is
+    left, or when the service takes no such request. A key that is throttled, or
     asked while the service fails (5xx) or is unreachable, stays: with no accepted key beside it, the service is asked
     again after a doubling wait (:data:`CHECK_WAITS`) for as long as the job runs. No key is printed."""
     first, last = CHECK_WAITS
+    efforts = sent_efforts(environ)
     accepted: list[str] = []
     refused: dict[str, str] = {}
     waits = 0
@@ -525,7 +606,7 @@ def check_model(
             if name in accepted or name in refused:
                 continue
             try:
-                refusal = key_refusal(service, environ[name], timeout)
+                refusal = key_refusal(service, environ[name], efforts, timeout)
             except OSError as exc:
                 waiting[name] = exc
                 continue
@@ -793,7 +874,7 @@ def main(argv: list[str]) -> int:
     """Command line: resolve a setup's inference source, or check that its model is listed and reachable."""
     parser = argparse.ArgumentParser(description="Resolve a setup's inference source.")
     parser.add_argument("--export", action="store_true", help="print the endpoint block for the launcher to eval")
-    parser.add_argument("--check-model", action="store_true", help="keep the keys the service lists the model to")
+    parser.add_argument("--check-model", action="store_true", help="keep the keys that open the model")
     parser.add_argument(
         "--check-network",
         action="store_true",
