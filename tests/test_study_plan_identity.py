@@ -3,13 +3,18 @@
 """A study's plan is generated from the setups a dry run stages, and every submit and every job is held to it: the
 resolved settings of its setup and the fingerprints of its tasks."""
 
+import itertools
 import json
 import os
 import pathlib
+import shutil
+import subprocess
+import sys
 
 import pytest
+import yaml
 
-from hpcagent_bench import config, problem_file, run_file
+from hpcagent_bench import config, paths, problem_file, run_file
 from hpcagent_bench.cluster import env_spec, experiment
 from hpcagent_bench.launch import prepare
 from hpcagent_bench.results import assignments, owed_classes, setup_identity
@@ -18,6 +23,7 @@ from tests import test_submit as submitter
 from tests.study_plans import arm, task
 
 TASKS = ("gemm", "atax")
+type Settings = dict[str, dict[str, str]]
 
 
 def plan(**over: object) -> AssignmentPlan:
@@ -197,6 +203,29 @@ def test_the_compiled_overlay_hands_every_setup_the_plan(tmp_path: pathlib.Path)
         experiment.check_plan(path)
 
 
+def resolved_in_job(job_env: pathlib.Path, base: dict[str, str], root: pathlib.Path, out: pathlib.Path) -> Settings:
+    """Setup -> what the job of the fused line ``job_env`` resolves it to before it prepares anything."""
+    env = prepare.sourced(job_env, base)
+    out.mkdir()
+    resolved = out / "resolved"
+    resolved.write_text("".join(f"{name}={env.get(name, '')}\n" for name in setup_identity.lines_of(job_env)))
+    job = prepare.Setup(
+        name=env["SETUP"],
+        problems=job_env.with_name("problems.jsonl"),
+        language="hip",
+        env=prepare.without_config_names({**env, "RUN_DIR": str(out / "run")}),
+        run=env_spec.freeze_job(resolved, out / "run.json"),
+        settings=config.current(),
+        repo=root,
+    )
+    return {
+        path.stem: setup_identity.of_run(
+            path.with_suffix(".run.json"), path, prepare.sourced(path, {**base, **env}), root
+        )
+        for path in prepare.split_fused(job, job_env, job_env.with_name("setups.json"))
+    }
+
+
 REVISIONS = {"inference": {"model_revision": "a" * 40}, "agent": {"harness_version": "2.0.0"}}
 
 
@@ -233,26 +262,8 @@ def test_a_plan_generated_from_a_dry_run_admits_each_setup_of_its_joint_job_and_
         assignments.generate(site / "run.yaml", "r1", "pilot", "cap", ["delivery"], arms)
 
     job_env = next(path for path in (site / ".rendered").rglob("job.env"))
-    env = prepare.sourced(job_env, base)
-    resolved = tmp_path / "resolved"
-    resolved.write_text("".join(f"{name}={env.get(name, '')}\n" for name in setup_identity.lines_of(job_env)))
-    job = prepare.Setup(
-        name=env["SETUP"],
-        problems=job_env.with_name("problems.jsonl"),
-        language="hip",
-        env=prepare.without_config_names({**env, "RUN_DIR": str(tmp_path / "run")}),
-        run=env_spec.freeze_job(resolved, tmp_path / "run.json"),
-        settings=config.current(),
-        repo=root,
-    )
-    split = prepare.split_fused(job, job_env, job_env.with_name("setups.json"))
-    assert len(split) == 2
-    found = {
-        path.stem: setup_identity.of_run(
-            path.with_suffix(".run.json"), path, prepare.sourced(path, {**base, **env}), root
-        )
-        for path in split
-    }
+    found = resolved_in_job(job_env, base, root, tmp_path / "job")
+    assert len(found) == 2
     wave = problem_file.read_lines(job_env.with_name("problems.jsonl"))
     for name, resolved_settings in found.items():
         assignments.check_job(planned, name, resolved_settings, wave)
@@ -274,3 +285,71 @@ def test_a_plan_generated_from_a_dry_run_admits_each_setup_of_its_joint_job_and_
         else:
             with pytest.raises(PlanError, match=r"agent\.timeout_s"):
                 assignments.check_job(planned, env["SETUP"], resolved_settings, wave)
+
+
+MODELS = ("qwen38", "dsv41flash", "kimik31")
+CONDITIONS = ("icml-preview-off", "icml-preview-on", "icml-preview-on+lang", "icml-preview-profile")
+
+
+def mixed_site(root: pathlib.Path) -> pathlib.Path:
+    """The example site whose mixed-example.yaml names a plan and runs its three models under :data:`CONDITIONS`; the
+    file."""
+    site = root / "site"
+    shutil.copytree(paths.EXAMPLE_SITE, site)
+    catalog = yaml.safe_load((site / "experiments.yaml").read_text(encoding="utf-8"))
+    # The served model's own weights: in the run file's config they would be stated for the hosted models too.
+    catalog["experiment"]["example-mi300"]["models"]["qwen38"]["inference.model_revision"] = "a" * 40
+    (site / "experiments.yaml").write_text(yaml.safe_dump(catalog, sort_keys=False), encoding="utf-8")
+    path = site / "mixed-example.yaml"
+    document = yaml.safe_load(path.read_text(encoding="utf-8"))
+    document["run"] |= {"languages": ["hip"], "packets": [*CONDITIONS], "repeat": 1, "assignments": "plan.yaml"}
+    document["scheduler"] |= {"prepare": False, "goldens": False}
+    document["resources"] |= {"gpus_per_node": 4}
+    document["config"] = {"agent": {"harness_version": "2.0.0"}}
+    path.write_text(yaml.safe_dump(document), encoding="utf-8")
+    return path
+
+
+@pytest.mark.integration
+def test_one_plan_holds_a_joint_job_of_three_models_under_four_conditions(tmp_path: pathlib.Path) -> None:
+    """A model served by the job and two hosted ones. Every setup of the three lines runs as planned, none passes for
+    another, each condition is called after what its setup runs, and the final time limit holds for all twelve."""
+    root = submitter.tree(tmp_path / "checkout")
+    path = mixed_site(tmp_path)
+    keys = {"OPENCODE_API_KEY": "k0", "SWISSAI_RESEARCH_API_KEY_1": "k1"}
+    where = {"HPCAGENT_BENCH_EXPERIMENTS_DIR": str(path.parent)}
+    done = submitter.submit(root, run=path, ambient=keys, **where)
+    assert done.returncode == 0, done.stderr
+
+    arms = [f"--setup={env_file}" for env_file in sorted(path.parent.glob(".env.*"))]
+    command = [sys.executable, "-m", "hpcagent_bench", "results", "plan", str(path), "--revision=r1", "--budget-id=cap"]
+    base = {"PATH": os.environ["PATH"], "SCRATCH": "/scratch", "HPCAGENT_BENCH_REPO": str(root)}
+    made = subprocess.run(
+        [*command, "--final-time-limit-s=115200", *arms],
+        env={**os.environ, **base, **where},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert made.returncode == 0, made.stderr
+    planned = assignments.load_plan(path.with_name("plan.yaml"))
+    setups = {f"{m}/hip/{c}/claude": f"mixed-{m}-hip-{c}" for m, c in itertools.product(MODELS, CONDITIONS)}
+    assert {one.condition: one.setup for one in planned.conditions} == setups
+
+    found: Settings = {}
+    for index, job_env in enumerate(sorted(path.parent.glob(".rendered/mixed-*/job.env"))):
+        one_line = resolved_in_job(job_env, base, root, tmp_path / f"job-{index}")
+        assert len({resolved["record.model"] for resolved in one_line.values()}) == 1
+        found |= one_line
+    assert sorted(found) == sorted(setups.values())
+    wave = problem_file.read_lines(path.parent / ".rendered" / "mixed-qwen38" / "problems.jsonl")
+    for (setup, resolved), other in itertools.product(found.items(), found):
+        extended = resolved | {"agent.timeout_s": "115200", "record.limits_source": '"extended"'}
+        if setup == other:
+            assignments.check_job(planned, setup, resolved, wave)
+            assignments.check_job(planned, setup, extended, wave)
+            with pytest.raises(PlanError, match=r"agent\.timeout_s"):
+                assignments.check_job(planned, setup, extended | {"agent.timeout_s": "115201"}, wave)
+        else:
+            with pytest.raises(PlanError, match=r"record\.(model|packet)"):
+                assignments.check_job(planned, other, resolved, wave)

@@ -6,6 +6,7 @@ plugin harnesses (:func:`runners`). Runners write ``usage.jsonl`` (four disjoint
 ``python -m hpcagent_agent.driver.harnesses layer <name>`` prints a harness's prompt layer."""
 
 import argparse
+import functools
 import os
 import pathlib
 import re
@@ -178,6 +179,8 @@ class Harness(NamedTuple):
     resume_point: Callable[[pathlib.Path], str]
     #: The command that resumes from a ``resume_point`` with a message: (context, point, message).
     resume: Callable[[Context, str, str], list[str]]
+    #: The effort its requests carry, "" for no field; None for a harness without a model.
+    effort: Callable[[], str] | None
     #: The wire format of an inference service its setups may run against (``inference_service.Api``'s text); ""
     #: for none.
     service_api: str = ""
@@ -314,7 +317,8 @@ def context_policy(environment: Mapping[str, str]) -> ContextPolicy:
 
 #: The rungs ``openhands.sdk.LLM.reasoning_effort`` is typed for (a Literal: anything else fails validation).
 OPENHANDS_RUNGS = frozenset({"low", "medium", "high", "xhigh", "none"})
-#: The rungs the Messages API's ``output_config.effort`` is typed for.
+#: The rungs the Messages API's ``output_config.effort`` is typed for, and the ones the claude CLI passes on (it sends
+#: ``high`` for any other).
 ANTHROPIC_RUNGS = frozenset({"low", "medium", "high", "xhigh", "max"})
 #: The rungs ``openai.types.shared.Reasoning.effort`` is typed for (a pydantic Literal).
 OPENAI_RUNGS = frozenset({"none", "minimal", "low", "medium", "high", "xhigh", "max"})
@@ -471,6 +475,7 @@ def runner(
     service_api: str = "",
     layer: str = "",
     package: str = "",
+    effort: Callable[[], str] | None = None,
 ) -> Harness:
     """A runner harness. ``package`` is the distribution whose version is the harness's, "" when it states none."""
     log_name = f"{name}.log"
@@ -487,6 +492,7 @@ def runner(
         closing=end_closing,
         resume_point=checkpoint_point,
         resume=lambda context, _point, message: [*command(context), "--resume-prompt", message],
+        effort=effort,
         service_api=service_api,
         layer=layer,
         version=package_version(name, package) if package else None,
@@ -498,10 +504,35 @@ NATIVE_LAYER = "harness-native"
 CLI_LAYER = "harness-cli"
 
 RUNNERS: dict[str, Harness] = {
-    "miniswe": runner("miniswe", miniswe_command, miniswe_env, "openai", CLI_LAYER, "mini-swe-agent"),
-    "openhands": runner("openhands", openhands_command, openhands_env, "", "harness-openhands", "openhands-sdk"),
-    "anthropic": runner("anthropic", anthropic_command, runner_env, "anthropic", NATIVE_LAYER, "anthropic"),
-    "openai": runner("openai", openai_command, runner_env, "openai", NATIVE_LAYER, "openai-agents"),
+    "miniswe": runner(
+        "miniswe", miniswe_command, miniswe_env, "openai", CLI_LAYER, "mini-swe-agent", effort=effort.current
+    ),
+    "openhands": runner(
+        "openhands",
+        openhands_command,
+        openhands_env,
+        layer="harness-openhands",
+        package="openhands-sdk",
+        effort=functools.partial(client_effort, OPENHANDS_RUNGS),
+    ),
+    "anthropic": runner(
+        "anthropic",
+        anthropic_command,
+        runner_env,
+        "anthropic",
+        NATIVE_LAYER,
+        "anthropic",
+        effort=functools.partial(client_effort, ANTHROPIC_RUNGS),
+    ),
+    "openai": runner(
+        "openai",
+        openai_command,
+        runner_env,
+        "openai",
+        NATIVE_LAYER,
+        "openai-agents",
+        effort=functools.partial(client_effort, OPENAI_RUNGS),
+    ),
     TUNER: runner(TUNER, tuner_command, runner_env),
 }
 
@@ -535,6 +566,7 @@ def plugin_runner(name: str, script: pathlib.Path, api: str, tools: str) -> Harn
         miniswe_env if shell else runner_env,
         api,
         CLI_LAYER if shell else NATIVE_LAYER,
+        effort=functools.partial(client_effort, ANTHROPIC_RUNGS if api == "anthropic" else OPENAI_RUNGS),
     )
 
 

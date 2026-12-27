@@ -155,8 +155,7 @@ def service_config(served_model: str, api: str, base_url: str, slot: int, auth: 
             {
                 "model_name": served_model,
                 "litellm_params": params,
-                # LiteLLM turns a rung the model is not declared for into a lower one. The setup's ladder decides
-                # the rung (effort.py), so every one passes as it is.
+                # Without them LiteLLM lowers the setup's effort: max to xhigh and xhigh to high, or drops it.
                 "model_info": {"supports_xhigh_reasoning_effort": True, "supports_max_reasoning_effort": True},
             }
         ],

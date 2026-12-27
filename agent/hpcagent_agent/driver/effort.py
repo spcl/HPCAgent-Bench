@@ -15,8 +15,8 @@ compared at rungs nobody had written down together.
 
 A CLIENT can accept fewer rungs than the server does -- an SDK that types the field as a Literal fails
 validation on an unknown value before the episode starts -- so :func:`for_client`
-resolves over the ladder the client can actually spell. The rung that was sent is recorded in
-``harness-end.json``, because a clamp is a difference between setups and has to be visible in the data.
+resolves over the ladder the client can actually spell. The rung that was sent (``harnesses.Harness.effort``) is recorded in
+``tokens.json``, because a clamp is a difference between setups and has to be visible in the data.
 """
 
 import os

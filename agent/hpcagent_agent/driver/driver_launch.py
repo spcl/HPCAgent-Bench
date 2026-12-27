@@ -547,6 +547,7 @@ def harness_spec(name: str) -> Harness:
         closing=claude_closing,
         resume_point=claude_session,
         resume=resume_command,
+        effort=claude_effort,
         service_api="anthropic",
         version=lambda: [claude_binary(), "--version"],
     )
@@ -579,6 +580,14 @@ def claude_max_turns() -> str:
     """``agent.claude.max_turns`` as the CLI flag's text; :data:`DEFAULT_CLAUDE_MAX_TURNS` when null."""
     raw = run_config.value("agent.claude.max_turns", DEFAULT_CLAUDE_MAX_TURNS)
     return DEFAULT_CLAUDE_MAX_TURNS if raw is None else str(raw)
+
+
+def claude_effort() -> str:
+    """The effort the model gets from the claude CLI. LiteLLM adds ``medium`` to a request without one on its way to an
+    ``openai`` service, because the CLI asks for adaptive thinking."""
+    rung = harnesses.client_effort(harnesses.ANTHROPIC_RUNGS)
+    source, api = run_config.value("inference.source", ""), run_config.value("inference.service.api", "")
+    return "medium" if not rung and (source, api) == ("service", "openai") else rung
 
 
 def claude_command(context: Context) -> list[str]:
