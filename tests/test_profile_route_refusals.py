@@ -77,7 +77,7 @@ def refusing(exception: type[Exception], cause: str) -> Callable[..., str]:
 
 def per_thread_child(monkeypatch: pytest.MonkeyPatch, script: str) -> None:
     """Replace the counted child with ``script``: the parent still builds, spawns and parses."""
-    stub_child_argv = lambda request_file, **kwargs: [sys.executable, "-c", script]
+    stub_child_argv = lambda root, request, **kwargs: [sys.executable, "-c", script]
     for module in (profiling, profile_request):
         monkeypatch.setattr(module, "child_argv", stub_child_argv)
 

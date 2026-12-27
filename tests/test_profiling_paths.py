@@ -25,6 +25,7 @@ from hpcagent_bench.harness.task import Task
 from hpcagent_bench.spec import BenchSpec
 from hpcagent_bench.support.bindings.contract import binding_from_spec
 from tests.fresh_module import fresh
+from tests.profile_requests import REQUEST
 
 #: The executable a patched perf_check hands back; only fakes ever see it.
 FAKE_PERF = "/fake/bin/perf"
@@ -46,9 +47,7 @@ def test_a_wedged_perf_record_is_a_timed_out_refusal_not_a_raw_timeout(
     monkeypatch.setattr(perf_reports, "perf_check", lambda: FAKE_PERF)
     monkeypatch.setattr(perf_reports, "run_command", wedge)
     with pytest.raises(perf_reports.PerfUnavailable) as caught:
-        profiling.profile_once(
-            tmp_path, tmp_path / "request.json", 2, symbol="gemm_fp64", timeout=3.0, frequency=99, min_percent=1.0
-        )
+        profiling.profile_once(tmp_path, REQUEST, 2, symbol="gemm_fp64", timeout=3.0, frequency=99, min_percent=1.0)
     assert caught.value.cause == "timed_out", caught.value.cause
     assert "2 thread(s)" in str(caught.value), str(caught.value)
     assert "3s" in str(caught.value), str(caught.value)
@@ -185,9 +184,9 @@ def test_the_none_route_runs_the_requested_pool_clamped_to_the_slot(
     seen: dict[str, int] = {}
 
     def plain(
-        root: pathlib.Path, request: pathlib.Path, *, threads: int, timeout: float
+        root: pathlib.Path, request: profile_request.MeasurementRequest, *, threads: int, timeout: float
     ) -> subprocess.CompletedProcess[str]:
-        seen["env"], seen["request"] = threads, json.loads(request.read_text())["threads"]
+        seen["env"], seen["request"] = threads, request["threads"]
         return subprocess.CompletedProcess([], 0, "", "")
 
     monkeypatch.setattr(profiling, "run_plain", plain)
@@ -224,7 +223,12 @@ def test_the_papi_routes_count_at_the_requested_pool_clamped_to_the_slot(
         counted_threads: list[int] = []
 
         def counted(
-            root: pathlib.Path, request: pathlib.Path, *, threads: int, timeout: float, group: str = ""
+            root: pathlib.Path,
+            request: profile_request.MeasurementRequest,
+            *,
+            threads: int,
+            timeout: float,
+            group: str = "",
         ) -> None:
             counted_threads.append(threads)
             raise Measured
@@ -394,6 +398,7 @@ def test_a_linuxperf_sweep_runs_each_configuration_at_its_own_thread_count(monke
         """``perf record`` running the real child entry, so its argv parsing is what is checked."""
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
+            monkeypatch.setattr("sys.stdin", io.StringIO(str(kwargs["stdin"])))
             profiling.main(argv[argv.index(profile_request.MODULE) + 1 :])
         return subprocess.CompletedProcess(argv, 0, stdout=out.getvalue(), stderr="")
 

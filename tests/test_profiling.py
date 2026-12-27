@@ -22,6 +22,7 @@ from hpcagent_bench.harness.envelope import Submission
 from hpcagent_bench.harness.profile_wire import BuildFailureReport, LinuxperfReport, ThreadCountReport
 from hpcagent_bench.harness.service import ServiceConfig
 from hpcagent_bench.harness.task import Task
+from tests.profile_requests import REQUEST
 from tests.test_papi_counters import requires_papi
 
 #: main -> work -> hot (twice), main -> work -> cold (once), main -> idle (once).
@@ -123,12 +124,11 @@ def test_perf_check_names_the_cause(tmp_path: pathlib.Path, monkeypatch: pytest.
 def test_one_child_argv_so_every_instrument_measures_the_same_run(tmp_path: pathlib.Path) -> None:
     """Three routes drive this child -- perf, the plain instrument run, and the counted run. A second spelling of the
     argv is a second definition of what "the measured run" is."""
-    request = tmp_path / "r.json"
-    inner = [sys.executable, "-m", profile_request.MODULE, "--request", str(request)]
-    argv = profiling.child_argv(request)
+    inner = [sys.executable, "-m", profile_request.MODULE]
+    argv = profiling.child_argv(tmp_path, REQUEST)
     assert argv[argv.index("--") + 1 :] == inner
-    assert f"--keep={request.parent}" in argv
-    assert profiling.child_argv(request, "PAPI_TOT_CYC")[-2:] == ["--metric", "PAPI_TOT_CYC"]
+    assert f"--keep={tmp_path}" in argv
+    assert profiling.child_argv(tmp_path, REQUEST, "PAPI_TOT_CYC")[-2:] == ["--metric", "PAPI_TOT_CYC"]
 
 
 def test_a_workload_that_prints_the_result_prefix_is_reported_not_believed() -> None:
@@ -526,7 +526,7 @@ def test_a_dead_per_thread_child_is_a_named_cause_and_not_a_balanced_kernel(
         stderr = "killed"
 
     monkeypatch.setattr(profiling, "run_command", lambda *a, **k: Dead())
-    report = profiling.count_threads(tmp_path, tmp_path / "request.json", threads=4, timeout=1.0)
+    report = profiling.count_threads(tmp_path, REQUEST, threads=4, timeout=1.0)
     assert report["cause"] == "run_failed"
     assert "exit 9" in report["missing"]
     assert report["threads"] == []
@@ -582,7 +582,7 @@ def test_as_float_converts_numbers_and_names_its_field_on_garbage() -> None:
 
 
 def fake_measured(tmp_path: pathlib.Path, backstop_reps: int = 3) -> profiling.MeasuredBuild:
-    return profiling.MeasuredBuild(tmp_path, tmp_path / "req.json", "k_fp64", backstop_reps, 0, 100.0)
+    return profiling.MeasuredBuild(tmp_path, REQUEST, "k_fp64", backstop_reps, 0, 100.0)
 
 
 def fake_sweep(
@@ -597,7 +597,9 @@ def fake_sweep(
     calls: list[tuple[int, float, float]] = []
     monkeypatch.setattr(time, "monotonic", lambda: now[0])
 
-    def once(root: pathlib.Path, request: pathlib.Path, n: int, **kw: float) -> profiling.ThreadRun:
+    def once(
+        root: pathlib.Path, request: profile_request.MeasurementRequest, n: int, **kw: float
+    ) -> profiling.ThreadRun:
         calls.append((n, kw["timeout"], kw["until"]))
         record, replay = seconds[n]
         if n in refuse or record > kw["timeout"]:
@@ -677,13 +679,13 @@ def test_a_replay_gets_only_what_the_recording_left_of_the_deadline(
     monkeypatch.setattr(profiling, "child_result", lambda stdout: {"elapsed_ns": 1, "reps": 3})
     with pytest.raises(perf_reports.PerfUnavailable, match="stop here"):
         profiling.profile_once(
-            tmp_path, tmp_path / "r.json", 4, symbol="k", timeout=100.0, frequency=99, min_percent=1.0, until=100.0
+            tmp_path, REQUEST, 4, symbol="k", timeout=100.0, frequency=99, min_percent=1.0, until=100.0
         )
     assert replay_caps == [30.0], "the replay is capped at the deadline, not given the recording's allowance again"
     clock[0] = 0.0
     with pytest.raises(perf_reports.PerfUnavailable, match="no time left"):
         profiling.profile_once(
-            tmp_path, tmp_path / "r.json", 4, symbol="k", timeout=100.0, frequency=99, min_percent=1.0, until=60.0
+            tmp_path, REQUEST, 4, symbol="k", timeout=100.0, frequency=99, min_percent=1.0, until=60.0
         )
 
 
@@ -696,16 +698,14 @@ def test_counters_past_the_deadline_are_named_not_counted(
     monkeypatch.setattr(papi, "group_metrics", lambda group: ["cycles", "instructions", "fp_ops"])
 
     def count(
-        root: pathlib.Path, request: pathlib.Path, metric: str, *, threads: int, timeout: float
+        root: pathlib.Path, request: profile_request.MeasurementRequest, metric: str, *, threads: int, timeout: float
     ) -> papi.MetricRow:
         timeouts.append(timeout)
         clock[0] += 40.0
         return {"metric": metric, "count": 1, "missing": ""}
 
     monkeypatch.setattr(profiling, "count_one", count)
-    rows = profiling.count_metrics(tmp_path, tmp_path / "r.json", threads=4, timeout=500.0, until=90.0, expect_s=55.0)[
-        "metrics"
-    ]
+    rows = profiling.count_metrics(tmp_path, REQUEST, threads=4, timeout=500.0, until=90.0, expect_s=55.0)["metrics"]
     assert [r["count"] for r in rows] == [1, None, None]
     assert timeouts == [90.0], "a run is capped at what is left, and one that no longer fits is not started"
     assert "profile budget" in str(rows[1].get("missing"))
