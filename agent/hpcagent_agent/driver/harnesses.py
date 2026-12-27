@@ -150,6 +150,8 @@ class Closing(NamedTuple):
     throttled: bool = False
     #: The service refused the key (HTTP 401, 402 or 403).
     refused: bool = False
+    #: The service refused the last request as invalid (HTTP 400), a prompt past the context window aside.
+    invalid: bool = False
     #: When the request open at its end was sent (epoch seconds): 0.0 for the leg's first, which nothing answered; None
     #: when none was open or the records do not say.
     asked_at: float | None = None
@@ -248,6 +250,7 @@ def end_closing(workdir: pathlib.Path) -> Closing:
         api_timeout=record.reason == EndReason.API_TIMEOUT.text,
         output_cap=record.reason == EndReason.OUTPUT_CAP.text,
         throttled=record.throttled,
+        invalid=record.invalid,
         asked_at=None if record.turns else 0.0,
     )
 
