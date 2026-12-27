@@ -4,6 +4,7 @@
 ``nsys``/``rocprofv3`` CSV fixtures, availability monkeypatched, one row schema, and unmeasured fields ``null``."""
 
 import ast
+import io
 import json
 import math
 import os
@@ -1275,6 +1276,23 @@ def test_a_child_sealed_around_its_tracer_enters_no_seal_of_its_own(
     """Under rocprofiler-sdk no seal below the tracer can be entered (unshare EINVAL), the native call's per-grade
     seal included, so a child launched inside the seal around its tracer grades with no plan of its own."""
     from hpcagent_bench import config, seal
+def test_a_traced_child_without_its_request_has_not_started(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Reproducer (never remove): the line came first, so a request that never arrived was the submission's crash (profiler
+    # review, round 2, finding 7).
+    from hpcagent_bench import config
+
+    monkeypatch.setattr("sys.stdin", io.StringIO(""))
+    before = config.OVERRIDES.snapshot()
+    try:
+        with pytest.raises(ValueError):
+            gpu_profiling.main([])
+    finally:
+        config.OVERRIDES.replace(before)
+    assert gpu_profiling.STARTED_LINE not in capsys.readouterr().out
+
+
 
     plans: list[object] = []
 
