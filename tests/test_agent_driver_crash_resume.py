@@ -1391,6 +1391,9 @@ def test_a_request_the_service_never_answered_is_dated_from_the_tool_result_it_c
         pytest.param([API_RETRY, *turn("msg_a2", 1200, None)], "service", 1, id="service_answering"),
         pytest.param([], "service", 1, id="request_just_sent"),
         pytest.param([API_RETRY], "", 1, id="own_server_down"),
+        # Reproducer (never remove): no time was given back, yet the end was recorded as rc 127, so `owed collect --class
+        # extend` did not find the episode (service_wait.ended_by)
+        pytest.param(['{"type":"user"}', API_RETRY], "service", 1, id="request_without_a_date"),
     ],
 )
 def test_a_clock_that_runs_out_while_a_hosted_service_is_down_ends_no_episode(
