@@ -42,8 +42,6 @@ def load_driver(
     for key, value in env.items():
         monkeypatch.setenv(key, value)
     driver = fresh("agent_driver")
-    # The tool registry is a real ``mcp_server.py --describe`` subprocess: ask it before a test fakes Popen.
-    driver_env.tool_registry()
     return driver
 
 

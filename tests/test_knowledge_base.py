@@ -11,7 +11,7 @@ from types import ModuleType
 import pytest
 from hpcagent_agent import knowledge
 from hpcagent_agent import run_config as run_config_module
-from hpcagent_agent.driver import driver_env, driver_prompt, driver_records, driver_sandbox
+from hpcagent_agent.driver import driver_prompt, driver_records, driver_sandbox
 from hpcagent_agent.episode_record import KnowledgeRecord
 from hpcagent_agent.tools import knowledge_read, knowledge_search, mcp_server, registry
 
@@ -44,7 +44,7 @@ Converts a 64-bit float to a 32-bit float, rounding to nearest even.
 """
 LONG = "\n".join(f"line {number}: filler about register allocation" for number in range(1, 301)) + "\n"
 
-KB_TOOLS = {registry.PACKET_TOOLS_ENV: "knowledge_search,knowledge_read"}
+KB_TOOLS = {"LANGUAGE": "c", registry.PACKET_TOOLS_ENV: "knowledge_search,knowledge_read"}
 
 
 def write_base(root: pathlib.Path, **fields: object) -> pathlib.Path:
@@ -266,7 +266,7 @@ def test_the_knowledge_packet_serves_both_tools_under_every_network_policy(
     """The tools are local and say so (``open_world: false``), so the default isolating policy keeps them; the
     search tool's description names the setup's base, and no setup without the packet sees either tool."""
     assert set(study_tags.registry().packet_defs["knowledge"].tools) == {"knowledge_search", "knowledge_read"}
-    bare = mcp_server.describe({})
+    bare = mcp_server.describe({"LANGUAGE": "c"})
     assert not {"knowledge_search", "knowledge_read"} & set(bare["served_tools"])
     assert "knowledge_search" not in bare["prompt"]
     for policy in ("none", "allowlist", "open"):
@@ -299,22 +299,20 @@ def test_the_driver_takes_a_base_and_its_packet_together_or_not_at_all(
     driver: ModuleType, base_dir: pathlib.Path, monkeypatch: pytest.MonkeyPatch, run_config: RunConfig
 ) -> None:
     """A base no tool serves, or tools with no base, would put an intervention in the record the agent never had."""
-    assert driver_sandbox.setup_knowledge() == ()
+    assert driver_sandbox.setup_knowledge({"language": "c"}) == ()
     run_config({knowledge.CONFIG_KEY: str(base_dir)})
     with pytest.raises(SystemExit, match="lacks `knowledge`"):
-        driver_sandbox.setup_knowledge()
+        driver_sandbox.setup_knowledge({"language": "c"})
     monkeypatch.setenv(registry.PACKET_TOOLS_ENV, KB_TOOLS[registry.PACKET_TOOLS_ENV])
-    driver_env.tool_registry.cache_clear()
-    assert [base.manifest.name for base in driver_sandbox.setup_knowledge()] == ["sample-isa"]
+    assert [base.manifest.name for base in driver_sandbox.setup_knowledge({"language": "c"})] == ["sample-isa"]
     run_config({knowledge.CONFIG_KEY: ""})
     with pytest.raises(SystemExit, match=r"agent\.knowledge"):
-        driver_sandbox.setup_knowledge()
+        driver_sandbox.setup_knowledge({"language": "c"})
     (base_dir / "notes.txt").write_text("changed\n", encoding="utf-8")
     knowledge.load.cache_clear()
     run_config({knowledge.CONFIG_KEY: str(base_dir)})
     with pytest.raises(SystemExit, match="content_hash"):
-        driver_sandbox.setup_knowledge()
-    driver_env.tool_registry.cache_clear()
+        driver_sandbox.setup_knowledge({"language": "c"})
 
 
 def test_the_episode_record_names_the_base_and_the_ingest_model_reads_it(
@@ -340,7 +338,9 @@ def test_the_episode_record_names_the_base_and_the_ingest_model_reads_it(
         10,
         1,
         "success",
-        interventions=driver_prompt.episode_interventions(network, [knowledge.load(base_dir)], workdir),
+        interventions=driver_prompt.episode_interventions(
+            {"language": "c"}, network, [knowledge.load(base_dir)], workdir
+        ),
     )
     record = episodes.read_record(workdir / "tokens.json")
     assert record is not None, "the ingest model refuses the record the driver writes"

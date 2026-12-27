@@ -196,6 +196,8 @@ class ThreadRun:
     #: Seconds the ``perf record`` of this count took, and the ``perf script`` replay of its recording.
     record_s: float = 0.0
     replay_s: float = 0.0
+    #: What perf said about samples it lost, "" when it lost none. The percentages are of the ones it kept.
+    lost: str = ""
 
 
 def thread_sweep(requested: Sequence[int] | None = None) -> list[int]:

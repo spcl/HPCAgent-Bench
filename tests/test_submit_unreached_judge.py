@@ -11,6 +11,8 @@ import pytest
 from tests.fresh_module import fresh
 from tests.judge_router_stub import closed_port_url
 
+pytestmark = pytest.mark.usefixtures("c_task")
+
 #: What ``http_json.call_json`` returns for the router's 503 when its upstream judge refused the connection.
 ROUTER_UNREACHED = {
     "ok": False,

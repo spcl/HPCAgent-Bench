@@ -3,12 +3,14 @@
 
 """Host-OS facts that keep the build and runtime portable across Linux (WSL2 included), and macOS."""
 
+import os
 import pathlib
 import platform
 import re
 import signal
 import sys
-from collections.abc import Mapping
+import threading
+from collections.abc import Collection, Mapping
 from functools import lru_cache
 
 from hpcagent_bench import config
@@ -20,6 +22,7 @@ __all__ = [
     "KFD_NODES_DIR",
     "NVIDIA_GPUS_DIR",
     "VISIBLE_DEVICE_ENV",
+    "confine_pools",
     "cpu_model",
     "dace_commit",
     "default_mp_context",
@@ -30,6 +33,7 @@ __all__ = [
     "machine",
     "mp_context",
     "node_name",
+    "pool_cpus",
     "rocminfo_gpu_name",
     "unblock_sigchld",
 ]
@@ -67,6 +71,28 @@ def driver_gpu_count(nvidia: pathlib.Path = NVIDIA_GPUS_DIR, kfd: pathlib.Path =
 def inherited_visible(env: Mapping[str, str]) -> str:
     """The first non-blank :data:`VISIBLE_DEVICE_ENV` value of ``env`` (a comma list), or ``""``."""
     return next((env[name] for name in VISIBLE_DEVICE_ENV if env.get(name, "").strip()), "")
+
+
+class PoolCpus(threading.local):
+    """The CPUs the calling thread confined its pools to (:func:`confine_pools`)."""
+
+    def __init__(self) -> None:
+        self.own: frozenset[int] | None = None
+
+
+confined = PoolCpus()
+
+
+def confine_pools(cpus: Collection[int] | None) -> None:
+    """Keep the thread pools the calling thread uses, and those of the processes it forks, on ``cpus`` (None: on every
+    CPU the process may use). The thread's own affinity stays, since the grading slots are shares of it."""
+    confined.own = None if cpus is None else frozenset(cpus)
+
+
+def pool_cpus() -> frozenset[int]:
+    """The CPUs a thread pool of the calling thread runs on."""
+    affinity = frozenset(os.sched_getaffinity(0))
+    return affinity if confined.own is None else affinity & confined.own
 
 
 def machine() -> str:
