@@ -6,7 +6,7 @@ import enum
 import functools
 import pathlib
 import re
-from typing import Annotated, Any, ClassVar, Literal
+from typing import Annotated, Any, Literal
 
 import pydantic
 from annotated_types import Ge, Gt, Le, Lt
@@ -1077,9 +1077,6 @@ class Settings(Section):
     websearch: Websearch
     oracle: Oracle
     cpf: Cpf
-
-    #: Section models in declaration order.
-    sections: ClassVar[tuple[str, ...]] = ()
 
     @model_validator(mode="before")
     @classmethod

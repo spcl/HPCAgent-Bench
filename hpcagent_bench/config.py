@@ -96,7 +96,6 @@ def leaves(model: type[BaseModel] = Settings, prefix: str = "") -> Iterator[tupl
 
 #: Dotted key -> its field, for every leaf.
 FIELDS: dict[str, FieldInfo] = dict(leaves())
-Settings.sections = tuple(Settings.model_fields)
 
 
 def env_name(dotted: str) -> str:
@@ -214,9 +213,7 @@ OVERRIDES = OverrideTable()
 def set_override(dotted: str, value: object) -> None:
     """Override leaf ``dotted`` with ``value`` for the whole process; ``KeyError`` for an unknown key,
     ``pydantic.ValidationError`` for a wrong type."""
-    if dotted not in FIELDS:
-        raise KeyError(f"unknown config key {dotted!r}")
-    OVERRIDES.put(dotted, adapter(dotted).validate_python(value))
+    OVERRIDES.put(dotted, validate_value(dotted, value))
 
 
 def clear_override(dotted: str) -> None:
@@ -370,7 +367,8 @@ def jsonable(value: object) -> object:
 
 
 def run_leaves(tree: Mapping[str, Any], prefix: str = "") -> Iterator[tuple[str, object]]:
-    """``(dotted key, value)`` of every leaf of a run file's ``config`` block; an unknown key is refused."""
+    """``(dotted key, value)`` of every leaf of a run or experiment file's ``config`` block; an unknown key is
+    refused."""
     for key, item in tree.items():
         dotted = f"{prefix}{key}"
         if dotted in FIELDS:

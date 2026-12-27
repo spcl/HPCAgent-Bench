@@ -135,7 +135,7 @@ def test_the_defaults_inventory_template_compiles_and_states_every_default(tmp_p
     loaded = compiler.experiment
     assert loaded.scheduler == run_file.Scheduler() and loaded.resources == run_file.Resources()
     settable = set(config.FIELDS) - set(run_file.SETUP_KEYS)
-    assert {dotted for dotted, value in experiment.config_leaves(loaded.config)} == settable
+    assert {dotted for dotted, value in config.run_leaves(loaded.config)} == settable
     assert {leaf[0] for leaf in compiler.changed_config()} == settable
     env = launch_env_of("\n".join(compile_file(path, tmp_path / "l.sh", tmp_path / "o.yaml").launch_lines()))
     assert (env["SBATCH_ACCOUNT"], env["NICE"], env["MAX_NODES"], env["HPCAGENT_BENCH_SYSTEM"]) == ("", "", "", "")
