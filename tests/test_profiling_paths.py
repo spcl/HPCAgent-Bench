@@ -447,3 +447,26 @@ def test_a_call_graph_past_the_node_limit_keeps_the_hottest_nodes_and_says_it_wa
     assert "leaf0" not in symbols, symbols[-3:]
     assert len(text.splitlines()) == limit + 3
     assert f"cut to the {limit} hottest nodes" in text
+
+
+# Reproducer (never remove): both fields were dropped without a word, and the agent read a profile that answered
+# another question (review of 1.2.1).
+@pytest.mark.parametrize(
+    ("fields", "named"),
+    [
+        ({"tool": "linuxperf", "per_thread": True}, "per_thread"),
+        ({"tool": "none", "per_thread": True}, "per_thread"),
+        ({"tool": "linuxperf", "counter_group": "nope"}, "unknown counter group 'nope'"),
+    ],
+    ids=["per-thread-linuxperf", "per-thread-none", "group-without-counters"],
+)
+def test_a_field_the_tool_would_ignore_is_the_request_s_fault(
+    make_judge: Callable[..., tuple[ThreadingHTTPServer, str]],
+    monkeypatch: pytest.MonkeyPatch,
+    fields: dict[str, object],
+    named: str,
+) -> None:
+    monkeypatch.setattr(perf_reports, "perf_check", refuse_perf)
+    status, answer = post_profile(make_judge(ServiceConfig())[1], fields)
+    assert status == 400, answer
+    assert named in str(answer["error"]), answer
