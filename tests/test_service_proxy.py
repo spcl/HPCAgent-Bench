@@ -241,19 +241,20 @@ def test_the_launcher_proxy_turns_an_openai_service_into_anthropic_tool_calls(tm
 
 
 @pytest.mark.integration
-def test_the_launcher_proxy_passes_the_xhigh_rung_through(tmp_path: pathlib.Path) -> None:
-    """Regression: LiteLLM clamped the claude CLI's adaptive xhigh request to reasoning_effort high, which a Qwen3.8
-    service refuses. The ladder (effort.py) picks the rung, so the service receives xhigh."""
+@pytest.mark.parametrize("rung", ["low", "medium", "high", "xhigh", "max"])
+def test_the_launcher_proxy_passes_every_rung_through(tmp_path: pathlib.Path, rung: str) -> None:
+    """Reproducer (Beverin 826840): max reached Kimi K3.1 as xhigh, which it refuses. Before that, xhigh reached a
+    Qwen3.8 service as high. The ladder (effort.py) picks the rung, so the service receives that one."""
     MockService.seen, MockService.bodies = [], []
     with (
         serving(MockService) as base_url,
         slot_proxy(tmp_path, "mock-model", base_url, "sk-slot0") as (url, master_key),
     ):
         status, reply = messages(
-            url, "mock-model", master_key, {"thinking": {"type": "adaptive"}, "output_config": {"effort": "xhigh"}}
+            url, "mock-model", master_key, {"thinking": {"type": "adaptive"}, "output_config": {"effort": rung}}
         )
     assert status == 200, reply
-    assert [body.get("reasoning_effort") for body in MockService.bodies] == ["xhigh"]
+    assert [body.get("reasoning_effort") for body in MockService.bodies] == [rung]
 
 
 class ThrottledService(MockService):
