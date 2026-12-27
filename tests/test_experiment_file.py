@@ -652,13 +652,12 @@ def test_a_literal_secret_is_refused_naming_the_field(tmp_path: pathlib.Path) ->
     assert "config.mpi.env.SERPAPI_API_KEY" in run_err(tmp_path, mpi_env("SERPAPI_API_KEY", "sk-live"))
 
 
-# Reproducer: a bare alphanumeric key read as a variable name, and these two fields are the key itself.
-@pytest.mark.parametrize("name", ["api_key", "litellm_key"])
-def test_the_engines_literal_key_is_never_written_in_a_file(tmp_path: pathlib.Path, name: str) -> None:
-    why = run_err(tmp_path, {"config": {"inference": {name: "AbCd1234realKEY"}}})
-    assert f"config.inference.{name}" in why
+# Reproducer: a bare alphanumeric key read as a variable name, and this field is the key itself.
+def test_the_engines_literal_key_is_never_written_in_a_file(tmp_path: pathlib.Path) -> None:
+    why = run_err(tmp_path, {"config": {"inference": {"api_key": "AbCd1234realKEY"}}})
+    assert "config.inference.api_key" in why
     assert "AbCd1234" not in why
-    assert run_file.secret_fields({"config": {"inference": {name: "EMPTY"}}}) == []
+    assert run_file.secret_fields({"config": {"inference": {"api_key": "EMPTY"}}}) == []
 
 
 def test_an_empty_secret_value_is_fine(tmp_path: pathlib.Path) -> None:

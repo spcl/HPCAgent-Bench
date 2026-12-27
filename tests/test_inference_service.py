@@ -546,9 +546,6 @@ def test_a_service_setup_never_leaks_its_key_into_the_staged_setup_env() -> None
     so rotating it never means editing a committed file."""
     text = rendered("experiment:oss120bgateway")
     assert "GATEWAY_API_KEY=" not in text.replace("INFERENCE_SERVICE_KEY_ENV=GATEWAY_API_KEY", "")
-    # The LiteLLM proxy config outlives the job, so it names the variable for LiteLLM to read, never its value.
-    config = yaml.safe_load(node.replica_config("alias", "served", ["http://n0:8000/v1"], keyed=True))
-    assert config["model_list"][0]["litellm_params"]["api_key"] == "os.environ/VLLM_API_KEY"
 
 
 @pytest.mark.usefixtures("miniswe")

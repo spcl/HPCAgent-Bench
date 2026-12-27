@@ -499,10 +499,11 @@ def render(sweep: Sweep) -> int:
 
 
 def finish(sweep: Sweep) -> int:
-    """Delete the column's DaCe build tree and shard DB (a managed work dir only); every result is a canon row."""
+    """Say where the column's rows are, and delete its DaCe build tree and shard DB (a managed work dir only)."""
+    rows = canon_db.read(sweep.canon(), sweep.run_label, sweep.column)
+    print(f"canon {sweep.column}: {len(rows)} row(s) of run {sweep.run_label} in {sweep.canon()}")
     if not sweep.managed:
         return 0
-    rows = canon_db.read(sweep.canon(), sweep.run_label, sweep.column)
     shutil.rmtree(sweep.out_root / "db" / sweep.column, ignore_errors=True)
     for build in (
         sweep.out_root / f"dacecache-{sweep.column}",
@@ -511,7 +512,7 @@ def finish(sweep: Sweep) -> int:
         jit_cache(sweep, "numba"),
     ):
         shutil.rmtree(build, ignore_errors=True)
-    print(f"canon {sweep.column}: {len(rows)} row(s) in {sweep.canon()}; cleared its build tree + shard DB")
+    print(f"canon {sweep.column}: cleared its build tree and shard DB")
     return 0
 
 

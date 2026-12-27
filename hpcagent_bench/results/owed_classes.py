@@ -182,11 +182,14 @@ def shard_rows(job_dir: pathlib.Path, query: str, args: tuple[object, ...] = ())
 
 
 def job_setups(job_dir: pathlib.Path) -> list[str]:
-    """Sorted setups recorded by ``job_dir``."""
-    setups = sorted({str(setup) for (setup,) in shard_rows(job_dir, "select distinct setup from episodes") if setup})
+    """Sorted setups of ``job_dir``: those its shards record and those it launched. A shard names a setup with its first
+    grade, so one whose agents were all stopped before is known from the launch alone."""
+    setups = {str(setup) for (setup,) in shard_rows(job_dir, "select distinct setup from episodes") if setup}
     if not setups and merge_results.judge_shards(job_dir):
         raise SystemExit(f"{job_dir}: judge shards present but episodes.setup names no setup")
-    return setups
+    staged = launch_dir(job_dir)
+    envs = [*(staged / SETUPS_DIRNAME).glob("*.env")] or [*staged.glob(".env")]
+    return sorted(setups | {setup for env in envs if (setup := read_env(env).get("SETUP", ""))})
 
 
 def fused(job_dir: pathlib.Path) -> bool:
@@ -218,7 +221,7 @@ def collect_jobs(roots: Iterable[pathlib.Path]) -> tuple[dict[str, list[Job]], l
             setups = job_setups(job_dir)
             for setup in setups:
                 by_identity.setdefault(setup, []).append(Job(job_dir.name, job_dir, setup))
-            if not setups:
+            if not merge_results.judge_shards(job_dir):
                 empty.append(job_dir.name)
     return by_identity, empty
 

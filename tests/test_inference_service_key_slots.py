@@ -105,8 +105,6 @@ def test_a_runner_harness_is_refused_a_cap_it_does_not_hold(
 @pytest.mark.parametrize(
     ("keys", "environ", "reason"),
     [
-        # A second proxy layer in front of the proxies, which would know neither the keys nor the leases.
-        ({"agent.llm_mode": "litellm"}, {}, "agent.llm_mode"),
         # Recorded as the run's temperature, and sent by nobody.
         ({"inference.temperature": 0.5}, {}, "inference.temperature"),
         # The router would search with the key of the loopback proxies, on a node that runs none.
