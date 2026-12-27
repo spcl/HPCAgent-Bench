@@ -46,7 +46,6 @@ __all__ = [
     "JsonObject",
     "MeasurementRequest",
     "ProfileSize",
-    "RequestResidency",
     "ThreadRun",
     "WorkloadResult",
     "as_float",
@@ -67,7 +66,6 @@ __all__ = [
     "profile_preset",
     "received_request",
     "request_plan",
-    "residency_plan",
     "result_lines",
     "run_counted",
     "run_per_thread",
@@ -147,16 +145,6 @@ class MeasurementRequest(TypedDict):
 
 
 REQUEST_ADAPTER: "pydantic.TypeAdapter[MeasurementRequest]" = pydantic.TypeAdapter(MeasurementRequest)
-
-
-class RequestResidency(pydantic.BaseModel):
-    """The request fields the seal reads: the residency decides whether devices are hidden, the submission's
-    folder which agent folders are."""
-
-    model_config = pydantic.ConfigDict(extra="ignore", frozen=True)
-
-    device: bool = True
-    agent_folder: str = ""
 
 
 class WorkloadResult(TypedDict):
@@ -404,7 +392,7 @@ def child_argv(
     elif metric:
         argv += ["--metric", metric]
     # Sealed like a grading child: the agent's program runs here.
-    return seal.wrap(residency_plan(root, RequestResidency.model_validate(request)), argv)
+    return seal.wrap(request_plan(root, request), argv)
 
 
 def child_stdin(request: MeasurementRequest) -> str:
@@ -413,25 +401,18 @@ def child_stdin(request: MeasurementRequest) -> str:
     return f"{REQUEST_ADAPTER.dump_json(request).decode()}\n"
 
 
-def received_request() -> MeasurementRequest:
-    """Child side of :func:`child_stdin`. One line, not to the end of the pipe: another judge thread's fork may still
+def received_request(request_file: pathlib.Path | None = None) -> MeasurementRequest:
+    """Child side of :func:`child_stdin`, or the request in ``request_file``. One line, not to the end of the pipe: another judge thread's fork may still
     hold the write end."""
-    return child_request(sys.stdin.readline())
+    return child_request(sys.stdin.readline() if request_file is None else request_file.read_text())
 
 
-def request_plan(request_file: pathlib.Path) -> seal.SealPlan | None:
-    """:func:`residency_plan` for a device tracer's child, which takes its request as a file."""
-    try:
-        read = RequestResidency.model_validate_json(request_file.read_bytes())
-    except (OSError, ValueError):
-        read = RequestResidency()
-    return residency_plan(request_file.parent, read)
-
-
-def residency_plan(root: pathlib.Path, read: RequestResidency) -> seal.SealPlan | None:
+def request_plan(root: pathlib.Path, request: MeasurementRequest) -> seal.SealPlan | None:
     """The grading seal for a measured child in ``root``; a host profile sees no GPU, and of the agent folders the
     child sees what the submission's grading child sees."""
-    return seal.grading_plan([str(root)], devices=not host_only_grade(read.device), agent_folder=read.agent_folder)
+    return seal.grading_plan(
+        [str(root)], devices=not host_only_grade(request["device"]), agent_folder=request.get("agent_folder", "")
+    )
 
 
 def result_lines(stdout: str) -> list[str]:

@@ -399,12 +399,18 @@ def gpu_check(language: Language) -> tuple[str, str]:
 
 
 def run_sealed(
-    plan: seal.SealPlan | None, argv: list[str], *, env: dict[str, str], cwd: pathlib.Path, timeout: float
+    plan: seal.SealPlan | None,
+    argv: list[str],
+    *,
+    env: dict[str, str],
+    cwd: pathlib.Path,
+    timeout: float,
+    stdin: str | None = None,
 ) -> subprocess.CompletedProcess[str]:
     """A profiler's own command in ``cwd``, inside ``plan`` (the measured child's seal). Every one runs there: a tracer
     has to share its child's namespaces, and an export after the run writes where agent code could write before it."""
     inside = None if plan is None else dataclasses.replace(plan, workdir=str(cwd), loopback=True)
-    return run_command(seal.wrap(inside, argv), env=env, cwd=str(cwd), timeout=timeout)
+    return run_command(seal.wrap(inside, argv), env=env, cwd=str(cwd), timeout=timeout, stdin=stdin)
 
 
 def judge_folder(root: pathlib.Path) -> pathlib.Path:
@@ -427,6 +433,7 @@ def nsys_record(
     timeout: float,
     language: Language,
     plan: seal.SealPlan | None,
+    stdin: str | None = None,
 ) -> subprocess.CompletedProcess[str]:
     """Trace ``argv`` under ``nsys profile`` into ``report``; the caller decides the verdict."""
     cmd = [
@@ -443,7 +450,7 @@ def nsys_record(
         "--",
         *argv,
     ]
-    return run_sealed(plan, cmd, env=config.environment(), cwd=cwd, timeout=timeout)
+    return run_sealed(plan, cmd, env=config.environment(), cwd=cwd, timeout=timeout, stdin=stdin)
 
 
 def recording(root: pathlib.Path) -> pathlib.Path | None:
@@ -620,10 +627,12 @@ def rocprof_record(
     timeout: float,
     exe: str,
     plan: seal.SealPlan | None,
+    stdin: str | None = None,
 ) -> subprocess.CompletedProcess[str]:
     """Trace ``argv`` under ``rocprofv3`` into ``outdir`` (inside ``plan``'s work area; the seal wraps the tracer)."""
     outdir.mkdir(parents=True, exist_ok=True)
-    return run_sealed(plan, rocprof_command(exe, argv, outdir), env=rocprof_env(), cwd=cwd, timeout=timeout)
+    command = rocprof_command(exe, argv, outdir)
+    return run_sealed(plan, command, env=rocprof_env(), cwd=cwd, timeout=timeout, stdin=stdin)
 
 
 def rocprof_csv(outdir: pathlib.Path, suffix: str) -> pathlib.Path | None:
@@ -650,17 +659,17 @@ def rocprof_reports(
 SEALED_OUTSIDE_FLAG = "--sealed-outside"
 
 
-def measured_argv(request_file: pathlib.Path, *, sealed_outside: bool = False) -> list[str]:
+def measured_argv(*, sealed_outside: bool = False, request_file: pathlib.Path | None = None) -> list[str]:
     """The measured child, identical under every profiler. ``sealed_outside``: the seal wraps the tracer, because a tracer
     outside it could not reach its child (own network, process ids, ``/tmp`` and ``/dev/shm``), and under rocprofv3's
-    preloaded threads ``unshare(CLONE_NEWUSER)`` fails."""
+    preloaded threads ``unshare(CLONE_NEWUSER)`` fails. The child reads its request from standard input, or from
+    ``request_file`` under a profiler that starts it more than once."""
     return [
         sys.executable,
         "-m",
         MODULE,
         *([SEALED_OUTSIDE_FLAG] if sealed_outside else []),
-        "--request",
-        str(request_file),
+        *(["--request", str(request_file)] if request_file is not None else []),
     ]
 
 
@@ -701,7 +710,7 @@ def judge_copies(task: Task, reps: int, warmup: int, *, scratch: bool) -> JudgeC
 
 def profile_gpu_once(
     root: pathlib.Path,
-    request_file: pathlib.Path,
+    request: profile_request.MeasurementRequest,
     *,
     language: Language,
     profiler: tuple[str, str],
@@ -711,8 +720,8 @@ def profile_gpu_once(
     """Trace one run and read its reports into a :class:`GpuRun`; a profiler outliving ``budget`` is ``timed_out``."""
     try:
         if traces_amd(language):
-            return profile_amd_once(root, request_file, profiler=profiler, budget=budget, min_percent=min_percent)
-        return profile_nvidia_once(root, request_file, language=language, budget=budget, min_percent=min_percent)
+            return profile_amd_once(root, request, profiler=profiler, budget=budget, min_percent=min_percent)
+        return profile_nvidia_once(root, request, language=language, budget=budget, min_percent=min_percent)
     except subprocess.TimeoutExpired as wedged:
         raise GpuProfilerUnavailable(
             "timed_out", f"{profiler[0]} wedged past {wedged.timeout:g}s and was killed: {wedged.cmd}"
@@ -720,12 +729,24 @@ def profile_gpu_once(
 
 
 def profile_nvidia_once(
-    root: pathlib.Path, request_file: pathlib.Path, *, language: Language, budget: Budget, min_percent: float
+    root: pathlib.Path,
+    request: profile_request.MeasurementRequest,
+    *,
+    language: Language,
+    budget: Budget,
+    min_percent: float,
 ) -> GpuRun:
     """Trace ONE run under ``nsys`` and read the four reports off it."""
-    plan = profile_request.request_plan(request_file)
-    argv = measured_argv(request_file, sealed_outside=plan is not None)
-    proc = nsys_record(argv, root / REPORT_STEM, cwd=root, timeout=budget.left(), language=language, plan=plan)
+    plan = profile_request.request_plan(root, request)
+    proc = nsys_record(
+        measured_argv(sealed_outside=plan is not None),
+        root / REPORT_STEM,
+        cwd=root,
+        timeout=budget.left(),
+        language=language,
+        plan=plan,
+        stdin=profile_request.child_stdin(request),
+    )
     result = profile_request.child_result(proc.stdout)
     if result is None:
         raise run_failure(proc, NSYS_REFUSALS)
@@ -752,19 +773,25 @@ def profile_nvidia_once(
 
 
 def profile_amd_once(
-    root: pathlib.Path, request_file: pathlib.Path, *, profiler: tuple[str, str], budget: Budget, min_percent: float
+    root: pathlib.Path,
+    request: profile_request.MeasurementRequest,
+    *,
+    profiler: tuple[str, str],
+    budget: Budget,
+    min_percent: float,
 ) -> GpuRun:
     """Trace one run under ``rocprofv3`` and read its CSVs; the workload's own failure is reported first."""
     tool, exe = profiler
     outdir = root / ROCPROF_OUTDIR
-    plan = profile_request.request_plan(request_file)
+    plan = profile_request.request_plan(root, request)
     proc = rocprof_record(
-        measured_argv(request_file, sealed_outside=plan is not None),
+        measured_argv(sealed_outside=plan is not None),
         outdir,
         cwd=root,
         timeout=budget.left(),
         exe=exe,
         plan=plan,
+        stdin=profile_request.child_stdin(request),
     )
     result = profile_request.child_result(proc.stdout)
     if result is None:
@@ -890,7 +917,6 @@ def profile_gpu_submission(
     with profiling.measured_build(
         submission,
         task,
-        name="profile_request.json",
         preset=preset,
         datatype=datatype,
         reps=reps or profile_request.PROFILE_REPS,
@@ -966,7 +992,7 @@ def gpu_payload(
 def main(argv: list[str] | None = None) -> int:
     """Child entry: run the measurement and print the result line."""
     ap = argparse.ArgumentParser(description="run one measured GPU workload (invoked under nsys profile / rocprofv3)")
-    ap.add_argument("--request", required=True, help="path to the JSON request written by profile_gpu_submission")
+    ap.add_argument("--request", type=pathlib.Path, help="the request as a file; without it, one line on stdin")
     ap.add_argument(SEALED_OUTSIDE_FLAG, action="store_true", help="already inside the seal around the tracer")
     args = ap.parse_args(argv)
     if args.sealed_outside:
@@ -975,7 +1001,7 @@ def main(argv: list[str] | None = None) -> int:
     # CUPTI and rocprofv3's HSA tool library need a spawned (not forked) worker, or the trace is empty.
     config.set_override("runtime.mp_context", MpContext.SPAWN)
     print(f"\n{STARTED_LINE}", flush=True)
-    request = profile_request.child_request(pathlib.Path(args.request).read_text())
+    request = profile_request.received_request(args.request)
     print(
         f"\n{profile_request.RESULT_PREFIX}{profile_request.WORKLOAD_ADAPTER.dump_json(profile_request.run_workload(request)).decode()}"
     )
