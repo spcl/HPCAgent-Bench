@@ -16,3 +16,6 @@ args:
   inc: 1
   a: (LEN_1D,)
   result: {shape: "(1,)", out: true}
+chain_length:
+  # the extremum only selects a value, then its index is added once
+  result: 2
