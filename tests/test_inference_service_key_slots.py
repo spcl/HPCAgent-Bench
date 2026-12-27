@@ -6,7 +6,6 @@ several keys split the agents into equal shares, one proxy per key."""
 import collections
 import os
 import pathlib
-import re
 import subprocess
 import types
 
@@ -22,6 +21,7 @@ from tests.fresh_module import fresh
 #: Key values no other string in these cases spells, so a leak search cannot match by accident.
 KEYS = ("sk-slot0-c4n4ry-7d1e", "sk-slot1-c4n4ry-91af", "sk-slot2-c4n4ry-03bc")
 RUN_CLUSTER = paths.ROOT / "hpcagent_bench" / "cluster" / "run_cluster.sh"
+ENV_LAYERS = RUN_CLUSTER.with_name("env_layers.sh")
 
 
 @pytest.fixture(name="service")
@@ -165,10 +165,8 @@ def test_a_starred_key_variable_with_no_key_set_fails_before_any_agent_starts(se
 
 
 def load_keys(keys_file: pathlib.Path, key_env: str, **environ: str) -> subprocess.CompletedProcess[str]:
-    """run_cluster.sh's load_service_keys on ``keys_file``; prints which key variables it set, never a value."""
-    function = re.search(r"^load_service_keys\(\) \{$.*?^\}$", RUN_CLUSTER.read_text(), re.MULTILINE | re.DOTALL)
-    assert function, "load_service_keys() not found in run_cluster.sh"
-    script = f"set -euo pipefail\n{function.group(0)}\nload_service_keys\ncompgen -v | grep '^SWISSAI_' | sort || true"
+    """The launcher's load_service_keys on ``keys_file``; prints which key variables it exports, never a value."""
+    script = f"set -euo pipefail\n. {ENV_LAYERS}\nload_service_keys\ncompgen -e | grep '^SWISSAI_' | sort || true"
     env = {
         "PATH": os.environ["PATH"],
         "INFERENCE_SERVICE_KEYS_FILE": str(keys_file),
@@ -202,6 +200,38 @@ def test_a_keys_file_others_can_read_stops_the_launch(tmp_path: pathlib.Path, mo
     assert done.returncode != 0
     assert "readable by others" in done.stderr
     assert "SWISSAI_KEY_0" not in done.stdout
+
+
+# Reproducer (never remove): a trailing blank, a carriage return, a comment after a quoted key and one final "=" were kept
+# or cut by the shell and not by the Python check, so the check passed and every request answered 401 (load_service_keys)
+@pytest.mark.parametrize("where", ["file", "shell"])
+@pytest.mark.parametrize(
+    ("text", "key"),
+    [
+        ("abc \r", "abc"),
+        ('"def" # second', "def"),
+        ("'ghi'", "ghi"),
+        ("pad=", "pad="),
+        ("a#b", "a#b"),
+        ("two words", None),
+        ('in"side', None),
+        ('"open', None),
+    ],
+)
+def test_a_key_has_one_reading(tmp_path: pathlib.Path, text: str, key: str | None, where: str) -> None:
+    keys = owner_only(tmp_path / "keys.env", f"SWISSAI_KEY={text}\n" if where == "file" else "")
+    script = f"set -euo pipefail\n. {ENV_LAYERS}\nload_service_keys\nprintenv SWISSAI_KEY"
+    env = {
+        "PATH": os.environ["PATH"],
+        "INFERENCE_SERVICE_KEYS_FILE": str(keys),
+        "INFERENCE_SERVICE_KEY_ENV": "SWISSAI_KEY*",
+        **({"SWISSAI_KEY": text} if where == "shell" else {}),
+    }
+    done = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, check=False)
+    if key is None:
+        assert done.returncode != 0 and done.stderr == "SWISSAI_KEY holds a blank or a quote inside its key\n"
+        return
+    assert (done.returncode, done.stdout) == (0, f"{key}\n"), done.stderr
 
 
 def test_the_service_launch_loads_the_keys_file_before_checking_the_model() -> None:

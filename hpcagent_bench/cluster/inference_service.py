@@ -24,6 +24,7 @@ from hpcagent_agent.driver.driver_problems import PoolServer
 
 from hpcagent_bench import config
 from hpcagent_bench.cache_files import write_atomic
+from hpcagent_bench.cluster.site_schema import SHELL_NAMES
 
 __all__ = [
     "CLAUDE_KEY_VARIABLE",
@@ -159,6 +160,14 @@ class Service:
     proxy_port: int = 0
 
 
+def starred_names(entry: str, environ: Mapping[str, str]) -> list[str]:
+    """The set variables ``NAME*`` stands for: ``NAME`` first, then ``NAME_<n>`` by ``n``."""
+    pattern = re.compile(rf"{re.escape(entry[:-1])}(?:_(\d+))?")
+    # The suffix of each set variable the pattern matches: None for the bare NAME, which sorts first.
+    suffix = {name: match[1] for name in environ if (match := pattern.fullmatch(name)) and environ[name].strip()}
+    return sorted(suffix, key=lambda name: -1 if suffix[name] is None else int(suffix[name]))
+
+
 def expand_key_env(key_env: str, environ: Mapping[str, str]) -> str:
     """``key_env`` with each ``NAME*`` entry replaced by the set variables ``NAME`` and ``NAME_<n>`` (``NAME`` first,
     then by ``n``), dropping one whose key an earlier entry already holds: a site that exports the same key under two
@@ -170,13 +179,7 @@ def expand_key_env(key_env: str, environ: Mapping[str, str]) -> str:
             names.append(entry)
             held.add(environ.get(entry, "").strip())
             continue
-        prefix = entry[:-1]
-        pattern = re.compile(rf"{re.escape(prefix)}(?:_(\d+))?")
-        # The suffix of each set variable the pattern matches: None for the bare NAME, which sorts first.
-        suffix = {name: match[1] for name in environ if (match := pattern.fullmatch(name)) and environ[name].strip()}
-        if not suffix:
-            raise SystemExit(f"INFERENCE_SERVICE_KEY_ENV={entry}: no {prefix} or {prefix}_<n> is set")
-        for name in sorted(suffix, key=lambda name: -1 if suffix[name] is None else int(suffix[name])):
+        for name in starred_names(entry, environ):
             value = environ[name].strip()
             if value in held:
                 print(f"{name} holds a key already listed; dropped", file=sys.stderr)
@@ -232,9 +235,24 @@ def required_value(environ: Mapping[str, str], key: str) -> str:
     return value
 
 
+def unset_names(environ: Mapping[str, str]) -> list[str]:
+    """Why the service block or a key it names is not set in ``environ``, every reason at once, by variable name."""
+    config_keys = {name: dotted for dotted, name in SHELL_NAMES.items()}
+    unset = [f"{key} ({config_keys[key]})" for key in REQUIRED if not environ.get(key, "").strip()]
+    reasons = [f"a service setup must set {', '.join(unset)}"] if unset else []
+    for entry in (name.strip() for name in environ.get("INFERENCE_SERVICE_KEY_ENV", "").split(",") if name.strip()):
+        if entry.endswith("*") and not starred_names(entry, environ):
+            reasons.append(f"INFERENCE_SERVICE_KEY_ENV={entry}: no {entry[:-1]} or {entry[:-1]}_<n> is set")
+        elif not entry.endswith("*") and not environ.get(entry, "").strip():
+            reasons.append(f"{entry} is not set in the launching environment; export the service key there")
+    return reasons
+
+
 def from_environ(environ: Mapping[str, str]) -> Service:
     """The setup's service block, fully checked. Raises SystemExit with the offending key."""
-    provider, base_url, model, tier, api, auth, key_env = (required_value(environ, key) for key in REQUIRED)
+    if unset := unset_names(environ):
+        raise SystemExit("; ".join(unset))
+    provider, base_url, model, tier, api, auth, key_env = (environ[key].strip() for key in REQUIRED)
     key_env = expand_key_env(key_env, environ)
     try:
         wire = Api.parse(api)
@@ -263,9 +281,6 @@ def from_environ(environ: Mapping[str, str]) -> Service:
         raise SystemExit("INFERENCE_SERVICE_KEY_ENV names no variable")
     if len(names) > 1 and not resolved.proxy_port:
         raise SystemExit(f"INFERENCE_SERVICE_KEY_ENV names {len(names)} keys; only the claude harness splits keys")
-    for name in names:
-        if not environ.get(name, "").strip():
-            raise SystemExit(f"{name} is not set in the launching environment; export the service key there")
     # One key per slot: a name listed twice, or two names holding the same key, would double that key's load.
     holder: dict[str, str] = {}
     for name in names:

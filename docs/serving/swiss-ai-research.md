@@ -20,32 +20,25 @@ The table copies the blocks; if the two disagree, the blocks win.
 
 ## What a launch needs
 
-`hpcagent_bench/cluster/inference_service.py` (`REQUIRED`) refuses a service setup unless all of these are set:
+The model block in the site's `experiments.yaml` holds the whole service, its address included:
 
-| Variable | Set by | Value |
-|---|---|---|
-| `INFERENCE_SERVICE_PROVIDER` | model block | `swissai` |
-| `INFERENCE_SERVICE_MODEL` | model block | the served model name |
-| `INFERENCE_SERVICE_TIER` | model block | `research` |
-| `INFERENCE_SERVICE_API` | model block | `openai` |
-| `INFERENCE_SERVICE_AUTH` | `service` layer | `bearer` |
-| `INFERENCE_SERVICE_KEY_ENV` | model block | the variables that hold the keys (below) |
-| `INFERENCE_SERVICE_BASE_URL` | **the setup's env file** | the service's `/v1` URL |
+| Key | Value |
+|---|---|
+| `inference.service.provider`, `inference.service.tier` | `swissai`, `research`: what `inference.json` records |
+| `inference.service.base_url` | the service's `/v1` URL, a site value that this repository does not know |
+| `inference.service.model` | the served model name |
+| `inference.service.api`, `inference.service.auth` | `openai`, `bearer` (the default) |
+| `inference.service.key_env` | the variables that hold the keys (below) |
 
-The base URL is a site value, so no block in the repository sets it. Add it to the rendered env file of each
-service setup (`experiments/.env.<setup>`, which git ignores) before the launch:
-
-```bash
-echo 'INFERENCE_SERVICE_BASE_URL=<service /v1 URL>' >>experiments/.env.<setup>
-```
-
-A setup without it stops right after its prepare step with `a service setup must set INFERENCE_SERVICE_BASE_URL`,
-and its nodes sit idle until the line is requeued (job 790812, 12-09).
+`submit.sh` resolves the service as the job will. A dry run ends with one `refusing to submit: <setup>: ...` line for each
+setup whose address or key is missing, by variable name. A line appended to a staged `.env.<setup>` is lost at the next
+staging, so the address belongs in the model block.
 
 ## Keys
 
-The keys live only in the launching environment, never in a file of the repository: source the owner-only key file
-in the shell that submits the job. `INFERENCE_SERVICE_KEY_ENV` names the variables, not the keys:
+The keys live only in the launching environment, never in a file of the repository. Source the owner-only key file in the
+shell that submits the job (`set -a; . FILE; set +a`), or export `INFERENCE_SERVICE_KEYS_FILE=FILE` (mode 400 or 600,
+`NAME=key` lines). `inference.service.key_env` names the variables, not the keys:
 
 - `SWISSAI_RESEARCH_API_KEY*` takes every set variable named `SWISSAI_RESEARCH_API_KEY` or
   `SWISSAI_RESEARCH_API_KEY_<n>`, one proxy slot per distinct key (`expand_key_env`).
@@ -65,7 +58,6 @@ waits on the other's leases.
 
 ## Checks before a long run
 
-1. Render the setup and confirm the seven variables above are set; print the names, never the values.
-2. Run `submit.sh` without `--submit` first; the dry run validates the service block without starting agents.
-3. In the first minutes of the run, check the agent logs for 429 and authentication errors, filtering out any line
+1. Run `submit.sh` without `--submit` first, in the shell that holds the keys: it resolves the service and its keys.
+2. In the first minutes of the run, check the agent logs for 429 and authentication errors, filtering out any line
    that echoes a key.

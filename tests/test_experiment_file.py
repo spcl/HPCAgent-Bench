@@ -6,8 +6,11 @@ template, catalogs, typed config keys, launch/overlay serialization, secrets and
 import copy
 import dataclasses
 import json
+import os
 import pathlib
 import shlex
+import subprocess
+import sys
 from collections.abc import Sequence
 from typing import Any, cast
 
@@ -901,3 +904,30 @@ def test_submit_sh_drops_every_generated_run_key() -> None:
     assert not (experiment.RUN_KEY_EXCEPTIONS & set(block.split()))
     for name in ("HPCAGENT_BENCH_JOB_MEM", "HPCAGENT_BENCH_HARDWARE", "HPCAGENT_BENCH_NICE", "AGENT_MEMORY_CAP_GB"):
         assert name in block
+
+
+# Reproducer (never remove): ``experiment check`` called a packet of the file's own ``run.plugins`` unknown, which
+# submit.sh accepts, unless the shell named the plugin folder (run_file.main, Tactics dry runs on 87a8ebdd61)
+def test_check_reads_the_packets_of_the_plugins_the_file_names(tmp_path: pathlib.Path) -> None:
+    folder = tmp_path / "ownplugin"
+    folder.mkdir()
+    packet = "packets: {own-packet: {name: Own}}\n"
+    (folder / "plugin.yaml").write_text(f"name: ownplugin\n{packet}", encoding="utf-8")
+    named = write_run(tmp_path, over(run_with(plugins=str(folder), packets=["none", "own-packet"])))
+    without = tmp_path / "without.yaml"
+    without.write_text(named.read_text(encoding="utf-8").replace(str(folder), "''"), encoding="utf-8")
+    shell = {**os.environ, "HPCAGENT_BENCH_USER_PLUGIN_DIRS": str(folder)}
+    checks = [
+        subprocess.run(
+            [sys.executable, "-m", "hpcagent_bench", "experiment", "check", str(path)],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        for path, env in ((named, dict(os.environ)), (without, shell))
+    ]
+    assert checks[0].returncode == 0, checks[0].stderr
+    # As submit.sh: a plugin only the shell names is no part of the run.
+    assert checks[1].returncode == 2
+    assert "unknown packet or skill 'own-packet'" in checks[1].stderr

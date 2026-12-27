@@ -16,6 +16,7 @@ import dataclasses
 import pathlib
 import re
 import shlex
+import subprocess
 import sys
 from collections.abc import Mapping
 from typing import Any, TypedDict
@@ -24,7 +25,7 @@ import yaml
 from hpcagent_agent import run_config, yaml_file
 from hpcagent_agent.coded import Coded
 
-from hpcagent_bench import config, run_file
+from hpcagent_bench import config, paths, run_file
 from hpcagent_bench.cluster import env_spec
 from hpcagent_bench.cluster.site_schema import ENGINE_NAMES, SHELL_NAMES
 from hpcagent_bench.run_file import Experiment, ExperimentFileError
@@ -33,6 +34,7 @@ __all__ = [
     "Compiler",
     "ExperimentCompileError",
     "OverlayDoc",
+    "checked_out_plugins",
     "compile_file",
     "config_leaves",
     "load_run",
@@ -312,6 +314,23 @@ def plugins_of(path: pathlib.Path) -> pathlib.Path | None:
     if not pins.is_file() and not (pins.is_dir() and (pins / "plugin.yaml").is_file()):
         raise ExperimentCompileError(f"{path}:\n  run.plugins: no pins file or plugin folder {str(pins)!r}")
     return pins
+
+
+def checked_out_plugins(path: pathlib.Path) -> str:
+    """The plugin folders of experiment file ``path``, ``:``-joined, fetched where ``submit.sh`` fetches them; "" when it
+    names none."""
+    pins = plugins_of(path)
+    if pins is None:
+        return ""
+    script = paths.ROOT / "helpers" / "scripts" / "user_plugins.py"
+    if not script.is_file():
+        raise ExperimentCompileError(f"{path}:\n  run.plugins: only a checkout can fetch plugins (no {script})")
+    dest = paths.EXPERIMENTS_DIR / ".rendered" / "user-plugins"
+    command = [sys.executable, str(script), "--pins", str(pins), "checkout", str(dest)]
+    done = subprocess.run(command, capture_output=True, text=True, check=False)
+    if done.returncode != 0:
+        raise ExperimentCompileError(f"{path}:\n  run.plugins: {done.stderr.strip()}")
+    return done.stdout.strip()
 
 
 def load_run(path: pathlib.Path) -> Compiler:

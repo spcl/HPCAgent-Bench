@@ -64,3 +64,69 @@ def test_only_a_recording_setup_needs_a_key_of_its_own(
 def test_a_submission_bills_no_root_account(tmp_path: pathlib.Path) -> None:
     found = submit_check.refusals(tmp_path, None, [], OPTIONS | {"SBATCH_ACCOUNT": "root"})
     assert ["account root is not a project account" in reason for reason in found] == [True]
+
+
+#: A hosted setup's staged lines. No address: a site keeps it in its own ``experiments.yaml``.
+HOSTED = {
+    "INFERENCE_SOURCE": "service",
+    "INFERENCE_NODES": "0",
+    "INFERENCE_SERVICE_PROVIDER": "p",
+    "INFERENCE_SERVICE_MODEL": "m",
+    "INFERENCE_SERVICE_TIER": "t",
+    "INFERENCE_SERVICE_API": "openai",
+    "INFERENCE_SERVICE_AUTH": "bearer",
+    "INFERENCE_SERVICE_KEY_ENV": "POOL_API_KEY*",
+}
+
+
+def hosted_reasons(tmp_path: pathlib.Path, setups: dict[str, dict[str, str]], **environ: str) -> dict[str, str]:
+    """Setup name -> why the end of a dry run says its submission is refused."""
+    envs = []
+    for name, over in setups.items():
+        envs.append(tmp_path / f"{name}.env")
+        envs[-1].write_text("".join(f"{key}={value}\n" for key, value in ({"SETUP": name} | HOSTED | over).items()))
+    words = " ".join(map(str, envs))
+    done = run_bash(
+        tmp_path, f"WAVE_ENVS=({words}) FUSED_NODE_COUNT=3 FUSED_TIME=04:30:00\nsubmit_fused '' ''", **environ
+    )
+    assert done.returncode == 0, done.stderr
+    assert not any(value in done.stdout + done.stderr for name, value in environ.items() if name.endswith(KEY_NAMES))
+    lines = [line.removeprefix("refusing to submit: ").split(": ", 1) for line in done.stderr.splitlines()]
+    return {line[0]: line[1] for line in lines if line[0] in setups}
+
+
+KEY_NAMES = ("_KEY", "_KEY_1")
+
+
+# Reproducer (never remove): a dry run listed no missing endpoint or key of a hosted setup, whose job then stopped in
+# its allocation ("a service setup must set INFERENCE_SERVICE_BASE_URL", Tactics dry runs on 87a8ebdd61)
+def test_a_hosted_setup_without_its_endpoint_or_key_is_refused_by_variable_name(tmp_path: pathlib.Path) -> None:
+    url = {"INFERENCE_SERVICE_BASE_URL": "https://pool.example.org/v1"}
+    reasons = hosted_reasons(
+        tmp_path,
+        {
+            "nothing": {},
+            "no-url": {"INFERENCE_SERVICE_KEY_ENV": "ONE_API_KEY"},
+            "no-key": url,
+            "ready": url | {"INFERENCE_SERVICE_KEY_ENV": "ONE_API_KEY"},
+            "served": {"INFERENCE_SOURCE": "node"},
+        },
+        ONE_API_KEY="sk-one-c4n4ry",
+    )
+    assert set(reasons) == {"nothing", "no-url", "no-key"}
+    where = "INFERENCE_SERVICE_BASE_URL (inference.service.base_url)"
+    assert where in reasons["nothing"] and "no POOL_API_KEY or POOL_API_KEY_<n> is set" in reasons["nothing"]
+    assert where in reasons["no-url"] and "API_KEY" not in reasons["no-url"]
+    assert "POOL_API_KEY" in reasons["no-key"] and "BASE_URL" not in reasons["no-key"]
+
+
+def test_a_submission_reads_the_keys_file_its_job_reads(tmp_path: pathlib.Path) -> None:
+    """The second key ends in one ``=``, which ``IFS='=' read`` dropped."""
+    keys = tmp_path / "keys.env"
+    keys.write_text("export POOL_API_KEY='sk-pool-c4n4ry'\nPOOL_API_KEY_1=c4n4ry-padded=\n")
+    keys.chmod(0o400)
+    hosted = {"pool": {"INFERENCE_SERVICE_BASE_URL": "https://pool.example.org/v1"}}
+    assert hosted_reasons(tmp_path, hosted, INFERENCE_SERVICE_KEYS_FILE=str(keys)) == {}
+    keys.chmod(0o444)
+    refused = hosted_reasons(tmp_path, hosted, INFERENCE_SERVICE_KEYS_FILE=str(keys))
+    assert "is readable by others" in refused["pool"]

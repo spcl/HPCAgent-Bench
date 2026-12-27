@@ -39,11 +39,34 @@ submit_options() {
     mapfile -t SUBMIT_OPTIONS <<<"${resolved}"
 }
 
+# service_refusal <env> -- resolve the hosted service of <env> as its job does (run_cluster.sh): endpoint, keys, agent
+# network. Fails with the reason on stdout, which names variables and never a value.
+service_refusal() (
+    set -a
+    . "$1" || exit 1
+    set +a
+    [[ "${INFERENCE_SOURCE:-node}" == service ]] || exit 0
+    exec 2>&1
+    run="$(mktemp -u)" || exit 1
+    load_service_keys && freeze_job_run "$1" "${run}" >/dev/null \
+        && HPCAGENT_BENCH_RUN="${run}" "${HPCAGENT_BENCH_HOST_PYTHON}" "${CLUSTER_DIR}/inference_service.py" --check-network
+    status=$?
+    rm -f -- "${run}"
+    exit "${status}"
+)
+
 # refuse_unready_submit [submit_check option...] -- 2 with every reason known now why a submission of the staged setups
 # (WAVE_ENVS) is refused.
 refuse_unready_submit() {
+    local env reason status=0
     "${HPCAGENT_BENCH_HOST_PYTHON}" -m hpcagent_bench.cluster.submit_check \
-        --checkout "${HPCAGENT_BENCH_REPO:?the checkout to submit from}" "$@" "${WAVE_ENVS[@]}"
+        --checkout "${HPCAGENT_BENCH_REPO:?the checkout to submit from}" "$@" "${WAVE_ENVS[@]}" || status=2
+    for env in "${WAVE_ENVS[@]}"; do
+        reason="$(service_refusal "${env}")" && continue
+        echo "refusing to submit: $(env_value "${env}" SETUP): ${reason}" >&2
+        status=2
+    done
+    return "${status}"
 }
 
 # report_dry_run -- the end of a dry run: what a submission would refuse, on stderr. The staging itself succeeded.
