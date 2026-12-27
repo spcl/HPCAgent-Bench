@@ -1539,6 +1539,27 @@ def test_an_agent_the_job_stopped_ends_once_and_stays_owed(
     assert owed_classes.episode_class(record.cause, record.returncode, cancelled=True) is owed_classes.OwedClass.INFRA
 
 
+# Reproducer (never remove): an agent the job stopped in an outage was charged the request the service had not answered, and the
+# launch that continues it got that much less time (service_wait.ended_by)
+def test_the_jobs_stop_in_an_outage_leaves_the_open_request_off_the_clock(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+) -> None:
+    ahead, launches = ahead_clock(monkeypatch), list[dict[str, str]]()
+    leg = [init_line(), *turn("msg_a1", 1000, 100), tool_result(600), API_RETRY]
+
+    def stopping(*unused: object) -> list[threading.Thread]:
+        job_stop().set()
+        return []
+
+    spawn = timed_legs([(leg, 600 + GIVEN_UP_S)], ahead, launches)
+    run_agent(tmp_path, spawn, HOSTED_ENV, start_watchers=stopping, slots=service_keys(tmp_path, "K0"))
+    workdir = tmp_path / capture.WORKDIR
+    record = EpisodeRecord.model_validate_json((workdir / "tokens.json").read_bytes())
+    assert (len(launches), record.cause, record.returncode) == (1, "infra", driver_records.RC_JOB_STOPPED)
+    assert (workdir / driver_records.CANCELLED_MARKER).is_file()
+    assert record.spent_seconds == pytest.approx(600, abs=60)
+
+
 def test_the_jobs_stop_ends_a_throttle_wait(tmp_path: pathlib.Path) -> None:
     launches: list[list[str]] = []
 

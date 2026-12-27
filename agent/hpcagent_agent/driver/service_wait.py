@@ -12,7 +12,13 @@ from typing import TextIO
 
 from hpcagent_agent.driver import key_slots
 from hpcagent_agent.driver.driver_launch import throttle_wait
-from hpcagent_agent.driver.driver_records import JOB_CANCELLED, RC_API_TIMEOUT, RC_TIMEOUT, SpanMark
+from hpcagent_agent.driver.driver_records import (
+    JOB_CANCELLED,
+    RC_API_TIMEOUT,
+    RC_TIMEOUT,
+    SpanMark,
+    cancelled_by_the_job,
+)
 from hpcagent_agent.driver.harnesses import Closing
 
 __all__ = [
@@ -53,11 +59,12 @@ def held_back_by(returncode: int, closing: Closing) -> str:
 
 
 def ended_by(returncode: int, closing: Closing) -> int:
-    """``returncode``, with a wall clock that ran out while the CLI was retrying a request of a hosted service as the
-    service's end. Silence alone proves no outage: a long prompt takes minutes to its first token. A request without a
+    """``returncode``, with an agent that its clock or the job stopped while the CLI was retrying a request of a hosted
+    service as the service's end, which gives the time of that request back. Silence alone proves no outage: a long prompt takes minutes to its first token. A request without a
     date gives no time back, so the clock stays the end."""
     failing = closing.retrying and closing.asked_at is not None
-    return RC_API_TIMEOUT if returncode == RC_TIMEOUT and failing and on_hosted_service() else returncode
+    stopped = returncode == RC_TIMEOUT or cancelled_by_the_job(returncode, closing.recorded)
+    return RC_API_TIMEOUT if stopped and failing and on_hosted_service() else returncode
 
 
 def answered(closing: Closing) -> bool:
