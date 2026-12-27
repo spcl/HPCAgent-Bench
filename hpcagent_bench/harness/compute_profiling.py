@@ -34,6 +34,7 @@ __all__ = [
     "NCU_DIR",
     "NCU_METRICS",
     "NCU_RAW",
+    "NCU_SECTION",
     "NCU_SET",
     "NCU_STEM",
     "NOT_A_TIME_NOTE",
@@ -57,6 +58,7 @@ __all__ = [
     "compute_check",
     "compute_payload",
     "ncu_export_argv",
+    "ncu_launch",
     "ncu_metrics",
     "ncu_record_argv",
     "number",
@@ -110,6 +112,8 @@ ROCPROF_COMPUTE_SECTIONS = (
 NCU_DIR = "ncu"
 NCU_STEM = "report"
 NCU_SET = "basic"
+#: Collected beside :data:`NCU_SET`, which has none of the three memory limits in :data:`NCU_METRICS`.
+NCU_SECTION = "MemoryWorkloadAnalysis"
 NCU_DETAILS = "details.txt"
 NCU_RAW = "raw.csv"
 
@@ -119,7 +123,7 @@ NCU_METRICS = (
     "gpu__compute_memory_access_throughput.avg.pct_of_peak_sustained_elapsed",
     "gpu__compute_memory_request_throughput.avg.pct_of_peak_sustained_elapsed",
     "sm__memory_throughput.avg.pct_of_peak_sustained_elapsed",
-    "l1tex__throughput.avg.pct_of_peak_sustained_elapsed",
+    "l1tex__throughput.avg.pct_of_peak_sustained_active",
     "sm__warps_active.avg.pct_of_peak_sustained_active",
     "smsp__warps_active.avg.peak_sustained",
     "smsp__maximum_warps_avg_per_active_cycle",
@@ -175,6 +179,8 @@ class ComputePayload(TypedDict):
     warmup: int
     tool: str
     kernels: list[ComputeKernel] | None
+    #: The kernel whose one launch ``ncu`` counted, as its report names it; None for ``rocprof-compute``.
+    counted_kernel: str | None
     metrics: list[ComputeMetric]
     metrics_missing: str | None
     report_dir: str
@@ -191,6 +197,7 @@ class ComputeRun:
     tool: str
     produced: pathlib.Path
     kernels: list[ComputeKernel] | None
+    counted_kernel: str | None
     metrics: list[ComputeMetric]
     metrics_missing: str | None
 
@@ -298,38 +305,28 @@ def rocprof_compute_tables(
     return top_kernels(read_table(top.read_text(errors="replace"))), metrics, missing
 
 
-def ncu_metrics(raw_csv: str) -> list[ComputeMetric]:
-    """The :data:`NCU_METRICS` a raw ``--csv`` export carries, in order, each once: metric ids in a header take the
-    first value below; an id beside its value reads that row's value.
-    """
-    found: dict[str, float] = {}
-    header: dict[int, str] = {}
-    for cells in csv.reader(io.StringIO(raw_csv)):
-        stripped = [cell.strip() for cell in cells]
-        for index, cell in enumerate(stripped):
-            if cell in NCU_METRICS and cell not in found:
-                value = next((v for v in map(number, stripped[index + 1 :]) if v is not None), None)
-                if value is not None:
-                    found[cell] = value
-                else:
-                    header[index] = cell
-        for index, metric in list(header.items()):
-            value = number(stripped[index]) if index < len(stripped) else None
-            if value is not None and metric not in found:
-                found[metric] = value
+def ncu_launch(raw_csv: str) -> CsvRow:
+    """The counted launch's row of a raw ``--csv`` export (a column per metric id, a row of units, a row per launch);
+    empty when the export has none."""
+    return next((row for row in read_table(raw_csv) if row.get("ID", "").strip()), {})
+
+
+def ncu_metrics(launch: CsvRow) -> list[ComputeMetric]:
+    """The :data:`NCU_METRICS` a launch's row has a number for, in order."""
+    values = {metric: number(launch.get(metric)) for metric in NCU_METRICS}
     return [
         {
             "section": "raw",
             "metric": metric,
-            "value": found[metric],
+            "value": value,
             "unit": "pct" if ".pct_of_peak" in metric else "",
             "min": None,
             "max": None,
             "peak": None,
             "pct_of_peak": None,
         }
-        for metric in NCU_METRICS
-        if metric in found
+        for metric, value in values.items()
+        if value is not None
     ]
 
 
@@ -346,18 +343,19 @@ def rocprof_compute_analyze_argv(exe: str, workload: pathlib.Path, output_format
 def ncu_record_argv(
     exe: str, stem: pathlib.Path, argv: list[str], *, skip: int, device_kernel: str | None
 ) -> list[str]:
-    """One launch after ``skip`` matching ones. A bare ``-k`` name is an EXACT match; ``regex:`` is a substring."""
-    cmd = [exe, "--set", NCU_SET, "-c", "1", "-s", str(skip)]
+    """One launch after ``skip`` matching ones. A bare ``-k`` name is an EXACT match; ``regex:`` is a substring. Names
+    are the demangled ones the trace reports, which ``ncu`` would otherwise simplify and match by function name."""
+    cmd = [exe, "--set", NCU_SET, "--section", NCU_SECTION, "--rename-kernels", "no", "-c", "1", "-s", str(skip)]
     if device_kernel:
-        cmd += ["-k", device_kernel]
+        cmd += ["--kernel-name-base", "demangled", "-k", device_kernel]
     return [*cmd, "-o", str(stem), "-f", "--", *argv]
 
 
 def ncu_export_argv(exe: str, report: pathlib.Path, *, raw: bool) -> list[str]:
     """Read a recorded report back: raw metric ids as CSV, or every section with its body tables."""
     if raw:
-        return [exe, "-i", str(report), "--page", "raw", "--csv"]
-    return [exe, "-i", str(report), "--page", "details", "--print-details", "all"]
+        return [exe, "-i", str(report), "--rename-kernels", "no", "--page", "raw", "--csv"]
+    return [exe, "-i", str(report), "--rename-kernels", "no", "--page", "details", "--print-details", "all"]
 
 
 def output_tail(*texts: str) -> str:
@@ -449,7 +447,7 @@ def amd_compute_once(root: pathlib.Path, request_file: pathlib.Path, *, exe: str
     )
     if not kernels:
         raise gpu_profiling.empty_trace(ROCPROF_COMPUTE)
-    return ComputeRun(ROCPROF_COMPUTE, base, kernels, metrics, missing)
+    return ComputeRun(ROCPROF_COMPUTE, base, kernels, None, metrics, missing)
 
 
 def nvidia_compute_once(
@@ -470,16 +468,17 @@ def nvidia_compute_once(
     (base / NCU_DETAILS).write_text(details.stdout or "")
     raw = run_command(ncu_export_argv(exe, report, raw=True), env=dict(os.environ), cwd=str(root), timeout=timeout)
     (base / NCU_RAW).write_text(raw.stdout or "")
-    metrics = ncu_metrics(raw.stdout or "")
+    launch = ncu_launch(raw.stdout or "")
+    metrics = ncu_metrics(launch)
+    reported = {metric["metric"] for metric in metrics}
+    absent = [metric for metric in NCU_METRICS if metric not in reported]
     missing = (
-        None
-        if metrics
-        else (
-            f"ncu's raw export (exit {raw.returncode}) carried none of the {len(NCU_METRICS)} metric ids read "
-            f"here; {NCU_DETAILS} in report_dir has every section"
-        )
+        f"ncu's raw export (exit {raw.returncode}) has no value for: {', '.join(absent)}; {NCU_DETAILS} in report_dir "
+        "has every section it collected"
+        if absent
+        else None
     )
-    return ComputeRun(NCU, base, None, metrics, missing)
+    return ComputeRun(NCU, base, None, launch.get("Kernel Name"), metrics, missing)
 
 
 def compute_payload(
@@ -505,6 +504,7 @@ def compute_payload(
         "warmup": warmup,
         "tool": run.tool,
         "kernels": run.kernels,
+        "counted_kernel": run.counted_kernel,
         "metrics": run.metrics,
         "metrics_missing": run.metrics_missing,
         "report_dir": staged.directory,
@@ -531,6 +531,8 @@ def render_compute(payload: ComputePayload) -> str:
             f"  {kernel['name'][:44]:<44}  {kernel['count']:>7}  {shown(kernel['time_pct']):>6}"
             for kernel in payload["kernels"]
         ]
+    if payload["counted_kernel"] is not None:
+        lines += ["", f"  one launch of {payload['counted_kernel']}"]
     lines += ["", f"  {'section':<36}  {'metric':<44}  {'value':>12}  unit  pct_of_peak"]
     lines += [
         f"  {metric['section'][:36]:<36}  {metric['metric'][:44]:<44}  {shown(metric['value']):>12}  "
