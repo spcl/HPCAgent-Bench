@@ -479,6 +479,21 @@ def test_captured_candidates_are_graded_beside_the_untouched_old_grades(
     ] * 2
 
 
+def test_a_job_that_stamps_the_full_commit_grades_items_listed_with_the_short_one(
+    study: Study, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Reproducer (Beverin 826414): the items were listed on the login node, and the job refused every one of them."""
+    short = study.work().contract.judge_revision
+    monkeypatch.setenv(record_identity.SNAPSHOT_COMMIT_ENV, short + "f" * (40 - len(short)))
+    assert study.replay(
+        study.work(contract=study.work().contract.model_copy(update={"judge_revision": short}))
+    ).decision == ("validated")
+    other = study.work(
+        timing_block="other", contract=study.work().contract.model_copy(update={"judge_revision": "0" * 9})
+    )
+    assert study.replay(other).decision == "infra_fault"
+
+
 def test_a_captured_candidate_whose_bytes_changed_is_not_graded(study: Study, tmp_path: pathlib.Path) -> None:
     blobs = tmp_path / "blobs"
     bundle = add_captured(study, blobs, {f"{KERNEL}.c": right_source() + "\n"}, 1)
