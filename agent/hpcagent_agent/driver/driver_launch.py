@@ -3,6 +3,7 @@
 """Starting an agent and watching it: the claude command line and environment, transcript closing events, dead streams, and the submission and token-budget watchers."""
 
 import contextlib
+import datetime
 import math
 import os
 import pathlib
@@ -70,6 +71,7 @@ __all__ = [
     "INIT_PREFIX",
     "NATIVE_TOOLS_ENV",
     "REFUSED_MARKS",
+    "RETRY_SUBTYPE",
     "THROTTLE_MARKS",
     "THROTTLE_WAITS",
     "AgentState",
@@ -91,6 +93,7 @@ __all__ = [
     "dead_stream_threshold_seconds",
     "final_result",
     "harness_spec",
+    "last_request",
     "leg_start",
     "open_tool_use_index",
     "open_tool_use_stall_seconds",
@@ -104,6 +107,7 @@ __all__ = [
     "throttle_wait",
     "throttled",
     "transcript_closing",
+    "transcript_tail",
     "watch_dead_stream",
     "watch_job_stop",
     "watch_output_budget",
@@ -186,6 +190,10 @@ class ResultEvent(NamedTuple):
     text: str
 
 
+#: The CLI's ``system`` event for each time it sends a failed request again.
+RETRY_SUBTYPE = "api_retry"
+
+
 def leg_start(event: ClaudeEvent) -> bool:
     """Whether ``event`` opens a leg of the transcript: the CLI's ``init`` line or the driver's resume line."""
     return event.type == "system" and event.subtype in ("init", token_fold.RESUME_SUBTYPE)
@@ -205,16 +213,44 @@ def closing_event(lines: Sequence[str]) -> ClaudeEvent | None:
     return None
 
 
-def closing_record(log_path: pathlib.Path) -> ClaudeEvent | None:
-    """The transcript's closing ``result`` event as parsed, ``None`` when there is none; never raises."""
+def transcript_tail(log_path: pathlib.Path) -> list[str]:
+    """The transcript's last lines (:data:`RESULT_TAIL_BYTES`), none when it does not read."""
     try:
         with log_path.open("rb") as handle:
             handle.seek(0, os.SEEK_END)
             handle.seek(max(0, handle.tell() - RESULT_TAIL_BYTES))
-            tail = handle.read().decode("utf-8", "replace")
+            return handle.read().decode("utf-8", "replace").splitlines()
     except OSError:
-        return None
-    return closing_event(tail.splitlines())
+        return []
+
+
+def closing_record(log_path: pathlib.Path) -> ClaudeEvent | None:
+    """The transcript's closing ``result`` event as parsed, ``None`` when there is none; never raises."""
+    return closing_event(transcript_tail(log_path))
+
+
+def last_request(lines: Sequence[str], turns: int | None) -> tuple[float | None, bool]:
+    """The request open at the end of a transcript's last ``lines``: when it was sent (:attr:`Closing.asked_at`) and
+    whether the CLI was sending it again (:attr:`Closing.retrying`). The CLI sends a tool's result next, so that dates
+    the request. ``turns``: what the closing event counts, the request the CLI gave up on included; None without one."""
+    begun, events = False, list[ClaudeEvent]()  # the last leg's, newest first, without its subagents'
+    for event in map(claude_event, reversed(lines)):
+        if event is None or event.type == "result" or event.parent_tool_use_id:
+            continue
+        if leg_start(event):
+            begun = True
+            break
+        if event.type != "system" or event.subtype in (RETRY_SUBTYPE, "thinking_tokens"):
+            events.append(event)
+    retrying = bool(events) and events[0].subtype == RETRY_SUBTYPE
+    for event in events:
+        if event.type == "user":
+            sent = datetime.datetime.fromisoformat(event.timestamp).timestamp() if event.timestamp else None
+            return sent, retrying
+        if event.type == "assistant" and event.message is not None and event.message.calls_a_tool():
+            return None, retrying  # the tool was running
+    replied = any(event.subtype != RETRY_SUBTYPE for event in events) if turns is None else turns > 1
+    return (0.0 if begun and not replied else None), retrying
 
 
 def result_event(log_path: pathlib.Path) -> ResultEvent | None:
@@ -364,8 +400,10 @@ def watch_silence(
 def transcript_closing(log_path: pathlib.Path) -> Closing:
     """claude's transcript as a :class:`~harnesses.Closing`, read off its closing ``result`` event."""
     subtype, turns = final_result(log_path)
+    recorded = result_event(log_path) is not None
+    asked_at, retrying = last_request(transcript_tail(log_path), turns if recorded else None)
     return harnesses.Closing(
-        recorded=result_event(log_path) is not None,
+        recorded=recorded,
         subtype=subtype,
         turns=turns,
         context_overflow=context_overflow(log_path),
@@ -374,6 +412,8 @@ def transcript_closing(log_path: pathlib.Path) -> Closing:
         model_error=closing_text_has(log_path, MODEL_ERROR_MARKS),
         throttled=throttled(log_path),
         refused=closing_text_has(log_path, REFUSED_MARKS),
+        asked_at=asked_at,
+        retrying=retrying,
     )
 
 

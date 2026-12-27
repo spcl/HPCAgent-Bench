@@ -120,6 +120,9 @@ class Message(pydantic.BaseModel):
     #: A prompt's text, or the content blocks (:class:`Block` reads one).
     content: str | list[dict[str, pydantic.JsonValue]] | None = None
 
+    def calls_a_tool(self) -> bool:
+        return isinstance(self.content, list) and any(block.get("type") == "tool_use" for block in self.content)
+
 
 class Block(pydantic.BaseModel):
     """One content block of a message: text, thinking, a tool call or a tool result."""

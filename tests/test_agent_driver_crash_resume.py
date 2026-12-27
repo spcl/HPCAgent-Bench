@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """agent_driver.py: a crashed claude agent resumes its own session, in its own workspace and transcript."""
 
+import datetime
 import json
 import os
 import pathlib
@@ -227,7 +228,8 @@ def test_the_ledger_records_the_crash_and_keeps_the_first_legs_start(
 
 
 class TimedProcess(capture.RecordedProcess):
-    """A recorded process that runs ``seconds`` on the test's clock before it exits."""
+    """A recorded process that runs ``seconds`` on the test's clock before it exits, or until the driver stops waiting
+    for it."""
 
     def __init__(self, code: int, clock: list[float], seconds: float) -> None:
         super().__init__(code)
@@ -236,6 +238,9 @@ class TimedProcess(capture.RecordedProcess):
 
     def wait(self, timeout: float | None = None) -> int:
         if self.returncode is None:
+            if timeout is not None and timeout < self.seconds:
+                self.clock[0] += timeout
+                raise subprocess.TimeoutExpired("claude", timeout)
             self.clock[0] += self.seconds
         return super().wait(timeout)
 
@@ -1037,7 +1042,7 @@ def test_a_throttled_end_waits_resumes_and_costs_no_attempt(tmp_path: pathlib.Pa
 
 
 # Reproducer (never remove): the CLI counts the request it gave up on as a turn, so every refusal looked like progress and
-# the wait never grew past its first 30 s (agent_driver.answered)
+# the wait never grew past its first 30 s (service_wait.answered)
 @pytest.mark.parametrize("turns", [0, 1])
 def test_the_throttle_wait_doubles_over_refusals_in_a_row_and_restarts_after_progress(
     tmp_path: pathlib.Path, turns: int
@@ -1129,24 +1134,129 @@ def test_a_single_key_that_is_refused_ends_its_episodes_as_owed(tmp_path: pathli
         assert lease is None
 
 
+def ahead_clock(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """The process's clocks, ahead of the real ones by the seconds the list holds."""
+    ahead = [0.0]
+    monotonic, now = time.monotonic, time.time
+    monkeypatch.setattr(time, "monotonic", lambda: monotonic() + ahead[0])
+    monkeypatch.setattr(time, "time", lambda: now() + ahead[0])
+    return ahead
+
+
+#: What a request costs that LiteLLM and the CLI both send again until they give up, with a Retry-After of a minute.
+GIVEN_UP_S = 36 * 60.0
+
+
+def timed_legs(
+    legs: list[tuple[list[str], float]], ahead: list[float], launches: list[dict[str, str]]
+) -> Callable[..., object]:
+    """:func:`service_spawner` whose n-th leg takes the seconds ``legs[n]`` names, and whose last takes 10 minutes."""
+    spawn = service_spawner([leg[0] for leg in legs], launches)
+
+    def timed(command: list[str], cwd: pathlib.Path, env: dict[str, str], stdout: TextIO, stderr: int) -> object:
+        seconds = legs[len(launches)][1] if len(launches) < len(legs) else 600.0
+        recorded = spawn(command, cwd, env, stdout, stderr)
+        assert isinstance(recorded, capture.RecordedProcess)
+        return TimedProcess(recorded.code, ahead, seconds)
+
+    return timed
+
+
+def tool_result(after: float) -> str:
+    """The event of a tool that ends ``after`` seconds from now, whose result the CLI sends to the model next."""
+    ends = datetime.datetime.fromtimestamp(time.time() + after, datetime.UTC)
+    return json.dumps({"type": "user", "timestamp": ends.isoformat(timespec="milliseconds").replace("+00:00", "Z")})
+
+
+#: The CLI's note that it sends a failed request again.
+API_RETRY = json.dumps(
+    {
+        "type": "system",
+        "subtype": "api_retry",
+        "attempt": 1,
+        "max_retries": 10,
+        "retry_delay_ms": 60_000,
+        "error_status": 429,
+        "error": "rate_limit",
+    }
+)
+
+
 # Reproducer (never remove): an allowance that was used up held every agent of the job until its last minute, each asking
-# again every 10 minutes (agent_driver.SERVICE_WAIT_LIMIT_S)
-def test_a_service_that_answers_nothing_for_the_limit_ends_the_episode_as_owed(tmp_path: pathlib.Path) -> None:
+# again every 10 minutes (service_wait.SERVICE_WAIT_LIMIT_S)
+def test_a_service_that_answers_nothing_for_the_limit_ends_the_episode_as_owed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+) -> None:
+    """The tenth refused request of 36 minutes passes the 6 h an episode waits at most."""
+    ahead, launches = ahead_clock(monkeypatch), list[dict[str, str]]()
     slots = service_keys(tmp_path, "K0")
-    legs = [refused_leg("API Error: Request rejected (429) · allowance used up")] * 9
-    launches: list[dict[str, str]] = []
-    run_agent(
-        tmp_path,
-        service_spawner(legs, launches),
-        HOSTED_ENV,
-        throttle_waits=(0.1, 0.1),
-        overrides={"SERVICE_WAIT_LIMIT_S": 0.25},
-        slots=slots,
-    )
-    assert len(launches) == 3
+    legs = [(refused_leg("API Error: Request rejected (429) · allowance used up"), GIVEN_UP_S)] * 12
+    run_agent(tmp_path, timed_legs(legs, ahead, launches), HOSTED_ENV, throttle_waits=(0.01, 0.01), slots=slots)
+    assert len(launches) == 10
     assert owed_class(tmp_path) is owed_classes.OwedClass.INFRA
     assert "no answer from the service in" in (tmp_path / capture.WORKDIR / "claude.log").read_text()
     assert slots.spent(), "the next episode of the key would wait as long"
+
+
+# Reproducer (never remove): only the waits between two requests were the service's time, the refused requests were the
+# agent's. In a long outage they used up its wall clock, so it ended as `limit`: unsolved, and never owed
+# (agent_driver.run_agent)
+def test_an_outage_longer_than_the_agents_clock_costs_it_no_time(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+) -> None:
+    """An agent of one hour behind a used-up allowance goes on after 4.8 h of refusals and ends by itself."""
+    ahead, launches = ahead_clock(monkeypatch), list[dict[str, str]]()
+    legs = [(refused_leg("API Error: Request rejected (429) · allowance used up"), GIVEN_UP_S)] * 8
+    env = (*HOSTED_ENV, ("AGENT_TIMEOUT_SECONDS", "3600"))
+    slots = service_keys(tmp_path, "K0")
+    run_agent(tmp_path, timed_legs(legs, ahead, launches), env, throttle_waits=(0.01, 0.01), slots=slots)
+    record = EpisodeRecord.model_validate_json((tmp_path / capture.WORKDIR / "tokens.json").read_bytes())
+    assert (len(launches), record.cause, record.returncode) == (9, "agent", 0)
+    assert record.throttled_seconds == pytest.approx(8 * GIVEN_UP_S, abs=60)
+    assert record.spent_seconds == pytest.approx(600, abs=60)
+
+
+def test_a_request_the_service_never_answered_is_dated_from_the_tool_result_it_carried(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+) -> None:
+    ahead, launches = ahead_clock(monkeypatch), list[dict[str, str]]()
+    refusal = result("API Error: Request rejected (429) · allowance used up", is_error=True, turns=2)
+    leg = [init_line(), *turn("msg_a1", 1000, 100), tool_result(1200), *[API_RETRY] * 10, refusal]
+    env = (*HOSTED_ENV, ("AGENT_TIMEOUT_SECONDS", "3600"))
+    spawn = timed_legs([(leg, 1200 + GIVEN_UP_S)], ahead, launches)
+    run_agent(tmp_path, spawn, env, throttle_waits=(0.01, 0.01), slots=service_keys(tmp_path, "K0"))
+    record = EpisodeRecord.model_validate_json((tmp_path / capture.WORKDIR / "tokens.json").read_bytes())
+    assert (len(launches), record.cause, record.returncode) == (2, "agent", 0)
+    assert record.throttled_seconds == pytest.approx(GIVEN_UP_S, abs=60)
+    assert record.spent_seconds == pytest.approx(1200 + 600, abs=60)
+
+
+@pytest.mark.parametrize(
+    ("ending", "source", "launched"),
+    [
+        pytest.param([API_RETRY], "service", 2, id="service_down"),
+        pytest.param([API_RETRY, *turn("msg_a2", 1200, None)], "service", 1, id="service_answering"),
+        pytest.param([], "service", 1, id="request_just_sent"),
+        pytest.param([API_RETRY], "", 1, id="own_server_down"),
+    ],
+)
+def test_a_clock_that_runs_out_while_a_hosted_service_is_down_ends_no_episode(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, ending: list[str], source: str, launched: int
+) -> None:
+    """The last tool ends 10 minutes before the clock does. Only the CLI's own word that the request failed makes the
+    rest the service's time, and a server of the job's own is bounded by the clock as before."""
+    ahead, launches = ahead_clock(monkeypatch), list[dict[str, str]]()
+    leg = [init_line(), *turn("msg_a1", 1000, 100), tool_result(3000), *ending]
+    env = (*HOSTED_ENV, ("AGENT_TIMEOUT_SECONDS", "3600"), ("INFERENCE_SOURCE", source))
+    spawn = timed_legs([(leg, 7200.0)], ahead, launches)
+    run_agent(tmp_path, spawn, env, throttle_waits=(0.01, 0.01), slots=service_keys(tmp_path, "K0", "K1"))
+    record = EpisodeRecord.model_validate_json((tmp_path / capture.WORKDIR / "tokens.json").read_bytes())
+    assert len(launches) == launched
+    if launched == 1:
+        assert (record.cause, record.returncode) == ("limit", driver_records.RC_TIMEOUT)
+        return
+    assert (record.cause, record.returncode) == ("agent", 0)
+    assert record.throttled_seconds == pytest.approx(600, abs=60)
 
 
 def owed_class(tmp_path: pathlib.Path) -> owed_classes.OwedClass | None:
