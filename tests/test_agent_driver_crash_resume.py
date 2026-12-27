@@ -1368,6 +1368,21 @@ def test_a_clock_that_runs_out_while_a_hosted_service_is_down_ends_no_episode(
     assert record.throttled_seconds == pytest.approx(600, abs=60)
 
 
+# Reproducer (never remove): after one failed request, a leg too short for a first token was taken for the next outage. Its time
+# was given back and its healthy key rested, over and over for six hours, where the clock had run out (service_wait.ended_by)
+def test_a_clock_that_runs_out_before_the_first_token_after_an_outage_is_the_limit(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+) -> None:
+    ahead, launches = ahead_clock(monkeypatch), list[dict[str, str]]()
+    refusal = result("API Error: Request rejected (429) · slow down", is_error=True, turns=2)
+    failed = [init_line(), *turn("msg_a1", 1000, 100), tool_result(3500), refusal]
+    env = (*HOSTED_ENV, ("AGENT_TIMEOUT_SECONDS", "3600"))
+    spawn = timed_legs([(failed, 3510.0), ([init_line()], 600.0)], ahead, launches)
+    run_agent(tmp_path, spawn, env, throttle_waits=(0.01, 0.01), slots=service_keys(tmp_path, "K0"))
+    record = EpisodeRecord.model_validate_json((tmp_path / capture.WORKDIR / "tokens.json").read_bytes())
+    assert (len(launches), record.cause, record.returncode) == (2, "limit", driver_records.RC_TIMEOUT)
+
+
 def owed_class(tmp_path: pathlib.Path) -> owed_classes.OwedClass | None:
     """What ``owed`` makes of the episode when the job itself was not stopped."""
     record = EpisodeRecord.model_validate_json((tmp_path / capture.WORKDIR / "tokens.json").read_bytes())

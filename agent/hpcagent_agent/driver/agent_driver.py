@@ -136,7 +136,7 @@ from hpcagent_agent.driver.driver_sandbox import (
     worker_home,
     worker_services,
 )
-from hpcagent_agent.driver.service_wait import ServiceWait, held_back_by
+from hpcagent_agent.driver.service_wait import ServiceWait, ended_by, held_back_by
 from hpcagent_agent.driver.token_cost import ATTEMPTS_NAME
 from hpcagent_agent.tools import http_json
 
@@ -461,7 +461,7 @@ def run_agent(
                         watcher.join(timeout=TOKEN_POLL_SECONDS * 4)
                     returncode = watched_returncode(returncode, state, marker, log, max_tokens, dead_stream_threshold)
                     closing = harness.closing(workdir)
-                    returncode = service.ended_by(returncode, closing)
+                    returncode = ended_by(returncode, closing)
                     attempt_crashed = closing_crashed(returncode, closing)
                     if attempt_crashed and spent_its_submission(workdir):
                         # It submitted and died inside one watcher poll: treat it as submitted, never relaunch.

@@ -21,6 +21,7 @@ __all__ = [
     "SERVICE_WAIT_LIMIT_S",
     "ServiceWait",
     "answered",
+    "ended_by",
     "held_back_by",
     "unanswered_seconds",
 ]
@@ -49,6 +50,12 @@ def held_back_by(returncode: int, closing: Closing) -> str:
     if (closing.api_timeout or returncode == RC_API_TIMEOUT) and on_hosted_service():
         return "the service failed or was unreachable"
     return ""
+
+
+def ended_by(returncode: int, closing: Closing) -> int:
+    """``returncode``, with a wall clock that ran out while the CLI was retrying a request of a hosted service as the
+    service's end. Silence alone proves no outage: a long prompt takes minutes to its first token."""
+    return RC_API_TIMEOUT if returncode == RC_TIMEOUT and closing.retrying and on_hosted_service() else returncode
 
 
 def answered(closing: Closing) -> bool:
@@ -80,12 +87,6 @@ class ServiceWait:
     seconds: float = 0.0
     #: The part since the service last answered, without the time for which every other key was busy.
     unanswered: float = 0.0
-
-    def ended_by(self, returncode: int, closing: Closing) -> int:
-        """``returncode``, with a wall clock that ran out on a request a hosted service was failing as the service's end:
-        the CLI was retrying it, or the leg followed a refusal and got no answer at all."""
-        failing = closing.retrying or (self.streak > 0 and not answered(closing))
-        return RC_API_TIMEOUT if returncode == RC_TIMEOUT and failing and on_hosted_service() else returncode
 
     def charge(self, closing: Closing, leg: SpanMark) -> None:
         """Count the request that ended the leg started at ``leg`` as the service's time."""
