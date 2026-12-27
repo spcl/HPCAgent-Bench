@@ -29,10 +29,9 @@ from hpcagent_agent.driver.driver_records import (
 from hpcagent_agent.driver.token_cost import attempt_ledger
 
 from hpcagent_bench import tags
-from hpcagent_bench.harness import episodes
+from hpcagent_bench.harness import artifacts, episodes
 from hpcagent_bench.paths import experiments_dir, git_dirty, git_head
 from hpcagent_bench.problem_file import ProblemLine, raw_lines, read_lines
-from hpcagent_bench.results import collect
 from hpcagent_bench.results.owed_classes import (
     EXTENDED,
     LAUNCH_DIR,
@@ -312,8 +311,6 @@ def extensions(
 def refuse_folder_clashes(entries: Iterable[tuple[Run, pathlib.Path, str]]) -> None:
     """Refuse two episodes of ``entries`` (run, job directory, label) whose folders share a name: one job restores
     each episode's folder under its own name."""
-    from hpcagent_bench.harness import artifacts
-
     folders: dict[str, str] = {}
     for run, job_dir, label in entries:
         episode = next(one for one in artifacts.episodes_of(job_dir) if one.label == label)
@@ -327,8 +324,6 @@ def packed_episodes(
     runs: Iterable[Run], found: dict[Run, tuple[pathlib.Path, episodes.EpisodeRecord]], *, spent_s: bool = False
 ) -> dict[Run, Extension]:
     """Pack latest episodes for resumption; refuses folder clashes or sessionless archives."""
-    from hpcagent_bench.harness import artifacts
-
     runs = list(runs)
     refuse_folder_clashes((run, found[run][0].parents[3], found[run][1].episode_id) for run in runs)
     chosen: dict[Run, Extension] = {}
@@ -355,8 +350,6 @@ def resume_stamps(owed_class: OwedClass, resumed: Extension) -> dict[str, str | 
 
 def cut_episodes(job_dirs: Iterable[pathlib.Path], setup: str = "") -> dict[Run, tuple[pathlib.Path, str, int]]:
     """Jobs whose episode ended were cut off, with their wall clock from file times."""
-    from hpcagent_bench.harness import artifacts  # Lazy, as packed_episodes.
-
     cut: dict[Run, tuple[pathlib.Path, str, int]] = {}
     for job_dir in job_dirs:
         problems = launch_problems(job_dir, setup)
@@ -370,7 +363,7 @@ def cut_episodes(job_dirs: Iterable[pathlib.Path], setup: str = "") -> dict[Run,
             log, prompt = worker / CLAUDE_LOG, worker / "prompt.txt"
             if (worker / TOKENS_NAME).exists() or not (log.is_file() and prompt.is_file()):
                 continue
-            if (label := collect.worker_label(worker)) is not None:
+            if (label := artifacts.worker_label(worker)) is not None:
                 # Resumed launch line carries spent_seconds; the cut adds to it.
                 ran = max(0, math.ceil(log.stat().st_mtime - prompt.stat().st_mtime))
                 cut[problem_run(problem)] = (job_dir, label, (problem.spent_seconds or 0) + ran)
@@ -381,8 +374,6 @@ def infra_resumptions(
     job_dirs: Sequence[pathlib.Path], runs: Sequence[Run], setup: str = ""
 ) -> tuple[dict[Run, Extension], int]:
     """Packed repairs with spent time; returns also the minimum remaining clock."""
-    from hpcagent_bench.harness import artifacts  # Lazy, as packed_episodes.
-
     latest = latest_records(job_dirs, setup)
     order = {job_dir: index for index, job_dir in enumerate(job_dirs)}
     cut = {

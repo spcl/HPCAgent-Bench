@@ -32,10 +32,12 @@ from typing import IO, NoReturn
 
 import pydantic
 from hpcagent_agent.driver import driver_records, promote_unsubmitted, token_cost
+from hpcagent_agent.driver.driver_env import MCP_SERVER_NAME
 from hpcagent_agent.driver.driver_records import CANCELLED_MARKER
 from hpcagent_agent.driver.promote_unsubmitted import AGENT_FOLDERS_LOG
 from hpcagent_agent.driver.token_cost import ATTEMPTS_NAME, attempt_ledger
-from hpcagent_agent.records import ArchiveWorker
+from hpcagent_agent.records import ArchiveWorker, McpConfig
+from hpcagent_agent.tools.http_json import IDENTITY_ENV
 
 from hpcagent_bench import paths, run_layout
 from hpcagent_bench.cache_files import append_line, file_sha256, sync
@@ -43,7 +45,7 @@ from hpcagent_bench.harness import episodes, results_db, sandbox, spent_ledger
 from hpcagent_bench.harness.episode_archives import EPISODE_JSON, LOGS, WORKER, IndexEntry, index
 from hpcagent_bench.harness.record_identity import LABEL, setup_of
 from hpcagent_bench.problem_file import read_lines
-from hpcagent_bench.results import collect, data_guard, inventory, run_identity, transcripts
+from hpcagent_bench.results import data_guard, inventory, run_identity, transcripts
 from hpcagent_bench.support.ordered import OrderedSet
 from hpcagent_bench.support.zst import Print, ZstdError, file_print, tar_print, tar_prints, zst_tar
 
@@ -77,7 +79,10 @@ __all__ = [
     "unpack_episode",
     "unpack_run",
     "verify_run",
+    "worker_dirs",
+    "worker_label",
     "worker_labels",
+    "workspace_members",
     "zst_tar",
 ]
 
@@ -265,14 +270,30 @@ def under(name: str, top: str) -> bool:
     return name == top or name.startswith(f"{top}/")
 
 
+def worker_label(worker: pathlib.Path) -> str | None:
+    """The episode label a worker directory belongs to: its record's (``tokens.json``), else the one the MCP config its
+    attempt started with names (an episode its job's end cut off before the record); None when neither does. A file
+    that is there and malformed raises."""
+    tokens = worker / run_layout.TOKENS_NAME
+    if tokens.is_file() and (
+        label := episodes.EpisodeRecord.model_validate_json(tokens.read_text(encoding="utf-8")).episode_id
+    ):
+        return label
+    config = worker / "mcp.json"
+    if not config.is_file():
+        return None
+    server = McpConfig.model_validate_json(config.read_text(encoding="utf-8")).mcpServers.get(MCP_SERVER_NAME)
+    return (server.env.get(dict(IDENTITY_ENV)["episode_id"]) or None) if server else None
+
+
 def worker_labels(run_dir: pathlib.Path) -> tuple[dict[str, pathlib.Path], dict[pathlib.Path, str]]:
-    """The worker directory of each episode label a worker's own files name (:func:`collect.worker_label`), and why
+    """The worker directory of each episode label a worker's own files name (:func:`worker_label`), and why
     each worker directory whose files cannot be read names none."""
     recorded: dict[str, pathlib.Path] = {}
     unreadable: dict[pathlib.Path, str] = {}
     for worker in sorted(run_dir.glob(run_layout.WORKER_GLOB)):
         try:
-            label = collect.worker_label(worker)
+            label = worker_label(worker)
         except (OSError, ValueError) as failed:
             unreadable[worker] = f"{worker.relative_to(run_dir)}: {failed}"
             continue
@@ -281,29 +302,41 @@ def worker_labels(run_dir: pathlib.Path) -> tuple[dict[str, pathlib.Path], dict[
     return recorded, unreadable
 
 
+def worker_dirs(run_dir: pathlib.Path, labels: Iterable[str]) -> dict[str, pathlib.Path]:
+    """The worker directory (``agents/node-N/problem-P-worker-W``, where its harness wrote its transcript and logs) of
+    each of ``labels`` in ``run_dir``; a label of no driver episode is left out.
+
+    The driver names the folder for the problem's id and the label for the problem's place in the node's list. The two
+    differ in a job of a subset of problems (an owed rerun, an mlscale node), so the folder whose files name the label is
+    its folder (:func:`worker_labels`); the composed name stands only for a folder that reads and names none."""
+    recorded, unreadable = worker_labels(run_dir)
+    claimed = {*recorded.values(), *unreadable}
+    found: dict[str, pathlib.Path] = {}
+    for label in labels:
+        match = LABEL.fullmatch(label)
+        if match is None:
+            continue
+        folder = f"problem-{match['problem']}-worker-{match['worker']}"
+        composed = run_dir / run_layout.AGENTS_DIRNAME / f"node-{match['node']}" / folder
+        if label in recorded:
+            found[label] = recorded[label]
+        elif composed not in claimed:
+            found[label] = composed
+    return found
+
+
 def episodes_of(run_dir: pathlib.Path) -> list[Episode]:
-    """Every episode ``agent-folders.jsonl`` names whose worker directory exists, in the log's order. A worker directory
-    is found as :func:`collect.worker_dirs` finds it, but an unreadable one (:func:`worker_labels`) hides only itself."""
+    """Every episode ``agent-folders.jsonl`` names whose worker directory (:func:`worker_dirs`) exists, in the log's
+    order."""
     log = run_dir / AGENT_FOLDERS_LOG
     folders: dict[str, list[pathlib.PurePosixPath]] = {}
     for line in sandbox.folder_lines(log) if log.is_file() else ():
         folders.setdefault(line.episode_id, []).append(pathlib.PurePosixPath(run_layout.SHARED_DIRNAME, line.folder))
-    recorded, unreadable = worker_labels(run_dir)
-    claimed = {*recorded.values(), *unreadable}
-    found: list[Episode] = []
-    for label, shared in folders.items():
-        match = LABEL.fullmatch(label)
-        if match is None:
-            continue
-        worker = recorded.get(label)
-        if worker is None:
-            folder = f"problem-{match['problem']}-worker-{match['worker']}"
-            worker = run_dir / run_layout.AGENTS_DIRNAME / f"node-{match['node']}" / folder
-            if worker in claimed:
-                continue
-        if worker.is_dir():
-            found.append(Episode(label, pathlib.PurePosixPath(worker.relative_to(run_dir)), tuple(shared)))
-    return found
+    return [
+        Episode(label, pathlib.PurePosixPath(worker.relative_to(run_dir)), tuple(folders[label]))
+        for label, worker in worker_dirs(run_dir, folders).items()
+        if worker.is_dir()
+    ]
 
 
 def slurm_jobs(run_dir: pathlib.Path) -> list[str]:
@@ -990,7 +1023,7 @@ def verify_run(run_dir: pathlib.Path) -> list[str]:
         f"{folder}: an episode archive that {run_layout.EPISODES_INDEX} does not list. `hpcagent-bench runs pack "
         f"{run_dir}` checks and lists it"
         for folder, unused_dirs, files in data_guard.walked(run_dir / run_layout.EPISODES_DIRNAME)
-        if EPISODE_JSON in files and folder not in listed and not folder.name.startswith(".")
+        if EPISODE_JSON in files and folder not in listed and not fnmatch.fnmatch(folder.name, ".*.partial")
     ]
     return problems
 
