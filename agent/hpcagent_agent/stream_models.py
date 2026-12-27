@@ -120,8 +120,10 @@ class Message(pydantic.BaseModel):
     #: A prompt's text, or the content blocks (:class:`Block` reads one).
     content: str | list[dict[str, pydantic.JsonValue]] | None = None
 
-    def calls_a_tool(self) -> bool:
-        return isinstance(self.content, list) and any(block.get("type") == "tool_use" for block in self.content)
+    def ids(self, kind: str, key: str) -> set[str]:
+        """The ids that the blocks of type ``kind`` hold under ``key``: of tool calls, or of the calls results answer."""
+        blocks = self.content if isinstance(self.content, list) else []
+        return {name for block in blocks if block.get("type") == kind and isinstance(name := block.get(key), str)}
 
 
 class Block(pydantic.BaseModel):

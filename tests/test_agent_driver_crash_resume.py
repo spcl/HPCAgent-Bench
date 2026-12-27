@@ -1393,6 +1393,37 @@ def test_a_clock_that_runs_out_while_a_hosted_service_is_down_ends_no_episode(
     assert record.throttled_seconds == pytest.approx(600, abs=60)
 
 
+# Reproducer (never remove): of two tools called at once one returned and the other hung. The result of the first dated a
+# request that was never sent, so the hours of the second were given back as the service's (driver_launch.asked_at)
+@pytest.mark.parametrize(("returned", "given_back"), [(("a",), 0.0), (("a", "b"), 6300.0)])
+def test_a_tool_that_hangs_beside_one_that_returned_is_no_silence_of_the_service(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, returned: tuple[str, ...], given_back: float
+) -> None:
+    """The agent is stopped 6300 s after the last tool result, since it wrote nothing more."""
+    ahead, launches = ahead_clock(monkeypatch), list[dict[str, str]]()
+    calls = [{"type": "tool_use", "id": name, "name": "Bash", "input": {}} for name in ("a", "b")]
+    results = [{"type": "tool_result", "tool_use_id": name, "content": "ok"} for name in returned]
+    answer = {"type": "assistant", "message": {"id": "msg_a1", "content": calls}}
+    leg = [
+        init_line(),
+        json.dumps(answer),
+        json.dumps(json.loads(tool_result(600)) | {"message": {"content": results}}),
+    ]
+
+    def silent(*args: object) -> list[threading.Thread]:
+        state = args[-1]
+        assert isinstance(state, dict)
+        state["silent"] = len(launches) == 1
+        return []
+
+    spawn = timed_legs([(leg, 6900.0)], ahead, launches)
+    slots = service_keys(tmp_path, "K0")
+    run_agent(tmp_path, spawn, HOSTED_ENV, start_watchers=silent, throttle_waits=(0.01, 0.01), slots=slots)
+    record = EpisodeRecord.model_validate_json((tmp_path / capture.WORKDIR / "tokens.json").read_bytes())
+    assert (len(launches), record.cause) == (2, "agent")
+    assert record.throttled_seconds == pytest.approx(given_back, abs=60)
+
+
 # Reproducer (never remove): after one failed request, a leg too short for a first token was taken for the next outage. Its time
 # was given back and its healthy key rested, over and over for six hours, where the clock had run out (service_wait.ended_by)
 def test_a_clock_that_runs_out_before_the_first_token_after_an_outage_is_the_limit(
