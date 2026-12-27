@@ -36,3 +36,6 @@ mpi:
     axis:
     - NI
     work_exponent: 1
+chain_length:
+  # A @ B sums over NK and its product with C over NJ, then beta * D
+  D: NK + NJ + 1
