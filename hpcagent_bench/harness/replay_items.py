@@ -61,7 +61,7 @@ WHERE c.assignment_id = ? AND c.bundle_id = ? ORDER BY c.seq LIMIT 1
 SUBMITTED = f"""
 SELECT g.id AS grade_id, r.label AS episode_id, r.job, r.setup, g.kernel, g.ts_ms, g.source_mode,
        g.credited_speedup AS speedup, g.timing_reduction, g.workspace_bytes, g.requests, g.requested_build,
-       g.task_hash, g.sizes_hash, g.agent_root, g.agent_libs, g.library, g.library_hash, 0 AS promoted,
+       g.task_hash, g.sizes_hash, g.datatype, g.agent_root, g.agent_libs, g.library, g.library_hash, 0 AS promoted,
        coalesce(gs.language, a.language) AS language, gs.hash
 FROM grades g
 JOIN episodes r ON r.id = g.episode_id

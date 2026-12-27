@@ -30,3 +30,6 @@ mpi:
     axis:
     - N
     work_exponent: 3
+chain_length:
+  # the center, 6 neighbors per radius and the b_grid term
+  out_grid: 6 * R + 2
