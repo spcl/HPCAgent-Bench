@@ -625,7 +625,8 @@ def render_report(payload: ProfilePayload) -> str:
 
 
 def counter_gate(task: Task, group: str) -> None:
-    """Refuse a counted run before compiling: unknown group ``ValueError`` (400), no PAPI ``PapiUnavailable`` (503)."""
+    """Refuse a counted run before compiling: unknown group ``ValueError`` (400), no PAPI or a closed
+    perf_event gate ``PapiUnavailable`` (503)."""
     papi.group_metrics(group)
     papi.check()
     if task.language is Language.PYTHON:
@@ -634,6 +635,9 @@ def counter_gate(task: Task, group: str) -> None:
             "counters bracket the native call the judge times; a python "
             "submission has no such call, so profile it with the call graph alone",
         )
+    closed = papi_threads.perf_event_closed()
+    if closed is not None:
+        raise papi.PapiUnavailable(*closed)
 
 
 def count_submission(

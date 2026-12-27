@@ -216,3 +216,25 @@ def test_an_instrumented_run_that_crashes_is_an_answer_with_its_exit_code(
     per_thread_child(monkeypatch, STARTED + "print('reached stage 2', flush=True); import os; os.abort()")
     status, answer = post_profile(make_judge(ServiceConfig())[1], {"tool": "none"})
     assert (status, answer["exit_code"], answer["stdout"]) == (200, -6, "reached stage 2"), answer
+
+
+# Reproducer (never remove): PAPI loads whatever the sysctl says, so tool "papi" answered 200 with every count null
+# (review of 1.2.1).
+@pytest.mark.parametrize("route", sorted(SUMMED_COUNTING_ROUTES))
+@pytest.mark.parametrize(("level", "cause"), [("3", "perf_event_paranoid"), (None, "no_perf_events")])
+def test_a_closed_perf_event_gate_answers_a_summed_counting_route_with_a_503(
+    make_judge: JudgeFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: pathlib.Path,
+    route: str,
+    level: str | None,
+    cause: str,
+) -> None:
+    sysctl = tmp_path / "perf_event_paranoid"
+    if level is not None:
+        sysctl.write_text(level)
+    monkeypatch.setattr(papi_threads, "PARANOID_SYSCTL", sysctl)
+    monkeypatch.setattr(papi, "check", lambda: None)
+    monkeypatch.setattr(perf_reports, "perf_check", lambda: "/fake/bin/perf")
+    status, answer = post_profile(make_judge(ServiceConfig())[1], SUMMED_COUNTING_ROUTES[route])
+    assert (status, answer.get("cause")) == (503, cause), answer

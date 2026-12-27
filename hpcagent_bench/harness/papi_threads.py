@@ -57,6 +57,7 @@ __all__ = [
     "per_thread_report",
     "per_thread_rows",
     "per_thread_worker",
+    "perf_event_closed",
     "perf_event_reason",
     "placement",
     "render_thread_report",
@@ -208,8 +209,9 @@ def missing_report(cause: str, reason: str) -> MissingThreadReport:
     return {"threads": [], "aggregate": None, "imbalance": None, "cause": cause, "missing": reason}
 
 
-def perf_event_reason() -> tuple[str, str] | None:
-    """``(cause, message)`` when the perf_event gate blocks counting, else ``None`` (data, so it crosses a fork)."""
+def perf_event_closed() -> tuple[str, str] | None:
+    """``(cause, message)`` when the kernel lets no process of this host count, else ``None``. Reads files only, so the
+    judge asks it before it builds anything."""
     if not osinfo.IS_LINUX:
         return None  # check()'s not_linux is more specific
     if not PARANOID_SYSCTL.is_file():
@@ -231,6 +233,15 @@ def perf_event_reason() -> tuple[str, str] | None:
                 "kernel.perf_event_paranoid=2', or run the container with --cap-add=CAP_PERFMON)"
             ),
         )
+    return None
+
+
+def perf_event_reason() -> tuple[str, str] | None:
+    """``(cause, message)`` when counting is blocked, else ``None`` (data, so it crosses a fork). Call in the counting
+    process: it arms events."""
+    closed = perf_event_closed()
+    if closed is not None or not osinfo.IS_LINUX:
+        return closed
     # An open gate is not a countable machine: a hypervisor may expose perf_event without a PMU.
     try:
         armable = available_events()
