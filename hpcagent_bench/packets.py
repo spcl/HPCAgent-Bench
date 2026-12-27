@@ -20,6 +20,7 @@ from hpcagent_agent.plugins import PACKET_AGENTS_ENV, PACKET_MCP_ENV
 
 from hpcagent_bench import config, paths, plugins
 from hpcagent_bench import study_tags as tags
+from hpcagent_bench.cluster.site_schema import SHELL_NAMES
 from hpcagent_bench.config_schema import RequestCapability
 from hpcagent_bench.cpf.cache import CACHE_ENV as CPF_CACHE_PLACEHOLDER
 from hpcagent_bench.skill_frontmatter import Applies, SkillFrontmatter, split_frontmatter
@@ -507,8 +508,11 @@ def print_packet_list() -> None:
 
 
 def packet_lines(resolved: Packet, allow: str | None, requests_allow: str | None) -> list[str]:
-    """The ``KEY=VALUE`` lines a launcher pins for ``resolved``, the record key last."""
+    """The ``KEY=VALUE`` lines a launcher pins for ``resolved``, the record key last. A key with a script's name and a
+    config key's gets both, else the staged env keeps the base experiment's value under the other one."""
+    config_names = {name: config.env_name(dotted) for dotted, name in SHELL_NAMES.items()}
     lines = [f"{key}={value}" for key, value in resolved.env]
+    lines += [f"{config_names[key]}={value}" for key, value in resolved.env if key in config_names]
     if resolved.tools:
         lines.append(f"{PACKET_TOOLS_ENV}={','.join(resolved.tools)}")
     if resolved.mcp:

@@ -6,7 +6,7 @@ experiment that wants multi names it; blind comes only from the ``no-score-tool`
 import pytest
 from hpcagent_agent import submission_mode
 
-from hpcagent_bench import packets
+from hpcagent_bench import config, packets, study_tags
 from tests.env_render import env_spec
 
 SPEC = env_spec.load_spec()
@@ -21,3 +21,19 @@ def test_an_experiment_names_a_mode_that_is_not_blind(experiment: str) -> None:
 def test_blind_is_the_no_score_tool_packet() -> None:
     env = dict(packets.resolve("no-score-tool", "c").env)
     assert submission_mode.current(env) is submission_mode.SubmissionMode.BLIND
+
+
+#: The packets that set a submission mode themselves.
+MODE_PACKETS = sorted(
+    key for key, packet in study_tags.registry().packet_defs.items() if submission_mode.KEY in packet.env
+)
+
+
+# Reproducer (never remove): a staged env held HPCAGENT_BENCH_AGENT_SUBMISSION_MODE=single beside
+# AGENT_SUBMISSION_MODE=icml-preview-on: the packet set the script's name and the base kept the config key's (packet_lines)
+@pytest.mark.parametrize("packet", MODE_PACKETS)
+def test_a_packets_mode_replaces_the_bases_under_both_names(packet: str) -> None:
+    lines = packets.packet_lines(packets.resolve(packet, "c"), None, None)
+    staged = env_spec.render("experiment:qwen38") | dict(line.split("=", 1) for line in lines)
+    for dotted, name in (("submission_mode", submission_mode.KEY), ("auto_submit", submission_mode.AUTO_SUBMIT_KEY)):
+        assert staged[config.env_name(f"agent.{dotted}")] == staged[name]
