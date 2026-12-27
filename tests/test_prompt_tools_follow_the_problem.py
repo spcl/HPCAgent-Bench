@@ -7,7 +7,7 @@ from collections.abc import Callable
 
 import pytest
 from hpcagent_agent import submission_mode
-from hpcagent_agent.driver import driver_prompt
+from hpcagent_agent.driver import driver_launch, driver_prompt, harnesses
 from hpcagent_agent.records import McpConfig
 from hpcagent_agent.tools import mcp_server
 
@@ -45,3 +45,30 @@ def test_one_driver_describes_each_problems_own_tools(
 def test_the_tools_refuse_an_environment_that_names_no_language() -> None:
     with pytest.raises(ValueError, match="LANGUAGE is unset"):
         mcp_server.describe({})
+
+
+@pytest.mark.parametrize("name", [harnesses.CLAUDE, *harnesses.runners()])
+def test_every_harness_starts_its_agent_with_the_problems_language(
+    name: str, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The tool command line of a shell harness and the runners' MCP servers inherit it: without it no tool starts."""
+    monkeypatch.setenv("LANGUAGE", "c")
+    problem = {"id": 0, "kernel": "gemm", "language": "hip", "task": "Optimize gemm."}
+    context = harnesses.Context(
+        harness=name,
+        workdir=tmp_path,
+        prompt="",
+        prompt_file=tmp_path / "prompt.txt",
+        mcp_config=tmp_path / "mcp.json",
+        cwd=tmp_path,
+        replica_root="http://n0:8000",
+        kernel="gemm",
+        language="hip",
+        tools=("submit",),
+        deadline=0.0,
+        marker=tmp_path / ".submission-spent",
+    )
+    started = driver_launch.harness_spec(name).env(
+        context, driver_prompt.agent_environment(problem, "http://j0:8800", 0, 0, 0)
+    )
+    assert started["LANGUAGE"] == "hip"
