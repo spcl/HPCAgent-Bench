@@ -42,6 +42,7 @@ __all__ = [
     "real",
     "remove",
     "seal",
+    "sealed",
     "stamp",
     "unsealed",
     "walked",
@@ -207,16 +208,21 @@ def seal(run_dir: pathlib.Path, *, writable: bool) -> None:
             path.chmod(mode | stat.S_IWUSR if writable else mode & ~WRITE_BITS)
 
 
+def sealed(run_dir: pathlib.Path) -> bool:
+    """Whether ``run_dir`` is the run directory of a job and :func:`seal` closed it."""
+    return (run_dir / run_layout.JUDGE_DIRNAME).is_dir() and not os.access(run_dir, os.W_OK)
+
+
 @contextlib.contextmanager
 def unsealed(run_dir: pathlib.Path) -> Iterator[None]:
     """Temporarily unseal a sealed run directory, resealing afterwards."""
-    sealed = (run_dir / run_layout.JUDGE_DIRNAME).is_dir() and not os.access(run_dir, os.W_OK)
-    if sealed:
+    reseal = sealed(run_dir)
+    if reseal:
         seal(run_dir, writable=True)
     try:
         yield
     finally:
-        if sealed and run_dir.exists():
+        if reseal and run_dir.exists():
             seal(run_dir, writable=False)
 
 

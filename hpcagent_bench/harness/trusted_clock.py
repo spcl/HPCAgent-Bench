@@ -42,6 +42,7 @@ __all__ = [
     "ClockPlan",
     "ClockServer",
     "ClockSummary",
+    "ClockUnavailable",
     "Exposed",
     "Hold",
     "Watched",
@@ -77,6 +78,10 @@ MACHINES = frozenset({"x86_64", "aarch64"})
 
 class ClockError(RuntimeError):
     """The handshake broke: a message out of order, malformed, or from another process."""
+
+
+class ClockUnavailable(ClockError):
+    """The handshake could not start, before the submission was loaded: this host's fault."""
 
 
 def supported() -> bool:
@@ -443,7 +448,7 @@ class ClockServer:
         except (OSError, ClockError) as exc:
             with contextlib.suppress(OSError):
                 self.parent.send(encode({"k": "refused", "why": str(exc)}))
-            raise ClockError(f"the trusted clock cannot run here: {exc}") from exc
+            raise ClockUnavailable(f"the trusted clock cannot run here: {exc}") from exc
         self.pid = sender
         self.relays = frozenset(ancestors(sender, root))
         self.parent.send(encode({"k": "armed"}))

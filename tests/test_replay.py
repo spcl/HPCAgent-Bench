@@ -16,7 +16,7 @@ from typing import Any
 import pytest
 from hpcagent_agent.driver import capture
 
-from hpcagent_bench import anticheat, config, spec
+from hpcagent_bench import anticheat, config, run_layout, spec
 from hpcagent_bench.categories import Language
 from hpcagent_bench.harness import (
     captures,
@@ -39,7 +39,7 @@ from hpcagent_bench.harness.optimizers import NoOpOptimizer
 from hpcagent_bench.harness.service_requests import from_config
 from hpcagent_bench.harness.study_rows import Choice, record
 from hpcagent_bench.harness.task import Task
-from hpcagent_bench.results import assignment_ledger, assignments
+from hpcagent_bench.results import assignment_ledger, assignments, data_guard
 from hpcagent_bench.stats import population
 from tests.rerun_stubs import NO_SANITIZER
 from tests.study_plans import arm, task
@@ -486,7 +486,7 @@ def test_a_captured_candidate_that_writes_its_scratch_is_given_some(study: Study
     opening = source.index("{", source.index(f"{KERNEL}_fp64(")) + 1
     scratch = "\n  for (int byte = 0; byte < 4096; ++byte) ((volatile unsigned char *)workspace)[byte] = 1;\n"
     bundle = add_captured(study, blobs, {f"{KERNEL}.c": source[:opening] + scratch + source[opening:]}, 1)
-    works, problems = replay_items.build_items(
+    works, problems, unused = replay_items.build_items(
         study.db, "final", replay_items.Bundles.CAPTURED, replay.GatePolicy(revision="p1"), ("block-1",), (blobs,), ()
     )
     assert problems == [] and [work.bundle_id for work in works] == [bundle]
@@ -547,7 +547,7 @@ def test_a_chosen_bundle_with_a_graded_submission_replays_that_grade(study: Stud
         conn.execute("UPDATE choices SET bundle_id = ?", (bundle,))
     policy = replay.GatePolicy(revision="p1")
 
-    works, problems = replay_items.build_items(
+    works, problems, unused = replay_items.build_items(
         study.db, "final", replay_items.Bundles.CHOSEN, policy, ("a", "b"), (), ()
     )
 
@@ -556,6 +556,82 @@ def test_a_chosen_bundle_with_a_graded_submission_replays_that_grade(study: Stud
         (study.grade_id, None, "a"),
         (study.grade_id, None, "b"),
     ]
+
+
+def test_a_measurement_with_a_settled_decision_is_not_listed_again(
+    study: Study, tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """After a commit of the judge the items are listed again: a settled one would be measured, and counted, twice."""
+    blobs = tmp_path / "blobs"
+    bundle = add_captured(study, blobs, {f"{KERNEL}.c": right_source() + "\n"}, 1)
+    with contextlib.closing(results_schema.open_db(study.db)) as conn, conn:
+        for block, decision in (("a", "validated"), ("b", "failed"), ("c", "unverified")):
+            record(
+                conn,
+                study_rows.Replay(
+                    replay_id=block,
+                    request_id=block,
+                    grade_id=study.grade_id,
+                    assignment_id=study.assignment,
+                    bundle_id=bundle,
+                    purpose="final",
+                    draw_set_id=study.draw_sets["final"],
+                    timing_block=block,
+                    policy_revision="p1",
+                    decision=decision,  # type: ignore[arg-type]
+                    reason="" if decision == "validated" else "a reason",
+                ),
+            )
+    gates, items = tmp_path / "gates.yaml", tmp_path / "items.jsonl"
+    listing = ["replay-items", "--db", str(study.db), "--purpose", "final", "--bundles", "captured"]
+    listing += ["--gates", str(gates), "--captures", str(blobs), "--out", str(items)]
+    listing += [word for block in "abcd" for word in ("--timing-block", block)]
+
+    listed = {}
+    for revision in ("p1", "p2"):
+        gates.write_text(f"revision: {revision}\n", encoding="utf-8")
+        assert grade_under.main(listing) == 0
+        listed[revision] = ([work.timing_block for work in replay.read_items(items)], capsys.readouterr().out)
+
+    assert listed["p1"][0] == ["c", "d"] and "2 already settled" in listed["p1"][1]
+    assert listed["p2"][0] == ["a", "b", "c", "d"] and "0 already settled" in listed["p2"][1]
+
+
+def test_a_bundle_whose_files_were_submitted_with_different_requests_is_named_not_guessed(
+    study: Study, tmp_path: pathlib.Path
+) -> None:
+    bundle = add_captured(study, tmp_path / "blobs", {f"{KERNEL}.c": right_source()}, 1)
+    with contextlib.closing(results_schema.open_db(study.db)) as conn, conn:
+        conn.execute("UPDATE captures SET boundary = 'submit', turn = NULL")
+        second = {**study.query(f"SELECT * FROM grades WHERE id = {study.grade_id}")[0], "workspace_bytes": "4096"}
+        del second["id"]
+        second["ts_ms"] += 1
+        again = results_db.insert(conn, "grades", second)
+        results_db.store_source(conn, again, "host", "c", right_source())
+
+    works, problems, unused = replay_items.build_items(
+        study.db, "final", replay_items.Bundles.CAPTURED, replay.GatePolicy(revision="p1"), ("a",), (), ()
+    )
+
+    assert works == []
+    assert problems == [f"{study.assignment} {bundle}: its files were submitted with different build requests"]
+
+
+def test_a_replay_into_a_sealed_run_directory_is_refused_before_any_grade(
+    study: Study, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The first worker to finish sealed the folder again, and its siblings died at their next write."""
+    run_dir = study.db.parent
+    (run_dir / run_layout.JUDGE_DIRNAME).mkdir()
+    items = tmp_path / "items.jsonl"
+    items.write_text(study.work().model_dump_json() + "\n", encoding="utf-8")
+    monkeypatch.setattr(replay, "run", no_grading)
+    data_guard.seal(run_dir, writable=False)
+    try:
+        assert grade_under.main(["replay", "--items", str(items), "--state", str(study.state)]) == 1
+        assert f"data_guard unseal {run_dir}" in capsys.readouterr().err
+    finally:
+        data_guard.seal(run_dir, writable=True)
 
 
 def test_a_worker_waits_for_another_that_holds_the_study_db_at_its_first_open(tmp_path: pathlib.Path) -> None:
