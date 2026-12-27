@@ -31,12 +31,14 @@ import fnmatch
 import multiprocessing
 import os
 import pathlib
+import re
 import shutil
 import sqlite3
 import stat
 import sys
 import tarfile
 from collections.abc import Callable, Iterable, Iterator, Sequence
+from typing import NamedTuple
 
 from hpcagent_agent.coded import Coded
 from hpcagent_agent.driver.driver_env import MCP_SERVER_NAME
@@ -82,6 +84,7 @@ __all__ = [
     "Need",
     "Plan",
     "Root",
+    "Survey",
     "Worker",
     "archive",
     "archive_damage",
@@ -124,6 +127,7 @@ __all__ = [
     "secret",
     "skipped_dir",
     "stranded",
+    "surveyed",
     "uncopied",
     "verify",
     "walk",
@@ -191,6 +195,9 @@ SECRET_GLOBS = (
     "*.pem",
     "*.key",
 )
+
+#: The end of a tar's name.
+TAR_NAME = re.compile(r"\.(tar(\.\w+)?|tgz|tzst)$")
 
 SUMS = "SHA256SUMS"
 SOURCES = "SOURCES.tsv"
@@ -906,6 +913,31 @@ def listed_roots(out: pathlib.Path) -> list[tuple[Root, pathlib.Path]]:
     return [(Root(kind=DataSource.parse(kind), path=pathlib.Path(path)), out / dest) for kind, dest, path in lines]
 
 
+class Survey(NamedTuple):
+    """What a root holds besides what a copy takes, that its removal has to ask about."""
+
+    #: The run directories in the root.
+    runs: list[pathlib.Path]
+    #: The tars outside them, and in one any but its own workspaces.tar.
+    tars: list[pathlib.Path]
+
+
+def surveyed(root: pathlib.Path) -> Survey:
+    """The :class:`Survey` of ``root``: a tar has the name of one, or an ``archives.jsonl`` beside it names it."""
+    found = Survey([], [])
+    for directory, dirs, files in data_guard.walked(root):
+        indexed = {entry.archive for entry in run_identity.read_index(directory)}
+        found.tars.extend(
+            directory / name
+            for name in sorted(files)
+            if name != WORKSPACES_ARCHIVE and (name in indexed or TAR_NAME.search(name))
+        )
+        if run_identity.is_run(directory) or is_job(directory):
+            found.runs.append(directory)
+            dirs.clear()
+    return found
+
+
 def uncopied(out: pathlib.Path, *, threads: int = 8) -> list[str]:
     """What removing the roots of ``out`` would lose, checked against the roots as they are now: a file collect takes
     that the copy lacks or holds other bytes of, an episode archive the copy lacks, whatever the kind of its root, or
@@ -913,7 +945,8 @@ def uncopied(out: pathlib.Path, *, threads: int = 8) -> list[str]:
     root gives now (a transcript that went on growing), an episode of a harness without an extractor in a copy of
     extracts, a row of a results DB its copy lacks or holds other values of (:func:`results_rewrite.held_rows`: an
     episode's ingest or a canon row after the copy is as much a loss as a grade), a copy of one that no longer
-    opens, a file a grade needs (:func:`graded`) that the copy does not hold with its sha256."""
+    opens, a file a grade needs (:func:`graded`) that the copy does not hold with its sha256, a tar (:func:`surveyed`),
+    which no copy holds and which may be the only copy of an earlier run."""
     listed = listed_roots(out)
     full = full_copy(out)
     homes = [(data_guard.real(root.path), dest) for root, dest in listed]
@@ -921,6 +954,7 @@ def uncopied(out: pathlib.Path, *, threads: int = 8) -> list[str]:
     for root, dest in listed:
         planned = plan(root, full=full, threads=threads)
         problems += planned.refused
+        problems += [f"{tar}: a tar is not collected; move it out of the root" for tar in surveyed(root.path).tars]
         if root.kind is not DataSource.RUNS:
             problems += [
                 f"{folder}: a {root.kind.text} root's episode archives are not collected"
@@ -972,7 +1006,7 @@ def uncopied(out: pathlib.Path, *, threads: int = 8) -> list[str]:
 
 def remove_sources(out: pathlib.Path, *, threads: int = 8) -> list[pathlib.Path]:
     """Remove the roots ``out`` was collected from, whole (:func:`data_guard.remove`), and return them. Only for a copy that passed :func:`verify` and is archived (:func:`archive_problems`);
-    refused (SystemExit) while :func:`uncopied` finds anything, and for a protected root itself (collect and remove its
+    refused (SystemExit) while :func:`uncopied` finds anything, while Slurm still lists a job of a run in them, and for a protected root itself (collect and remove its
     runs one by one)."""
     roots = [root.path for root, _ in listed_roots(out)]
     protected = set(data_guard.protected_roots())
@@ -980,6 +1014,10 @@ def remove_sources(out: pathlib.Path, *, threads: int = 8) -> list[pathlib.Path]
         raise SystemExit(f"{', '.join(map(str, refused))}: a protected root itself is not removed")
     if problems := uncopied(out, threads=threads):
         raise SystemExit("nothing removed:\n" + "\n".join(problems))
+    from hpcagent_bench.harness import artifacts  # Lazy: artifacts imports this module.
+
+    if running := [run for root in roots for run in surveyed(root).runs if artifacts.job_running(run)]:
+        raise SystemExit("nothing removed: the Slurm job of a run is still in squeue:\n" + "\n".join(map(str, running)))
     if held := open_files_under(roots):
         # A writer still running (on NFS its open file also blocks the removal half-way).
         raise SystemExit("nothing removed: a process holds files of the roots open:\n" + "\n".join(held))
