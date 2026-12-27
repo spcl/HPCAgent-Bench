@@ -98,6 +98,8 @@ from hpcagent_agent.driver.driver_records import (
     AttemptCause,
     CrashRelaunch,
     SpanMark,
+    Then,
+    after_leg,
     allocate_agent_folder,
     append_attempt,
     attempt_cause,
@@ -389,26 +391,18 @@ def run_agent(
                 process = start_runner(command, agent_dir, environment, log, cpus, memory_bytes)
             stopped = SpanMark.now()
             if process is None:
-                cut = JOB_CANCELLED.is_set()
-            if process is None and crash_attempts == 1:
-                # The agent never ran: the episode is not run, and `owed` reruns it in a new job while the cap allows.
-                returncode, attempt_crashed, relaunching = RC_MCP_UNAVAILABLE, False, False
-                capped_out = infra_before + 1 >= crash_attempt_limit()
-                cause = AttemptCause.RELAUNCH_LIMIT if capped_out else AttemptCause.INFRA
-            elif process is None:
-                # A later attempt of an episode that ran: an infrastructure failure like any other, bounded by the
-                # attempt limit and the clock. The episode keeps the returncode its last run ended on.
-                log.write("agent_driver: this attempt's MCP did not connect: an infrastructure failure\n")
-                spent = deadline and time.monotonic() >= deadline
-                attempt_crashed = True
-                cause = (
-                    AttemptCause.LIMIT
-                    if spent
-                    else AttemptCause.RELAUNCH_LIMIT
-                    if infra_before + crash_attempts >= crash_attempt_limit()
-                    else AttemptCause.INFRA
+                # A first attempt: the episode is not run, and `owed` reruns it in a new job while the cap allows. A
+                # later one is an infrastructure failure like any other: the episode keeps its last run's returncode.
+                attempt_crashed = crash_attempts > 1
+                if attempt_crashed:
+                    log.write("agent_driver: this attempt's MCP did not connect: an infrastructure failure\n")
+                cause, unused_step = after_leg(
+                    AttemptCause.INFRA,
+                    out_of_clock=attempt_crashed and out_of_time(deadline),
+                    last_attempt=infra_before + crash_attempts >= crash_attempt_limit(),
                 )
-                relaunching = cause is AttemptCause.INFRA
+                cut = JOB_CANCELLED.is_set()
+                relaunching = attempt_crashed and cause is AttemptCause.INFRA
             else:
                 while True:
                     # Per leg: an ended leg's verdict, or a watcher of it still asleep, is not this leg's.
@@ -433,49 +427,34 @@ def run_agent(
                     for watcher in watchers:
                         watcher.join(timeout=TOKEN_POLL_SECONDS * 4)
                     returncode = watched_returncode(returncode, state, marker, log, max_tokens, dead_stream_threshold)
-                    spent = deadline and time.monotonic() >= deadline
                     closing = harness.closing(workdir)
                     attempt_crashed = closing_crashed(returncode, closing)
-                    if attempt_crashed and spent_its_submission(workdir):
+                    submitted = spent_its_submission(workdir)
+                    if attempt_crashed and submitted:
                         # It submitted and died inside one watcher poll: treat it as submitted, never relaunch.
                         log.write(
                             "\nagent_driver: ended after its single submission (exited before the watcher saw it)\n"
                         )
                         returncode, attempt_crashed = RC_SUBMITTED, False
                     cause = attempt_cause(returncode, closing)
-                    # A reply cut at the reply cap is an ordinary event of the conversation: the session continues in
-                    # place with the standard continuation, as often as it happens, bounded by the limits alone.
                     capped = cause is AttemptCause.AGENT and returncode != RC_SUBMITTED and closing.output_cap
-                    cut = bool(
-                        JOB_CANCELLED.is_set()
-                        and not spent
-                        and not spent_its_submission(workdir)
-                        and (attempt_crashed or capped or cancelled_by_the_job(returncode, closing.recorded))
+                    cause, step = after_leg(
+                        cause,
+                        job_stopped=JOB_CANCELLED.is_set()
+                        and not submitted
+                        and (attempt_crashed or capped or cancelled_by_the_job(returncode, closing.recorded)),
+                        out_of_clock=out_of_time(deadline),
+                        last_attempt=infra_before + crash_attempts >= crash_attempt_limit(),
+                        throttled=closing.throttled,
+                        capped=capped,
+                        resume=crash_relaunch() is CrashRelaunch.RESUME,
                     )
-                    if cut:
-                        break
-                    # Throttling never ends an episode: it waits, then resumes like a reply-cap continuation.
-                    held_back = bool(attempt_crashed and not spent and closing.throttled)
-                    exhausted = (
-                        attempt_crashed
-                        and not held_back
-                        and infra_before + crash_attempts >= crash_attempt_limit()
-                        and not spent
-                    )
-                    if exhausted:
-                        cause = AttemptCause.RELAUNCH_LIMIT
-                    if attempt_crashed and spent:
-                        # Infrastructure ended it with the wall clock already run out: the limit stopped it
-                        # (counted, unsolved, never rerun on a fresh clock).
-                        cause = AttemptCause.LIMIT
-                    # A crash resumes its own session in this workspace and log, so its tokens keep counting.
-                    resuming = (
-                        attempt_crashed and crash_relaunch() is CrashRelaunch.RESUME and not exhausted and not spent
-                    )
-                    session = harness.resume_point(workdir) if resuming or held_back or (capped and not spent) else ""
+                    cut = step is Then.CUT
+                    # Resumed in this workspace and log, so its tokens keep counting.
+                    session = "" if step in (Then.END, Then.CUT) else harness.resume_point(workdir)
                     if not session:
                         break
-                    if held_back:
+                    if step is Then.WAIT:
                         # Throttled after progress: the service admitted requests again, so the wait restarts.
                         throttle_streak = 0 if closing.turns > 0 else throttle_streak
                         waited = throttle_wait(throttle_streak)
@@ -498,13 +477,14 @@ def run_agent(
                     (workdir / harnesses.END_FILE).unlink(missing_ok=True)
                     log.flush()
                     before = log_path.stat().st_size
-                    next_attempt = ledger_offset + (crash_attempts if capped or held_back else crash_attempts + 1)
-                    if capped:
+                    next_attempt = ledger_offset + crash_attempts + (step is Then.RESUME)
+                    if step is Then.CONTINUE:
                         log.write(f"\nagent_driver: a reply cut at the reply cap; continuing {session}\n")
                     else:
                         log.write(f"\nagent_driver: agent crashed (rc={returncode}); resuming from {session}\n")
                     since = mark_resume(log, log_path, tokens_path, workdir, session, returncode, next_attempt)
-                    leg = harness.resume(context, session, REPLY_CAP_CONTINUE_PROMPT if capped else CRASH_RESUME_PROMPT)
+                    message = REPLY_CAP_CONTINUE_PROMPT if step is Then.CONTINUE else CRASH_RESUME_PROMPT
+                    leg = harness.resume(context, session, message)
                     leg_started = SpanMark.now()
                     if observer is not None:
                         observer.enter(agent_dir, next_attempt)
@@ -523,8 +503,8 @@ def run_agent(
                         resumed_turns -= leg_turns
                         cut = JOB_CANCELLED.is_set()
                         break
-                    if capped or held_back:
-                        reply_cap_continuations += int(capped)
+                    if step is not Then.RESUME:
+                        reply_cap_continuations += step is Then.CONTINUE
                         continue
                     append_attempt(
                         attempts_path,
@@ -543,14 +523,12 @@ def run_agent(
                     resume_of = ledger_offset + crash_attempts
                     started = leg_started
                     crash_attempts += 1
-                relaunching = bool(
-                    attempt_crashed and cause is AttemptCause.INFRA and not spent and not restored and not cut
-                )
+                relaunching = cause is AttemptCause.INFRA and not restored and not cut
                 note_relaunch(
                     log,
                     returncode,
                     infra_before + crash_attempts,
-                    out_of_clock=bool(spent and attempt_crashed),
+                    out_of_clock=attempt_crashed and cause is AttemptCause.LIMIT,
                     relaunching=relaunching,
                 )
             if cut:
@@ -660,6 +638,11 @@ def run_agent(
         flush=True,
     )
     return returncode
+
+
+def out_of_time(deadline: float) -> bool:
+    """Whether the monotonic ``deadline`` has passed; 0 is none."""
+    return bool(deadline) and time.monotonic() >= deadline
 
 
 #: The child's argv flag: ``agent_driver.py --fused-problem <problem index> <worker index> <agents>``.

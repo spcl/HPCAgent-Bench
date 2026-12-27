@@ -586,6 +586,32 @@ def test_attempt_cause_names_every_end_the_driver_tells_apart() -> None:
     assert cause.INFRA.text == token_cost.VOID_CAUSE
 
 
+@pytest.mark.parametrize(
+    ("cause", "facts", "recorded", "then"),
+    [
+        ("INFRA", {"resume"}, "INFRA", "RESUME"),
+        ("INFRA", set(), "INFRA", "END"),
+        ("INFRA", {"resume", "last_attempt"}, "RELAUNCH_LIMIT", "END"),
+        ("INFRA", {"resume", "last_attempt", "throttled"}, "INFRA", "WAIT"),
+        ("INFRA", {"throttled"}, "INFRA", "WAIT"),
+        ("INFRA", {"resume", "last_attempt", "throttled", "out_of_clock"}, "LIMIT", "END"),
+        ("INFRA", {"resume", "last_attempt", "throttled", "job_stopped"}, "INFRA", "CUT"),
+        ("INFRA", {"resume", "job_stopped", "out_of_clock"}, "LIMIT", "END"),
+        ("AGENT", {"resume"}, "AGENT", "END"),
+        ("AGENT", {"job_stopped"}, "AGENT", "CUT"),
+        ("AGENT", {"capped", "last_attempt"}, "AGENT", "CONTINUE"),
+        ("AGENT", {"capped", "out_of_clock"}, "AGENT", "END"),
+        ("AGENT", {"capped", "job_stopped"}, "AGENT", "CUT"),
+        ("LIMIT", {"resume", "out_of_clock", "job_stopped"}, "LIMIT", "END"),
+        ("LIMIT", {"resume"}, "LIMIT", "END"),
+    ],
+)
+def test_what_follows_a_leg(cause: str, facts: set[str], recorded: str, then: str) -> None:
+    causes = driver_records.AttemptCause
+    given = {"out_of_clock": False, "last_attempt": False, **dict.fromkeys(facts, True)}
+    assert driver_records.after_leg(causes[cause], **given) == (causes[recorded], driver_records.Then[then])
+
+
 def test_an_infra_crash_with_nothing_to_resume_is_relaunched_fresh_and_its_tokens_are_void(
     tmp_path: pathlib.Path,
 ) -> None:
