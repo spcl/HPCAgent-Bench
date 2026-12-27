@@ -1159,6 +1159,21 @@ def test_a_repair_resumes_an_episode_its_jobs_time_limit_cut_off_before_its_reco
     assert [(line.launch_mode, line.spent_seconds) for line in problems] == [("resume", 109)]
 
 
+# Reproducer (never remove): the time of an episode that a node failure left without a record was taken from its files, the hours
+# it had waited for its service included, so it was resumed with too little time or refused (owed.cut_episodes)
+def test_a_repair_of_an_episode_without_a_record_leaves_out_what_its_service_kept(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    no_site_limits(monkeypatch)
+    job, argv = extension(tmp_path, TAG_KERNELS[:1])
+    cut_episode(job, 0, 18_040)
+    stamp = job / "agents" / "node-0" / "problem-0-worker-0" / "episode.json"
+    stamp.write_text('{"start_ms": 1000000, "start_source_hash": null, "service_seconds": 18000.0}\n')
+    assert owed.main([*argv, "--class", "infra"]) == 0
+    problems = read_lines(tmp_path / "repo" / "experiments" / "problems-exp-owed-exp-infra.jsonl")
+    assert [(line.launch_mode, line.spent_seconds) for line in problems] == [("resume", 40)]
+
+
 def test_a_repair_may_start_fresh_and_a_task_never_resumes_nor_an_extension_restart(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

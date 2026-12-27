@@ -1176,7 +1176,7 @@ def test_a_dead_server_of_the_job_is_infrastructure_which_the_attempts_bound(
 def test_a_single_key_that_refuses_one_episode_stays_in_use(
     tmp_path: pathlib.Path, refusals: int, launched: int
 ) -> None:
-    """The episode asks again after each rest, and the third refusal in a row ends it alone, as owed."""
+    """The episode asks again after each rest, and the third refusal in a row ends it alone."""
     slots, launches = service_keys(tmp_path, "K0"), list[dict[str, str]]()
     spawn = service_spawner([refused_leg("API Error: 401 unknown key")] * refusals, launches)
     run_agent(tmp_path, spawn, HOSTED_ENV, slots=slots, overrides={"REFUSED_REST_S": 0.05})
@@ -1184,8 +1184,52 @@ def test_a_single_key_that_refuses_one_episode_stays_in_use(
     assert not slots.refused(0)
     log = (tmp_path / capture.WORKDIR / "claude.log").read_text()
     assert ("the service refused 3 requests of the episode in a row" in log) is (refusals == 3)
-    if refusals == 3:
-        assert owed_class(tmp_path) is owed_classes.OwedClass.INFRA
+
+
+# Reproducer (never remove): an episode whose session the service always refuses ended like one the job cancelled, which spends
+# no attempt: `owed` listed it for ever, and each rerun cost a job (agent_driver.run_agent)
+@pytest.mark.parametrize(("lost_before", "cause"), [(0, "infra"), (2, "infra"), (3, "relaunch_limit")])
+def test_a_session_the_service_always_refuses_uses_up_its_attempts(
+    tmp_path: pathlib.Path, lost_before: int, cause: str
+) -> None:
+    """One attempt per launch. What it scored so far is submitted only when no launch goes on with it."""
+    promoted: list[str] = []
+
+    def promote(episode_id: str, *unused: object, **named: object) -> str:
+        promoted.append(episode_id)
+        return ""
+
+    spawn = service_spawner([refused_leg("API Error: 403 content refused")] * 9, [])
+    changed: dict[str, object] = {"REFUSED_REST_S": 0.01, "promote_at_agent_exit": promote}
+    slots = service_keys(tmp_path, "K0")
+    run_agent(tmp_path, spawn, HOSTED_ENV, slots=slots, overrides=changed, infra_attempts=lost_before)
+    workdir = tmp_path / capture.WORKDIR
+    record = EpisodeRecord.model_validate_json((workdir / "tokens.json").read_bytes())
+    assert (record.cause, record.returncode) == (cause, driver_records.RC_API_TIMEOUT)
+    assert not (workdir / driver_records.CANCELLED_MARKER).exists()
+    assert (record.infra_attempts or 0) + owed_classes.record_attempts(record) == lost_before + 1
+    owed = owed_classes.episode_class(record.cause, record.returncode, cancelled=False)
+    assert owed is (owed_classes.OwedClass.INFRA if cause == "infra" else None)
+    assert len(promoted) == int(cause == "relaunch_limit")
+
+
+# Reproducer (never remove): with three keys an outage of the service's accounts refused an episode three times within
+# seconds, which ended it, where the same episode on one key waited the outage out (ServiceWait.moved)
+def test_two_keys_that_refuse_in_a_row_are_followed_by_a_wait(tmp_path: pathlib.Path) -> None:
+    launches, started = list[dict[str, str]](), list[float]()
+    recorded = service_spawner([refused_leg("API Error: 401 no access")] * 2, launches)
+
+    def spawn(*args: object, **named: object) -> object:
+        started.append(time.monotonic())
+        return recorded(*args, **named)
+
+    env = (*HOSTED_ENV, ("VLLM_REPLICA_URLS", ",".join(f"http://127.0.0.1:{4000 + slot}/v1" for slot in range(3))))
+    slots = service_keys(tmp_path, "K0", "K1", "K2")
+    run_agent(tmp_path, spawn, env, slots=slots, overrides={"REFUSED_REST_S": 1.0})
+    record = EpisodeRecord.model_validate_json((tmp_path / capture.WORKDIR / "tokens.json").read_bytes())
+    assert (record.cause, record.returncode) == ("agent", 0)
+    assert record.inference_key.startswith("K0,K1"), "the first refusal alone costs no wait"
+    assert started[2] - started[1] >= 1.0
 
 
 def test_a_single_key_that_refuses_two_episodes_ends_them_as_owed(tmp_path: pathlib.Path) -> None:
@@ -1280,6 +1324,8 @@ def test_an_outage_longer_than_the_agents_clock_costs_it_no_time(
     record = EpisodeRecord.model_validate_json((tmp_path / capture.WORKDIR / "tokens.json").read_bytes())
     assert (len(launches), record.cause, record.returncode) == (9, "agent", 0)
     assert record.throttled_seconds == pytest.approx(8 * GIVEN_UP_S, abs=60)
+    stamp = http_json.read_episode_stamp(tmp_path / capture.WORKDIR / http_json.EPISODE_FILE)
+    assert stamp.service_seconds == record.throttled_seconds, "`owed` times an episode without a record by it"
     assert record.spent_seconds == pytest.approx(600, abs=60)
 
 
@@ -1347,6 +1393,9 @@ def test_a_request_the_service_never_answered_is_dated_from_the_tool_result_it_c
         pytest.param([API_RETRY, *turn("msg_a2", 1200, None)], "service", 1, id="service_answering"),
         pytest.param([], "service", 1, id="request_just_sent"),
         pytest.param([API_RETRY], "", 1, id="own_server_down"),
+        # Reproducer (never remove): no time was given back, yet the end was recorded as rc 127, so `owed collect --class
+        # extend` did not find the episode (service_wait.ended_by)
+        pytest.param(['{"type":"user"}', API_RETRY], "service", 1, id="request_without_a_date"),
     ],
 )
 def test_a_clock_that_runs_out_while_a_hosted_service_is_down_ends_no_episode(
@@ -1366,6 +1415,52 @@ def test_a_clock_that_runs_out_while_a_hosted_service_is_down_ends_no_episode(
         return
     assert (record.cause, record.returncode) == ("agent", 0)
     assert record.throttled_seconds == pytest.approx(600, abs=60)
+
+
+# Reproducer (never remove): of two tools called at once one returned and the other hung. The result of the first dated a
+# request that was never sent, so the hours of the second were given back as the service's (driver_launch.asked_at)
+@pytest.mark.parametrize(("returned", "given_back"), [(("a",), 0.0), (("a", "b"), 6300.0)])
+def test_a_tool_that_hangs_beside_one_that_returned_is_no_silence_of_the_service(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, returned: tuple[str, ...], given_back: float
+) -> None:
+    """The agent is stopped 6300 s after the last tool result, since it wrote nothing more."""
+    ahead, launches = ahead_clock(monkeypatch), list[dict[str, str]]()
+    calls = [{"type": "tool_use", "id": name, "name": "Bash", "input": {}} for name in ("a", "b")]
+    results = [{"type": "tool_result", "tool_use_id": name, "content": "ok"} for name in returned]
+    answer = {"type": "assistant", "message": {"id": "msg_a1", "content": calls}}
+    leg = [
+        init_line(),
+        json.dumps(answer),
+        json.dumps(json.loads(tool_result(600)) | {"message": {"content": results}}),
+    ]
+
+    def silent(*args: object) -> list[threading.Thread]:
+        state = args[-1]
+        assert isinstance(state, dict)
+        state["silent"] = len(launches) == 1
+        return []
+
+    spawn = timed_legs([(leg, 6900.0)], ahead, launches)
+    slots = service_keys(tmp_path, "K0")
+    run_agent(tmp_path, spawn, HOSTED_ENV, start_watchers=silent, throttle_waits=(0.01, 0.01), slots=slots)
+    record = EpisodeRecord.model_validate_json((tmp_path / capture.WORKDIR / "tokens.json").read_bytes())
+    assert (len(launches), record.cause) == (2, "agent")
+    assert record.throttled_seconds == pytest.approx(given_back, abs=60)
+
+
+# Reproducer (never remove): after one failed request, a leg too short for a first token was taken for the next outage. Its time
+# was given back and its healthy key rested, over and over for six hours, where the clock had run out (service_wait.ended_by)
+def test_a_clock_that_runs_out_before_the_first_token_after_an_outage_is_the_limit(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+) -> None:
+    ahead, launches = ahead_clock(monkeypatch), list[dict[str, str]]()
+    refusal = result("API Error: Request rejected (429) · slow down", is_error=True, turns=2)
+    failed = [init_line(), *turn("msg_a1", 1000, 100), tool_result(3500), refusal]
+    env = (*HOSTED_ENV, ("AGENT_TIMEOUT_SECONDS", "3600"))
+    spawn = timed_legs([(failed, 3510.0), ([init_line()], 600.0)], ahead, launches)
+    run_agent(tmp_path, spawn, env, throttle_waits=(0.01, 0.01), slots=service_keys(tmp_path, "K0"))
+    record = EpisodeRecord.model_validate_json((tmp_path / capture.WORKDIR / "tokens.json").read_bytes())
+    assert (len(launches), record.cause, record.returncode) == (2, "limit", driver_records.RC_TIMEOUT)
 
 
 def owed_class(tmp_path: pathlib.Path) -> owed_classes.OwedClass | None:
@@ -1444,6 +1539,27 @@ def test_an_agent_the_job_stopped_ends_once_and_stays_owed(
     assert (record.cause, record.returncode) == ("infra", driver_records.RC_JOB_STOPPED)
     assert [line.cause for line in token_cost.attempt_ledger(workdir)] == ["infra"]
     assert owed_classes.episode_class(record.cause, record.returncode, cancelled=True) is owed_classes.OwedClass.INFRA
+
+
+# Reproducer (never remove): an agent the job stopped in an outage was charged the request the service had not answered, and the
+# launch that continues it got that much less time (service_wait.ended_by)
+def test_the_jobs_stop_in_an_outage_leaves_the_open_request_off_the_clock(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+) -> None:
+    ahead, launches = ahead_clock(monkeypatch), list[dict[str, str]]()
+    leg = [init_line(), *turn("msg_a1", 1000, 100), tool_result(600), API_RETRY]
+
+    def stopping(*unused: object) -> list[threading.Thread]:
+        job_stop().set()
+        return []
+
+    spawn = timed_legs([(leg, 600 + GIVEN_UP_S)], ahead, launches)
+    run_agent(tmp_path, spawn, HOSTED_ENV, start_watchers=stopping, slots=service_keys(tmp_path, "K0"))
+    workdir = tmp_path / capture.WORKDIR
+    record = EpisodeRecord.model_validate_json((workdir / "tokens.json").read_bytes())
+    assert (len(launches), record.cause, record.returncode) == (1, "infra", driver_records.RC_JOB_STOPPED)
+    assert (workdir / driver_records.CANCELLED_MARKER).is_file()
+    assert record.spent_seconds == pytest.approx(600, abs=60)
 
 
 def test_the_jobs_stop_ends_a_throttle_wait(tmp_path: pathlib.Path) -> None:

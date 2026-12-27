@@ -89,6 +89,7 @@ from hpcagent_agent.driver.driver_records import (
     JOB_CANCELLED,
     KNOWLEDGE_USAGE_NAME,
     RC_AGENT_FAULT,
+    RC_API_TIMEOUT,
     RC_JOB_STOPPED,
     RC_MCP_UNAVAILABLE,
     RC_NOT_STARTED,
@@ -116,6 +117,7 @@ from hpcagent_agent.driver.driver_records import (
     restored_episode,
     spent_seconds,
     stamp_promoted_leg,
+    stamp_service_seconds,
     transcript_total_tokens,
     watch_for_job_cancellation,
     write_cost_record,
@@ -136,7 +138,7 @@ from hpcagent_agent.driver.driver_sandbox import (
     worker_home,
     worker_services,
 )
-from hpcagent_agent.driver.service_wait import ServiceWait, held_back_by
+from hpcagent_agent.driver.service_wait import REFUSALS_LIMIT, ServiceWait, ended_by, held_back_by
 from hpcagent_agent.driver.token_cost import ATTEMPTS_NAME
 from hpcagent_agent.tools import http_json
 
@@ -461,7 +463,7 @@ def run_agent(
                         watcher.join(timeout=TOKEN_POLL_SECONDS * 4)
                     returncode = watched_returncode(returncode, state, marker, log, max_tokens, dead_stream_threshold)
                     closing = harness.closing(workdir)
-                    returncode = service.ended_by(returncode, closing)
+                    returncode = ended_by(returncode, closing)
                     attempt_crashed = closing_crashed(returncode, closing)
                     if attempt_crashed and spent_its_submission(workdir):
                         # It submitted and died inside one watcher poll: treat it as submitted, never relaunch.
@@ -474,6 +476,7 @@ def run_agent(
                     held_back = held_back_by(returncode, closing) if attempt_crashed else ""
                     if held_back:
                         service.charge(closing, leg_started)
+                        stamp_service_seconds(workdir, service.seconds)
                         deadline = clock_end + service.seconds if timeout_s else 0.0
                     spent = deadline and time.monotonic() >= deadline
                     cause = attempt_cause(returncode, closing)
@@ -504,6 +507,7 @@ def run_agent(
                         cause = AttemptCause.LIMIT
                     if held_back:
                         stopped_by = service.wait(closing, leg_started, held_back, log)
+                        stamp_service_seconds(workdir, service.seconds)
                         if stopped_by:
                             cut, cut_by = True, stopped_by
                             break
@@ -591,6 +595,11 @@ def run_agent(
                 log.write(f"\nagent_driver: {cut_by}; the episode is not continued here\n")
                 returncode, attempt_crashed, relaunching = RC_JOB_STOPPED, True, False
                 cause = AttemptCause.INFRA
+                if service.refusals >= REFUSALS_LIMIT:
+                    # Its session may hold what the service refuses, in every later launch too: this end costs an attempt.
+                    returncode = RC_API_TIMEOUT
+                    if infra_before + crash_attempts - uncharged >= crash_attempt_limit():
+                        cause = AttemptCause.RELAUNCH_LIMIT
         # The ledger line goes down with the log closed, so the next reader of the directory finds it.
         append_attempt(
             attempts_path,
@@ -630,7 +639,9 @@ def run_agent(
     spent_submission = spent_its_submission(workdir)
     reason = ended_reason(returncode, timeout_s, max_tokens, state)
     # The JOB ended this attempt: no harvest, and the task is marked so the analysis can drop it whole.
-    cancelled = cut or (not spent_submission and cancelled_by_the_job(returncode, closing.recorded))
+    cancelled = (cut and returncode == RC_JOB_STOPPED) or (
+        not spent_submission and cancelled_by_the_job(returncode, closing.recorded)
+    )
     if cancelled:
         mark_cancelled(workdir, returncode)
         reason += " cancelled=job"
@@ -676,8 +687,8 @@ def run_agent(
     reason += counter_notes(turns, mcp_attempts, crash_attempts, subtype)
     reason += f" reply_cap_continuations={reply_cap_continuations}" if reply_cap_continuations != 0 else ""
     # Promote at AGENT teardown (one candidate, judge still up), never over a submission the agent made; the end
-    # reason and cause above stay the episode's.
-    if not spent_submission and not cancelled:
+    # reason and cause above stay the episode's. One that `owed` continues has not made its choice yet.
+    if not spent_submission and not cancelled and not (cut and cause is AttemptCause.INFRA):
         promoted = promote_at_agent_exit(
             episode_id,
             judge_url,

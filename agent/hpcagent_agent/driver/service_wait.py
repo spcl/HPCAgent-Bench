@@ -12,7 +12,13 @@ from typing import TextIO
 
 from hpcagent_agent.driver import key_slots
 from hpcagent_agent.driver.driver_launch import throttle_wait
-from hpcagent_agent.driver.driver_records import JOB_CANCELLED, RC_API_TIMEOUT, RC_TIMEOUT, SpanMark
+from hpcagent_agent.driver.driver_records import (
+    JOB_CANCELLED,
+    RC_API_TIMEOUT,
+    RC_TIMEOUT,
+    SpanMark,
+    cancelled_by_the_job,
+)
 from hpcagent_agent.driver.harnesses import Closing
 
 __all__ = [
@@ -21,6 +27,7 @@ __all__ = [
     "SERVICE_WAIT_LIMIT_S",
     "ServiceWait",
     "answered",
+    "ended_by",
     "held_back_by",
     "unanswered_seconds",
 ]
@@ -30,8 +37,8 @@ __all__ = [
 SERVICE_WAIT_LIMIT_S = 6 * 3600.0
 #: How long a key rests that refused a request.
 REFUSED_REST_S = 300.0
-#: Requests refused in a row, by whatever keys, after which an episode ends as lost: what they hold may be what the service
-#: refuses, and the other episodes keep their keys.
+#: Requests refused in a row, by whatever keys, after which an episode ends as lost, one attempt spent: what they hold may
+#: be what the service refuses, and the other episodes keep their keys.
 REFUSALS_LIMIT = 3
 
 
@@ -49,6 +56,15 @@ def held_back_by(returncode: int, closing: Closing) -> str:
     if (closing.api_timeout or returncode == RC_API_TIMEOUT) and on_hosted_service():
         return "the service failed or was unreachable"
     return ""
+
+
+def ended_by(returncode: int, closing: Closing) -> int:
+    """``returncode``, with an agent that its clock or the job stopped while the CLI was retrying a request of a hosted
+    service as the service's end, which gives the time of that request back. Silence alone proves no outage: a long
+    prompt takes minutes to its first token. A request without a date gives no time back, so the clock stays the end."""
+    failing = closing.retrying and closing.asked_at is not None
+    stopped = returncode == RC_TIMEOUT or cancelled_by_the_job(returncode, closing.recorded)
+    return RC_API_TIMEOUT if stopped and failing and on_hosted_service() else returncode
 
 
 def answered(closing: Closing) -> bool:
@@ -80,12 +96,6 @@ class ServiceWait:
     seconds: float = 0.0
     #: The part since the service last answered, without the time for which every other key was busy.
     unanswered: float = 0.0
-
-    def ended_by(self, returncode: int, closing: Closing) -> int:
-        """``returncode``, with a wall clock that ran out on a request a hosted service was failing as the service's end:
-        the CLI was retrying it, or the leg followed a refusal and got no answer at all."""
-        failing = closing.retrying or (self.streak > 0 and not answered(closing))
-        return RC_API_TIMEOUT if returncode == RC_TIMEOUT and failing and on_hosted_service() else returncode
 
     def charge(self, closing: Closing, leg: SpanMark) -> None:
         """Count the request that ended the leg started at ``leg`` as the service's time."""
@@ -130,10 +140,13 @@ class ServiceWait:
             self.refusals = 0
 
     def moved(self, closing: Closing, seconds: float) -> bool:
-        """Whether the episode can go on: on another key at once, or once its own has rested ``seconds``. False when the
-        job stops the agents or no key is left."""
+        """Whether the episode can go on: on another key at once, or once its own has rested ``seconds``. After a second
+        refusal in a row it waits that long for any key, since the keys may all share an outage. False when the job stops
+        the agents or no key is left."""
         if self.lease is None:
             return not JOB_CANCELLED.wait(seconds)
         if not closing.refused:
             self.lease.slots.rest(self.lease.slot, seconds)
+        elif self.refusals > 1 and JOB_CANCELLED.wait(seconds):
+            return False
         return self.lease.move(JOB_CANCELLED)
