@@ -5,11 +5,13 @@ cache, spack and image-build trees, run data, a running job's build folder and a
 
 import contextlib
 import io
+import os
 import pathlib
 
 import pytest
 
 from hpcagent_bench.cluster import clean_caches
+from tests.bash_stub import bash_stub
 
 
 def tree(root: pathlib.Path, names: list[str]) -> None:
@@ -89,3 +91,13 @@ def test_a_dry_run_counts_and_removes_nothing_and_apply_removes_only_the_candida
 def test_clean_uv_is_refused() -> None:
     with pytest.raises(SystemExit, match="never cleaned"):
         clean_caches.main(["uv"])
+
+
+def test_a_failing_squeue_removes_nothing(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """# Reproducer: a squeue that failed read as no running job, and the build folders of running jobs were removed."""
+    tree(tmp_path, GO)
+    bash_stub(tmp_path / "bin", "squeue", "echo 'Unable to contact slurm controller' >&2; exit 1")
+    monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}:{os.environ['PATH']}")
+    with pytest.raises(SystemExit, match="Unable to contact"):
+        clean_caches.main(["caches", "--root", str(tmp_path), "--apply"])
+    assert all((tmp_path / name).exists() for name in GO)

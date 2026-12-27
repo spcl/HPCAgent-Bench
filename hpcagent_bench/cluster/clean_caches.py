@@ -13,6 +13,7 @@ is mounted into image builds.
 import argparse
 import dataclasses
 import fnmatch
+import getpass
 import os
 import pathlib
 import shutil
@@ -70,14 +71,16 @@ def never(path: pathlib.Path, protected: Sequence[pathlib.Path]) -> bool:
 
 
 def running_workdirs() -> list[pathlib.Path]:
-    """The directories the user's jobs in Slurm work in (``squeue %Z``); none without Slurm."""
+    """The directories the user's jobs in Slurm work in (``squeue %Z``); none without Slurm. Exits when squeue fails:
+    which build folders are in use is then unknown."""
+    command = ["squeue", "-h", "-u", getpass.getuser(), "-o", "%Z"]
     try:
-        shown = subprocess.run(
-            ["squeue", "-h", "-u", os.environ.get("USER", ""), "-o", "%Z"], capture_output=True, text=True, check=False
-        ).stdout
+        shown = subprocess.run(command, capture_output=True, text=True, check=False)
     except FileNotFoundError:
         return []
-    return [data_guard.real(line) for line in shown.split() if line]
+    if shown.returncode != 0:
+        raise SystemExit(f"clean: squeue exited {shown.returncode}, nothing removed: {shown.stderr.strip()}")
+    return [data_guard.real(line) for line in shown.stdout.splitlines() if line]
 
 
 def candidates(
