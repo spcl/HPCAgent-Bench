@@ -709,6 +709,7 @@ def test_run_stamps_each_problem_with_its_launch_and_how_the_one_before_ended(
     episode(first, 0, TAG_KERNELS[0], 1, 10)
     episode(first, 1, TAG_KERNELS[1], driver_records.RC_TOKEN_BUDGET, 10)
     episode(latest, 0, TAG_KERNELS[0], driver_records.RC_TIMEOUT, 20)
+    (latest / "agents" / "node-0" / "problem-1-worker-1").mkdir(parents=True)
     kernels = tmp_path / "k.txt"
     kernels.write_text("".join(f"{kernel}\n" for kernel in TAG_KERNELS[:2]))
     repo = stub_repo(tmp_path / "repo")
@@ -716,7 +717,7 @@ def test_run_stamps_each_problem_with_its_launch_and_how_the_one_before_ended(
     assert owed.main([*argv, "--class", "infra", "--mode", "fresh"]) == 0
     staged = read_lines(repo / "experiments" / "problems-exp-owed-k-infra.jsonl")
     assert [(line.launch, line.previous_result) for line in staged] == [(3, "timeout"), (3, owed_classes.NO_RECORD)]
-    # Each carries the attempts its episode lost: the timed-out launch's one, and the launch that left no record.
+    # Each carries the attempts its episode lost: the timed-out launch's one, and the one that started and left no record.
     assert [line.infra_attempts for line in staged] == [1, 1]
 
 
@@ -1281,8 +1282,9 @@ def test_after_an_outage_the_cut_episodes_resume_and_the_ones_that_never_started
         listing.write_text("".join(f"{kernel}\n" for kernel in kernels))
         assert owed.main([*argv, "--class", "infra", "--mode", mode]) == 0
         launched += [(line.launch_mode, line.spent_seconds, line.infra_attempts) for line in read_lines(staged)]
-    # The one that never started left no record, so its launch counts as one attempt.
-    assert launched == [("resume", 70, 0), ("resume", 50, 0), ("fresh", None, 1)]
+    # Reproducer (never remove): the one that never started was charged an attempt for each server that died before its turn
+    # (owed_classes.infra_attempts)
+    assert launched == [("resume", 70, 0), ("resume", 50, 0), ("fresh", None, 0)]
 
 
 def test_a_repair_never_takes_the_last_processs_wall_clock_for_the_episodes(tmp_path: pathlib.Path) -> None:

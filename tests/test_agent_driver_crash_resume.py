@@ -1159,15 +1159,69 @@ def test_a_killed_proxy_costs_a_setup_with_one_key_only_the_wait(tmp_path: pathl
 # Reproducer (never remove): an agent whose own model server was gone ended as the agent's failure on its first attempt,
 # since no mark knew the CLI's text (service_faults.service_fault)
 @pytest.mark.parametrize(("failures", "launched"), [(1, 2), (4, 4)])
-def test_a_dead_server_of_the_job_is_infrastructure_which_the_attempts_bound(
+def test_requests_that_only_this_agent_loses_on_the_jobs_server_are_bounded_by_its_attempts(
     tmp_path: pathlib.Path, failures: int, launched: int
 ) -> None:
+    """The server still generates, so what fails may be what the episode sends."""
     launches: list[dict[str, str]] = []
     run_agent(tmp_path, service_spawner([refused_leg(CONNECTION_REFUSED)] * failures, launches))
     record = EpisodeRecord.model_validate_json((tmp_path / capture.WORKDIR / "tokens.json").read_bytes())
     assert len(launches) == launched
     ended = ("agent", 0) if failures == 1 else ("relaunch_limit", driver_records.RC_API_TIMEOUT)
     assert (record.cause, record.returncode) == ended
+
+
+#: :func:`run_agent` overrides under which the job's own server is down.
+SERVER_DOWN: dict[str, object] = {"generates": lambda server: False}
+
+
+# Reproducer (never remove): a server of the job's own that was down for some minutes used up the four attempts of its
+# episodes, which ended as relaunch_limit and were never run again (service_wait.ServiceWait.held_back_by)
+@pytest.mark.parametrize("lost_before", [0, 3])
+def test_an_outage_of_the_jobs_own_server_costs_no_attempt(tmp_path: pathlib.Path, lost_before: int) -> None:
+    launches: list[dict[str, str]] = []
+    spawn = service_spawner([refused_leg(CONNECTION_REFUSED)] * 5, launches)
+    waits = (0.01, 0.01)
+    run_agent(tmp_path, spawn, overrides=SERVER_DOWN, infra_attempts=lost_before, throttle_waits=waits)
+    record = EpisodeRecord.model_validate_json((tmp_path / capture.WORKDIR / "tokens.json").read_bytes())
+    assert (len(launches), record.cause, record.returncode) == (6, "agent", 0)
+    assert owed_classes.record_attempts(record) == 1
+
+
+@pytest.mark.parametrize(
+    ("launch", "lost_before", "answered", "down", "ended"),
+    [
+        pytest.param(1, 0, False, True, ("infra", driver_records.RC_JOB_STOPPED), id="first_loss"),
+        pytest.param(2, 0, False, True, ("infra", driver_records.RC_API_TIMEOUT), id="lost_again"),
+        pytest.param(5, 3, False, True, ("relaunch_limit", driver_records.RC_API_TIMEOUT), id="lost_every_time"),
+        pytest.param(5, 3, True, True, ("infra", driver_records.RC_JOB_STOPPED), id="answered_before"),
+        pytest.param(5, 3, False, False, ("infra", driver_records.RC_JOB_STOPPED), id="job_cancelled"),
+    ],
+)
+def test_only_an_episode_whose_reruns_get_no_answer_before_the_server_dies_uses_up_its_attempts(
+    tmp_path: pathlib.Path, launch: int, lost_before: int, answered: bool, down: bool, ended: tuple[str, int]
+) -> None:
+    """The job stops the agents of a server that died. A prompt that kills it does so in each rerun, at its first
+    request, so it is not owed for ever."""
+    refusal = result(CONNECTION_REFUSED, is_error=True, turns=2 if answered else 1)
+    leg = [init_line(), *(turn("msg_a1", 1000, 100) if answered else []), refusal]
+
+    def stopping(*unused: object) -> list[threading.Thread]:
+        job_stop().set()
+        return []
+
+    run_agent(
+        tmp_path,
+        service_spawner([leg], []),
+        start_watchers=stopping,
+        overrides=SERVER_DOWN if down else None,
+        infra_attempts=lost_before,
+        stamps={"launch": launch},
+    )
+    workdir = tmp_path / capture.WORKDIR
+    record = EpisodeRecord.model_validate_json((workdir / "tokens.json").read_bytes())
+    assert (record.cause, record.returncode) == ended
+    assert (workdir / driver_records.CANCELLED_MARKER).exists() is (ended[1] == driver_records.RC_JOB_STOPPED)
 
 
 # Reproducer (never remove): one HTTP 401 or 403 took a key out for the run. A minute without the service's accounts, or a
@@ -1393,9 +1447,12 @@ def test_a_request_the_service_never_answered_is_dated_from_the_tool_result_it_c
         pytest.param([API_RETRY], "service", 2, id="service_down"),
         pytest.param([API_RETRY, *turn("msg_a2", 1200, None)], "service", 1, id="service_answering"),
         pytest.param([], "service", 1, id="request_just_sent"),
-        pytest.param([API_RETRY], "", 1, id="own_server_down"),
+        pytest.param([API_RETRY], "", 1, id="own_server_generating"),
+        # Reproducer (never remove): the clock of an agent ran out while the job's own server hung, and it ended as `limit`,
+        # which is never owed (service_wait.ServiceWait.held_back_by)
+        pytest.param([], "node", 2, id="own_server_down"),
         # Reproducer (never remove): no time was given back, yet the end was recorded as rc 127, so `owed collect --class
-        # extend` did not find the episode (service_wait.ended_by)
+        # extend` did not find the episode (service_wait.ServiceWait.held_back_by)
         pytest.param(['{"type":"user"}', API_RETRY], "service", 1, id="request_without_a_date"),
     ],
 )
@@ -1403,12 +1460,14 @@ def test_a_clock_that_runs_out_while_a_hosted_service_is_down_ends_no_episode(
     monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, ending: list[str], source: str, launched: int
 ) -> None:
     """The last tool ends 10 minutes before the clock does. Only the CLI's own word that the request failed makes the
-    rest the service's time, and a server of the job's own is bounded by the clock as before."""
+    rest the service's time, or a server of the job's own (``node``: one that is down) that generates nothing."""
     ahead, launches = ahead_clock(monkeypatch), list[dict[str, str]]()
     leg = [init_line(), *turn("msg_a1", 1000, 100), tool_result(3000), *ending]
     env = (*HOSTED_ENV, ("AGENT_TIMEOUT_SECONDS", "3600"), ("INFERENCE_SOURCE", source))
     spawn = timed_legs([(leg, 7200.0)], ahead, launches)
-    run_agent(tmp_path, spawn, env, throttle_waits=(0.01, 0.01), slots=service_keys(tmp_path, "K0", "K1"))
+    slots = service_keys(tmp_path, "K0", "K1")
+    changed = SERVER_DOWN if source == "node" else None
+    run_agent(tmp_path, spawn, env, throttle_waits=(0.01, 0.01), slots=slots, overrides=changed)
     record = EpisodeRecord.model_validate_json((tmp_path / capture.WORKDIR / "tokens.json").read_bytes())
     assert len(launches) == launched
     if launched == 1:
@@ -1481,7 +1540,7 @@ def test_a_call_that_lost_its_result_leaves_the_later_requests_dated(
 
 
 # Reproducer (never remove): after one failed request, a leg too short for a first token was taken for the next outage. Its time
-# was given back and its healthy key rested, over and over for six hours, where the clock had run out (service_wait.ended_by)
+# was given back and its healthy key rested, over and over for six hours, where the clock had run out (service_wait.ServiceWait.held_back_by)
 def test_a_clock_that_runs_out_before_the_first_token_after_an_outage_is_the_limit(
     monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
 ) -> None:
@@ -1574,19 +1633,22 @@ def test_an_agent_the_job_stopped_ends_once_and_stays_owed(
 
 
 # Reproducer (never remove): an agent the job stopped in an outage was charged the request the service had not answered, and the
-# launch that continues it got that much less time (service_wait.ended_by)
+# launch that continues it got that much less time (service_wait.ServiceWait.held_back_by)
+@pytest.mark.parametrize(("source", "ending"), [("service", [API_RETRY]), ("node", [])])
 def test_the_jobs_stop_in_an_outage_leaves_the_open_request_off_the_clock(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, source: str, ending: list[str]
 ) -> None:
+    """A server of the job's own that hangs says nothing, and the CLI does not either for an hour."""
     ahead, launches = ahead_clock(monkeypatch), list[dict[str, str]]()
-    leg = [init_line(), *turn("msg_a1", 1000, 100), tool_result(600), API_RETRY]
+    leg = [init_line(), *turn("msg_a1", 1000, 100), tool_result(600), *ending]
 
     def stopping(*unused: object) -> list[threading.Thread]:
         job_stop().set()
         return []
 
     spawn = timed_legs([(leg, 600 + GIVEN_UP_S)], ahead, launches)
-    run_agent(tmp_path, spawn, HOSTED_ENV, start_watchers=stopping, slots=service_keys(tmp_path, "K0"))
+    env = (*HOSTED_ENV, ("INFERENCE_SOURCE", source))
+    run_agent(tmp_path, spawn, env, start_watchers=stopping, slots=service_keys(tmp_path, "K0"))
     workdir = tmp_path / capture.WORKDIR
     record = EpisodeRecord.model_validate_json((workdir / "tokens.json").read_bytes())
     assert (len(launches), record.cause, record.returncode) == (1, "infra", driver_records.RC_JOB_STOPPED)

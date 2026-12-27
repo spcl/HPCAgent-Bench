@@ -94,6 +94,7 @@ from hpcagent_agent.driver.driver_records import (
     RC_MCP_UNAVAILABLE,
     RC_NOT_STARTED,
     RC_SUBMITTED,
+    RC_TIMEOUT,
     SUBMISSION_MARKER,
     TOKEN_POLL_SECONDS,
     AttemptCause,
@@ -138,7 +139,7 @@ from hpcagent_agent.driver.driver_sandbox import (
     worker_home,
     worker_services,
 )
-from hpcagent_agent.driver.service_wait import REFUSALS_LIMIT, ServiceWait, ended_by, held_back_by
+from hpcagent_agent.driver.service_wait import ServiceWait, watch_servers
 from hpcagent_agent.driver.token_cost import ATTEMPTS_NAME
 from hpcagent_agent.tools import http_json
 
@@ -296,7 +297,7 @@ def run_agent(
     reply_cap_continuations = 0
     # Ends of this episode that its service caused: each resumes the session in place after a wait, is no crash attempt,
     # and moves the deadline by the time the service kept it.
-    service = ServiceWait(episode_id, lease)
+    service = ServiceWait(episode_id, first_root, (launch_of(problem) or 1) > 1, lease)
     # The attempts among ``crash_attempts`` that such an end started over, for want of a session to resume.
     uncharged = 0
     # The WALL CLOCK is the PROBLEM's (no relaunch gets a new clock). The TOKEN caps run across resumes (a resumed leg
@@ -464,7 +465,11 @@ def run_agent(
                         watcher.join(timeout=TOKEN_POLL_SECONDS * 4)
                     returncode = watched_returncode(returncode, state, marker, log, max_tokens, dead_stream_threshold)
                     closing = harness.closing(workdir)
-                    returncode = ended_by(returncode, closing)
+                    # What its service refused or lost ends no episode: it waits, then resumes like a reply-cap
+                    # continuation. The clock leaves out what the service never answered before anything reads it.
+                    held_back = service.held_back_by(returncode, closing)
+                    if held_back and returncode == RC_TIMEOUT:
+                        returncode = RC_API_TIMEOUT
                     attempt_crashed = closing_crashed(returncode, closing)
                     if attempt_crashed and spent_its_submission(workdir):
                         # It submitted and died inside one watcher poll: treat it as submitted, never relaunch.
@@ -472,9 +477,8 @@ def run_agent(
                             "\nagent_driver: ended after its single submission (exited before the watcher saw it)\n"
                         )
                         returncode, attempt_crashed = RC_SUBMITTED, False
-                    # What its service refused or lost ends no episode: it waits, then resumes like a reply-cap
-                    # continuation. The clock leaves out what the service never answered before anything reads it.
-                    held_back = held_back_by(returncode, closing) if attempt_crashed else ""
+                    if not attempt_crashed:
+                        held_back = ""
                     if held_back:
                         service.charge(closing, leg_started)
                         deadline = clock_end + service.seconds if timeout_s else 0.0
@@ -595,8 +599,8 @@ def run_agent(
                 log.write(f"\nagent_driver: {cut_by}; the episode is not continued here\n")
                 returncode, attempt_crashed, relaunching = RC_JOB_STOPPED, True, False
                 cause = AttemptCause.INFRA
-                if service.refusals >= REFUSALS_LIMIT:
-                    # Its session may hold what the service refuses, in every later launch too: this end costs an attempt.
+                if service.fails_on_the_episode():
+                    # Every later launch would meet the same end, so this one costs an attempt.
                     returncode = RC_API_TIMEOUT
                     if infra_before + crash_attempts - uncharged >= crash_attempt_limit():
                         cause = AttemptCause.RELAUNCH_LIMIT
@@ -925,6 +929,10 @@ def main() -> int:
     ranks = judge_ranks(problems, len(judges))
     os.environ[DRIVER_STARTED_ENV] = str(time.time())
     slots = key_slots.from_environ(os.environ)
+    done_here = threading.Event()
+    # The launcher of a pool replaces its servers itself.
+    if not tuning and os.environ.get("INFERENCE_SOURCE", "").strip() in ("", "node", "endpoint"):
+        threading.Thread(target=watch_servers, args=(ready_replicas, done_here), daemon=True).start()
     with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as executor:
         futures = {
             # len(local_problems), NOT workers: the pool is sized for the biggest setup.
@@ -956,6 +964,7 @@ def main() -> int:
             ends.append((problem_env_file(problem) or experiment_setup(), how_ended(rcs[-1])))
             write_pool_demand(node, max(0, len(futures) - done - workers))
 
+    done_here.set()
     failures = sum(end is not agent_ends.End.CLEAN for unused_setup, end in ends)
     print(f"node {node}: {failures}/{len(rcs)} agents failed (rcs {sorted(set(rcs))})", flush=True)
     agent_ends.write(node_dir, ends)

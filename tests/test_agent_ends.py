@@ -3,6 +3,7 @@
 """A run fails exactly when every agent of some setup failed, and is incomplete when the job's end cut any agent off,
 over all agent nodes (``agent_ends``)."""
 
+import http.server
 import json
 import os
 import pathlib
@@ -13,7 +14,7 @@ from collections.abc import Callable
 
 import pytest
 from hpcagent_agent import agent_ends
-from hpcagent_agent.driver import agent_driver, driver_records
+from hpcagent_agent.driver import agent_driver, driver_records, service_wait
 
 from hpcagent_bench.config_schema import yaml_defaults
 
@@ -125,6 +126,66 @@ def test_an_episode_still_in_the_queue_when_the_job_stops_the_agents_never_start
     agents = run_nodes(monkeypatch, tmp_path, 1, stopped)
     assert len(started) <= 2, "one per worker"
     assert sum(ends.cut for ends in agent_ends.setup_ends(agents, 1).values()) == len(PROBLEMS)
+
+
+# Reproducer (never remove): a server of the job's own that hung kept its step alive, so nothing stopped the agents. Each lost
+# request after request to it until the attempts were used up (service_wait.watch_servers)
+@pytest.mark.parametrize(
+    ("answers", "source", "status"),
+    [
+        pytest.param([True, False], "node", agent_ends.INCOMPLETE_EXIT, id="hangs"),
+        pytest.param([False, True], "node", 0, id="answers_again"),
+        pytest.param([False], "service", 0, id="hosted"),
+    ],
+)
+def test_a_server_that_generates_nothing_for_a_while_stops_the_agents_of_its_node(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, answers: list[bool], source: str, status: int
+) -> None:
+    """``answers``: what the server does each time it is asked, the last for good. The agents end by themselves after two
+    seconds."""
+    stop = threading.Event()
+    for module in (driver_records, agent_driver, service_wait):
+        monkeypatch.setattr(module, "JOB_CANCELLED", stop)
+    monkeypatch.setattr(service_wait, "SERVER_POLL_S", 0.01)
+    monkeypatch.setattr(service_wait, "SERVER_DOWN_S", 0.5)
+    monkeypatch.setattr(service_wait, "generates", lambda *asked: answers.pop(0) if len(answers) > 1 else answers[0])
+    monkeypatch.setenv("INFERENCE_SOURCE", source)
+
+    def episode(*unused: object) -> int:
+        return driver_records.RC_JOB_STOPPED if stop.wait(2) else driver_records.RC_SUBMITTED
+
+    agents = run_nodes(monkeypatch, tmp_path, 1, episode)
+    assert agent_ends.main([str(agents), "1"]) == status
+
+
+#: What a model server does with a request for a token: answer it, refuse it, fail it, or keep it.
+@pytest.mark.parametrize(("status", "alive"), [(200, True), (404, True), (500, False), (0, False)])
+def test_a_server_generates_when_it_answers_a_request_for_a_token(status: int, alive: bool) -> None:
+    asked: list[tuple[str, dict[str, object]]] = []
+    release = threading.Event()
+
+    class Server(http.server.BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            asked.append((self.path, json.loads(self.rfile.read(int(self.headers["Content-Length"])))))
+            if not status:
+                release.wait(10)
+                return
+            self.send_response(status)
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            self.wfile.write(b"{}")
+
+        def log_message(self, *unused: object) -> None:
+            """No line per request."""
+
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Server) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        root = f"http://127.0.0.1:{server.server_port}"
+        assert service_wait.generates(f"{root}/v1", 1.0 if status == 0 else 10.0) is alive
+        release.set()
+        server.shutdown()
+    assert [(path, body["max_tokens"]) for path, body in asked] == [("/v1/completions", 1)]
+    assert not service_wait.generates(root, 1.0), "nothing listens any more"
 
 
 #: The child driver of a fused job, its episode replaced by one that runs until its own process hears of the stop.

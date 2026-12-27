@@ -114,10 +114,13 @@ def as_json(value: object) -> object:
 
 
 def load_driver(path: pathlib.Path) -> types.ModuleType:
-    """The driver package executed anew under the current environment (``path`` names its entry module); the conftest
-    executes it once more after the test, so whatever :func:`set_in_driver` set does not leak."""
+    """The driver package executed anew under the current environment (``path`` names its entry module), its model server
+    one that generates; the conftest executes it once more after the test, so whatever :func:`set_in_driver` set does
+    not leak."""
     assert path.stem == "agent_driver", path
-    return fresh("agent_driver")
+    driver = fresh("agent_driver")
+    set_in_driver("generates", lambda server: True)
+    return driver
 
 
 @contextlib.contextmanager
