@@ -119,6 +119,82 @@ def test_a_score_past_the_cap_is_refused_per_episode_kernel_and_across_a_restart
     assert upstream_routes() == ["/score"] * 3
 
 
+def profiled(client: "TestClient", calls: int, episode_id: str = EPISODE_ID) -> list[int]:
+    return [client.post("/profile", json=body(episode_id)).status_code for call in range(calls)]
+
+
+def test_a_profile_past_its_cap_is_refused_before_the_judge_and_across_a_restart(
+    router: tuple[ModuleType, "TestClient"], monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+) -> None:
+    module, client = router
+    monkeypatch.setenv("RUN_DIR", str(tmp_path))
+    with overridden_config("service.profile_calls_per_kernel", 20):
+        assert profiled(client, 20) == [200] * 20
+        refused = client.post("/profile", json=body())
+        assert refused.status_code == module.CALL_CAP_REACHED
+        assert "/profile cap reached: 20 calls" in refused.json()["error"]
+        monkeypatch.setattr(module.app.state, "spent_submissions", module.SpendLedger())  # the restarted router's
+        assert profiled(client, 1) == [429]
+        assert client.post("/profile", json=body(kernel="dist_layernorm")).status_code == 200
+        assert client.post("/profile", json=body(episode_id="")).status_code == 400, "a capped call names its episode"
+    assert upstream_routes() == ["/profile"] * 21
+
+
+def test_previews_and_profiles_never_use_up_each_others_calls(
+    router: tuple[ModuleType, "TestClient"], monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+) -> None:
+    client = router[1]
+    monkeypatch.setenv("RUN_DIR", str(tmp_path))
+
+    def scored(calls: int) -> list[int]:
+        return [client.post("/score", json=body()).status_code for call in range(calls)]
+
+    with (
+        overridden_config("service.score_calls_per_kernel", 1),
+        overridden_config("service.profile_calls_per_kernel", 2),
+    ):
+        assert profiled(client, 3) == [200, 200, 429]
+        assert scored(2) == [200, 429]
+        assert profiled(client, 1) == [429]
+    with overridden_config("service.score_calls_per_kernel", 1):
+        assert (scored(1), profiled(client, 3)) == ([429], [200] * 3), "each cap is set alone"
+
+
+@pytest.mark.parametrize(
+    ("status", "reply", "counted"),
+    [
+        (400, {"error": "unknown tool 'gprof'"}, False),
+        (500, {"error": "profile failed: OOM", "cause": "judge_fault"}, False),
+        (503, {"error": "perf is not on PATH", "cause": "perf_missing"}, False),
+        (422, {"error": "profile failed: run failed under nsys (exit 139)"}, True),
+        (200, {"build_ok": False, "kernel": "dist_softmax", "language": "c", "detail": "error: expected ';'"}, True),
+    ],
+    ids=["refused", "judge-fault", "host-cannot", "crash", "failed-build"],
+)
+def test_a_profile_counts_only_when_it_answered(
+    router: tuple[ModuleType, "TestClient"], status: int, reply: dict[str, object], counted: bool
+) -> None:
+    client = router[1]
+    StubJudge.replies.append((status, reply))
+    with overridden_config("service.profile_calls_per_kernel", 1):
+        assert profiled(client, 2) == [status, 429 if counted else 200]
+
+
+def test_a_profile_the_router_lost_is_not_counted(
+    router: tuple[ModuleType, "TestClient"], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    module, client = router
+
+    async def lost(*args: object, **kwargs: object) -> NoReturn:
+        raise module.HTTPException(status_code=502, detail="the judge failed on /profile: ReadTimeout")
+
+    with overridden_config("service.profile_calls_per_kernel", 1):
+        with monkeypatch.context() as patched:
+            patched.setattr(module, "forward", lost)
+            assert profiled(client, 1) == [502]
+        assert profiled(client, 2) == [200, 429]
+
+
 def continued(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, earlier: str, job: int, kind: str = "extend"
 ) -> None:
@@ -150,6 +226,11 @@ def test_an_episode_continued_twice_keeps_the_score_calls_it_spent(
         assert client.post("/score", json=body(f"{SETUP}.n0.p9.w0.s2")).status_code == 200, "another repeat's count"
         continued(tmp_path, monkeypatch, str(tmp_path / "2" / "episodes" / SETUP / second), 3, kind)
         assert [client.post("/score", json=body(third)).status_code for call in range(2)] == [200, 429]
+        with overridden_config("service.profile_calls_per_kernel", 2):
+            assert profiled(client, 1, third) == [200], "the previews carried over are no profiles"
+            continued(tmp_path, monkeypatch, str(tmp_path / "3" / "episodes" / SETUP / third), 4, kind)
+            assert profiled(client, 2, f"{SETUP}.n0.p0.w2") == [200, 429]
+        monkeypatch.setenv("RUN_DIR", str(tmp_path / "3"))
         assert client.post("/submit", json=body(third)).status_code == 200
 
 
