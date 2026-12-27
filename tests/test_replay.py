@@ -9,6 +9,7 @@ import dataclasses
 import pathlib
 import shutil
 import sqlite3
+import threading
 from collections.abc import Iterator
 from typing import Any
 
@@ -539,3 +540,17 @@ def test_a_chosen_bundle_with_a_graded_submission_replays_that_grade(study: Stud
         (study.grade_id, None, "a"),
         (study.grade_id, None, "b"),
     ]
+
+
+def test_a_worker_waits_for_another_that_holds_the_study_db_at_its_first_open(tmp_path: pathlib.Path) -> None:
+    """Reproducer (Beverin 826435): ``results inputs`` leaves the DB in DELETE mode, and three of four workers died on
+    "database is locked" at the switch to WAL."""
+    db = tmp_path / "study.db"
+    results_schema.open_db(db, journal="DELETE").close()
+    with contextlib.closing(sqlite3.connect(db, check_same_thread=False)) as other:
+        other.execute("BEGIN IMMEDIATE")
+        release = threading.Timer(0.5, other.rollback)
+        release.start()
+        with contextlib.closing(results_schema.open_db(db)) as conn:
+            assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+        release.join()

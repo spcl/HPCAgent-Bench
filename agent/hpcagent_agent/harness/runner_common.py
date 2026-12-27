@@ -634,7 +634,11 @@ def throttled_by(exc: BaseException) -> bool:
 
 
 def exception_detail(exc: BaseException) -> str:
-    return f"{type(exc).__name__}: {exc}"[:DETAIL_LIMIT]
+    """``exc`` and the kind of its first cause: a refused key arrives as a bare ExceptionGroup. The cause's text stays
+    out, a provider may repeat the key in it."""
+    first = exception_chain(exc)[-1]
+    cause = "" if first is exc else f" (from {type(first).__name__})"
+    return f"{type(exc).__name__}: {exc}"[: DETAIL_LIMIT - len(cause)] + cause
 
 
 def write_end(

@@ -322,7 +322,7 @@ def checked_out_plugins(path: pathlib.Path) -> str:
     pins = plugins_of(path)
     if pins is None:
         return ""
-    script = paths.ROOT / "helpers" / "scripts" / "user_plugins.py"
+    script = paths.repo_root() / "helpers" / "scripts" / "user_plugins.py"
     if not script.is_file():
         raise ExperimentCompileError(f"{path}:\n  run.plugins: only a checkout can fetch plugins (no {script})")
     dest = paths.EXPERIMENTS_DIR / ".rendered" / "user-plugins"
