@@ -27,6 +27,7 @@ import yaml
 from hpcagent_agent import knowledge, run_config
 from hpcagent_agent.driver import driver_env, key_slots, stream_idle_timeout
 from hpcagent_agent.job_facts import JobFacts
+from hpcagent_agent.user_agent import USER_AGENT
 
 __all__ = ["Node", "main", "replica_config", "service_config"]
 
@@ -175,7 +176,7 @@ def litellm(config: pathlib.Path, port: int) -> list[str]:
 
 
 def alive(url: str, token: str = "") -> bool:
-    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    headers = {**USER_AGENT, **({"Authorization": f"Bearer {token}"} if token else {})}
     try:
         with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=PROXY_POLL_S):
             return True

@@ -173,7 +173,7 @@ def claude_run(cwd: pathlib.Path, env: dict[str, str], log: io.TextIOWrapper) ->
 def runner_run(
     code: int = 0,
     calls: list[dict[str, int]] | tuple[dict[str, int], ...] = (),
-    end: dict[str, int | str] | None = None,
+    end: dict[str, int | str | bool] | None = None,
     submits: bool = False,
     until_killed: bool = False,
     log_text: str = "runner output\n",
@@ -895,6 +895,23 @@ def test_a_runner_api_timeout_is_relaunched_as_claudes_is_and_ends_with_rc_127(
     assert rc == driver_records.RC_API_TIMEOUT
     assert len(launches) == 2
     assert (workdir / "harness-end.attempt1.json").is_file()
+
+
+@pytest.mark.parametrize("answered", [False, True])
+def test_a_runner_whose_first_request_is_refused_as_invalid_stops_its_setup(
+    driver: types.ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: pathlib.Path,
+    run_config: RunConfig,
+    answered: bool,
+) -> None:
+    run_config({"agent.harness": "miniswe"})
+    end = {"reason": "error", "turns": int(answered), "detail": "BadRequestError", "invalid": True}
+    launches = launcher(monkeypatch, driver, runner_run(code=1, calls=CALLS[: int(answered)], end=end))
+    rc, workdir = run(driver, tmp_path)
+    assert len(launches) == 1
+    assert rc == (1 if answered else driver_records.RC_SETUP_REFUSED)
+    assert (workdir / driver_records.CANCELLED_MARKER).is_file() is not answered
 
 
 def test_a_runner_that_dies_without_an_end_file_is_relaunched_and_its_attempt_kept(
