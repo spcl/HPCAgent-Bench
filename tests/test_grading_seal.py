@@ -520,6 +520,21 @@ def test_one_recursive_mount_setattr_makes_a_tree_read_only_and_one_mount_comes_
 
 
 @pytest.mark.sealed
+@pytest.mark.parametrize("loopback", [True, False])
+def test_only_a_plan_with_loopback_reaches_127_0_0_1(tmp_path: pathlib.Path, loopback: bool) -> None:
+    """``ncu`` connects to the program it launched over TCP on 127.0.0.1. A new network namespace has that device down."""
+    talk = (
+        "import socket\n"
+        "listener = socket.create_server(('127.0.0.1', 0))\n"
+        "caller = socket.create_connection(listener.getsockname(), timeout=5)\n"
+        "print('connected')\n"
+    )
+    plan = seal.SealPlan(hide=(), keep=(str(tmp_path),), workdir=str(tmp_path), loopback=loopback)
+    done = subprocess.run(seal.wrap(plan, [sys.executable, "-c", talk]), capture_output=True, text=True, check=False)
+    assert (done.stdout.strip() == "connected") is loopback, done.stderr
+
+
+@pytest.mark.sealed
 def test_a_kept_path_named_through_a_symlink_stays_writable(tmp_path: pathlib.Path) -> None:
     """A cache home is often a symlink to scratch: the bind lands on the resolved directory, which the read-only pass
     must recognise as kept."""
