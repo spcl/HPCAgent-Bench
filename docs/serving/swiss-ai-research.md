@@ -65,9 +65,10 @@ What an episode does when its key fails:
 |---|---|---|
 | 429, 5xx, no connection | rests for 30 s, doubling to 10 min | goes on with another key, or with this one after the rest |
 | 401, 402, 403 | rests for 5 min, and is out for the run once it then refuses another episode | goes on with another key, or with this one after the rest |
-| nothing for 6 h, three refusals in a row, or no key left | | ends, recorded as `infra` and owed |
+| nothing for 6 h, or no key left | | ends, recorded as `infra` and owed |
+| three refusals in a row | | the same, and one of its attempts is spent: its session may hold what the service refuses |
 
-None of these costs the episode an attempt. Neither the wait nor the request that went unanswered, with all its retries,
+Only the last of these costs the episode an attempt. Neither the wait nor the request that went unanswered, with all its retries,
 counts against its time limit.
 
 ## Rate limits

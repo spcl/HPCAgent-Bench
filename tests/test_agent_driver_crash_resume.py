@@ -1176,7 +1176,7 @@ def test_a_dead_server_of_the_job_is_infrastructure_which_the_attempts_bound(
 def test_a_single_key_that_refuses_one_episode_stays_in_use(
     tmp_path: pathlib.Path, refusals: int, launched: int
 ) -> None:
-    """The episode asks again after each rest, and the third refusal in a row ends it alone, as owed."""
+    """The episode asks again after each rest, and the third refusal in a row ends it alone."""
     slots, launches = service_keys(tmp_path, "K0"), list[dict[str, str]]()
     spawn = service_spawner([refused_leg("API Error: 401 unknown key")] * refusals, launches)
     run_agent(tmp_path, spawn, HOSTED_ENV, slots=slots, overrides={"REFUSED_REST_S": 0.05})
@@ -1184,8 +1184,33 @@ def test_a_single_key_that_refuses_one_episode_stays_in_use(
     assert not slots.refused(0)
     log = (tmp_path / capture.WORKDIR / "claude.log").read_text()
     assert ("the service refused 3 requests of the episode in a row" in log) is (refusals == 3)
-    if refusals == 3:
-        assert owed_class(tmp_path) is owed_classes.OwedClass.INFRA
+
+
+# Reproducer (never remove): an episode whose session the service always refuses ended like one the job cancelled, which spends
+# no attempt: `owed` listed it for ever, and each rerun cost a job (agent_driver.run_agent)
+@pytest.mark.parametrize(("lost_before", "cause"), [(0, "infra"), (2, "infra"), (3, "relaunch_limit")])
+def test_a_session_the_service_always_refuses_uses_up_its_attempts(
+    tmp_path: pathlib.Path, lost_before: int, cause: str
+) -> None:
+    """One attempt per launch. What it scored so far is submitted only when no launch goes on with it."""
+    promoted: list[str] = []
+
+    def promote(episode_id: str, *unused: object, **named: object) -> str:
+        promoted.append(episode_id)
+        return ""
+
+    spawn = service_spawner([refused_leg("API Error: 403 content refused")] * 9, [])
+    changed: dict[str, object] = {"REFUSED_REST_S": 0.01, "promote_at_agent_exit": promote}
+    slots = service_keys(tmp_path, "K0")
+    run_agent(tmp_path, spawn, HOSTED_ENV, slots=slots, overrides=changed, infra_attempts=lost_before)
+    workdir = tmp_path / capture.WORKDIR
+    record = EpisodeRecord.model_validate_json((workdir / "tokens.json").read_bytes())
+    assert (record.cause, record.returncode) == (cause, driver_records.RC_API_TIMEOUT)
+    assert not (workdir / driver_records.CANCELLED_MARKER).exists()
+    assert (record.infra_attempts or 0) + owed_classes.record_attempts(record) == lost_before + 1
+    owed = owed_classes.episode_class(record.cause, record.returncode, cancelled=False)
+    assert owed is (owed_classes.OwedClass.INFRA if cause == "infra" else None)
+    assert len(promoted) == int(cause == "relaunch_limit")
 
 
 def test_a_single_key_that_refuses_two_episodes_ends_them_as_owed(tmp_path: pathlib.Path) -> None:

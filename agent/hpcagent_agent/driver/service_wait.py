@@ -31,8 +31,8 @@ __all__ = [
 SERVICE_WAIT_LIMIT_S = 6 * 3600.0
 #: How long a key rests that refused a request.
 REFUSED_REST_S = 300.0
-#: Requests refused in a row, by whatever keys, after which an episode ends as lost: what they hold may be what the service
-#: refuses, and the other episodes keep their keys.
+#: Requests refused in a row, by whatever keys, after which an episode ends as lost, one attempt spent: what they hold may
+#: be what the service refuses, and the other episodes keep their keys.
 REFUSALS_LIMIT = 3
 
 
