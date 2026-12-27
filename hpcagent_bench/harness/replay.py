@@ -8,6 +8,9 @@ on the input set reserved for its purpose (:func:`input_sets.open_inputs`, which
 assignments: one ``regrade`` row on the original episode and one ``replays`` row with the strict decision
 (:func:`study_rows.record`). The ordinary final regrade is another path and is unchanged.
 
+A captured candidate nobody submitted has no recorded grade. Its item names the run's capture store instead
+(:class:`Captured`), and its row is of kind ``captured``. :mod:`replay_items` writes the items of a study.
+
 One work item is one measurement. Its request id is the key: a stored ``validated``, ``failed`` or ``unverified``
 decision is returned without grading. A judge fault or closed input set (``infra_fault``) and a missing adapter
 (``unsupported``) decide nothing: a later run measures again. A measurement context (assignment, bundle, purpose, draw set, timing block, policy
@@ -23,13 +26,16 @@ import pathlib
 import sys
 import traceback
 from collections.abc import Mapping
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Self
 
 import pydantic
+from hpcagent_agent.driver import capture
 
 from hpcagent_bench import anticheat, config, seal
+from hpcagent_bench.cache_files import file_sha256
 from hpcagent_bench.categories import Residency
 from hpcagent_bench.harness import claims, input_sets, metric, results_db, results_schema, study_rows
+from hpcagent_bench.harness.envelope import Submission
 from hpcagent_bench.harness.grade_records import GradeMemos
 from hpcagent_bench.harness.grade_under_final import (
     delivered_language,
@@ -42,11 +48,12 @@ from hpcagent_bench.harness.grade_under_setups import ERROR_STATUS, Item
 from hpcagent_bench.harness.grade_under_worklist import FINAL
 from hpcagent_bench.harness.hidden_seeds import Purpose
 from hpcagent_bench.harness.record_identity import commit_sha
-from hpcagent_bench.harness.recording import delivery_hashes, now_ms
+from hpcagent_bench.harness.recording import Retimed, delivery_hashes, now_ms
 from hpcagent_bench.harness.scoring import score
 from hpcagent_bench.harness.service_grading import record_result
 from hpcagent_bench.harness.service_requests import from_config
 from hpcagent_bench.harness.study_rows import Name
+from hpcagent_bench.kernel_key import kernel_stem
 from hpcagent_bench.results import data_guard
 from hpcagent_bench.spec import sizes_fingerprint, task_fingerprint
 from hpcagent_bench.stats import population
@@ -56,10 +63,12 @@ __all__ = [
     "OPEN",
     "SETTLING",
     "AdmittedSkip",
+    "Captured",
     "Contract",
     "Event",
     "GatePolicy",
     "WorkItem",
+    "captured_submission",
     "read_items",
     "replay",
     "run",
@@ -125,9 +134,18 @@ class Contract(Record):
     device: Literal["cpu", "gpu"]
 
 
+class Captured(Record):
+    """Where a candidate without a recorded grade comes from: the ``episodes.id`` that captured it and the folder of
+    its files, each named by its sha256."""
+
+    episode: int
+    blobs: str
+
+
 class WorkItem(Record):
     """One independent replay measurement. ``item`` is the original episode's recorded grade (sources, setup keys and
-    environment), ``sources`` the bundle's ``part -> sha256``."""
+    environment), ``sources`` the bundle's ``part -> sha256``. With ``captured`` there is no such grade:
+    ``item.grade_id`` is 0 and the bundle's stored files are graded."""
 
     schema_version: Literal[1] = 1
     assignment_id: Name
@@ -140,12 +158,19 @@ class WorkItem(Record):
     timing_block: Name
     contract: Contract
     policy: GatePolicy
+    captured: Captured | None = None
+
+    @pydantic.model_validator(mode="after")
+    def grade_or_capture(self) -> Self:
+        if (self.item.grade_id == 0) != (self.captured is not None):
+            raise ValueError("a work item names a recorded grade (item.grade_id) or a captured candidate, exactly one")
+        return self
 
     @property
     def request_id(self) -> str:
         """The stable id of this measurement: everything that defines it, and no host path."""
         identity = self.model_dump(mode="json")
-        del identity["item"]["db"], identity["item"]["grade_id"]
+        del identity["item"]["db"], identity["item"]["grade_id"], identity["captured"]
         return hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
 
 
@@ -182,12 +207,17 @@ def write_row(db: str, row: study_rows.Replay) -> None:
             study_rows.record(conn, row)
 
 
-def stub_grade(db: str, item: Item, reason: str) -> int:
-    """The ``regrade`` row of a replay that measured nothing: an error on the original grade's episode."""
-    with contextlib.closing(results_schema.open_db(db)) as conn, conn:
-        episode, kernel, preset, datatype, source_mode = conn.execute(
-            "SELECT episode_id, kernel, preset, datatype, source_mode FROM grades WHERE id = ?", (item.grade_id,)
-        ).fetchone()
+def stub_grade(work: WorkItem, reason: str) -> int:
+    """The row of a replay that measured nothing: an error on the episode it replays."""
+    item, cfg = work.item, from_config()
+    with contextlib.closing(results_schema.open_db(item.db)) as conn, conn:
+        if work.captured is None:
+            episode, kernel, preset, datatype, source_mode = conn.execute(
+                "SELECT episode_id, kernel, preset, datatype, source_mode FROM grades WHERE id = ?", (item.grade_id,)
+            ).fetchone()
+        else:
+            episode, kernel = work.captured.episode, item.kernel
+            preset, datatype, source_mode = cfg.preset.text, cfg.datatype, item.source_mode.text
         values: dict[str, results_schema.Value] = {
             "preset": preset,
             "datatype": datatype,
@@ -197,9 +227,44 @@ def stub_grade(db: str, item: Item, reason: str) -> int:
             "commit_sha": commit_sha(),
             "status": ERROR_STATUS,
             "reason": reason,
-            "of_grade_id": item.grade_id,
+            "of_grade_id": item.grade_id or None,
         }
-        return results_db.add_grade(conn, episode, kernel, "regrade", ts_ms=now_ms(), values=values)[0]
+        kind = "captured" if work.captured else "regrade"
+        return results_db.add_grade(conn, episode, kernel, kind, ts_ms=now_ms(), values=values)[0]
+
+
+def captured_submission(manifest: str, blobs: pathlib.Path) -> Submission:
+    """The bundle ``manifest`` as the submission its agent would have made of it. Raises ValueError for a bundle that
+    is more than its source units and LookupError for bytes that are gone or changed."""
+    bundle = json.loads(manifest)
+    units = [names[0] for names in capture.candidate_names(kernel_stem(bundle["task"]), bundle["language"])]
+    digests = {str(one["path"]): str(one["sha256"]) for one in bundle["files"]}
+    if extra := sorted(set(digests) - set(units)):
+        raise ValueError(f"no replay of a captured candidate with own build inputs: {', '.join(extra)}")
+    if bundle["build"]:
+        raise ValueError("no replay of an ungraded submission with a build request")
+    texts = []
+    for name in (unit for unit in units if unit in digests):
+        path = blobs / digests[name]
+        if not path.is_file() or file_sha256(path) != digests[name]:
+            raise LookupError(f"the stored bytes of {name} are missing or damaged")
+        texts.append(path.read_text(encoding="utf-8"))
+    return Submission(
+        language=delivered_language(bundle["language"]),
+        source=texts[0],
+        device_source=texts[1] if len(texts) > 1 else None,
+    )
+
+
+def submission_for(work: WorkItem) -> Submission:
+    """What ``work`` grades: its recorded grade's submission, or its captured bundle."""
+    if work.captured is None:
+        return submission_of(work.item)
+    with contextlib.closing(results_schema.open_db(work.item.db)) as conn:
+        found = conn.execute("SELECT manifest FROM bundles WHERE bundle_id = ?", (work.bundle_id,)).fetchone()
+    if found is None:
+        raise LookupError(f"{work.item.db} holds no bundle {work.bundle_id}")
+    return captured_submission(str(found[0]), pathlib.Path(work.captured.blobs))
 
 
 def note(state: pathlib.Path, request_id: str, event: Event) -> None:
@@ -291,7 +356,7 @@ def measure(work: WorkItem) -> tuple[int | None, Decision, str]:
     """Grade and record ``work`` as the live ``/submit`` does: ``(recorded grade id or None, decision, reason)``."""
     item = work.item
     try:
-        submission = submission_of(item)
+        submission = submission_for(work)
     except (LookupError, ValueError) as exc:
         return None, "unverified", f"source: {exc}"
     if delivery_hashes(submission) != work.sources:
@@ -317,7 +382,7 @@ def measure(work: WorkItem) -> tuple[int | None, Decision, str]:
         cfg.preset,
         final=final,
         path=item.db,
-        retimes=item.grade_id,
+        retimes=Retimed(None, work.captured.episode) if work.captured else Retimed(item.grade_id),
         on_judged=judged.append,
     )
     if answer.grade is None:
@@ -349,7 +414,7 @@ def replay(work: WorkItem, state: pathlib.Path) -> study_rows.Replay:
                 print(f"replay: {work.item.kernel} {work.item.episode_id}\n{traceback.format_exc()}", file=sys.stderr)
                 decision, reason = "infra_fault", f"judge crash: {type(exc).__name__}: {exc}"
             if grade_id is None:  # nothing was measured: the replay still has its own regrade row
-                grade_id = stub_grade(db, work.item, reason)
+                grade_id = stub_grade(work, reason)
         row = study_rows.Replay(
             replay_id=request_id,
             request_id=request_id,

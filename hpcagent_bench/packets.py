@@ -122,6 +122,18 @@ def tool_pages() -> frozenset[str]:
     )
 
 
+#: A skill page's call of the profiler: the tool by name, or its route.
+PROFILE_CALL = re.compile(r"`(?:POST )?/?profile`")
+
+
+def page_text(page: str) -> str:
+    """The text of skill page ``page``. Raises ValueError when none defines it."""
+    path = page_file(page)
+    if path is None:
+        raise ValueError(f"skill page {page!r} is neither shipped nor external")
+    return path.read_text(encoding="utf-8")
+
+
 def page_file(page: str) -> pathlib.Path | None:
     """The file of skill page ``page``: shipped, else a plugin's; None when none defines it."""
     shipped = SKILLS_DIR / page / "SKILL.md"
@@ -133,10 +145,7 @@ def page_file(page: str) -> pathlib.Path | None:
 @functools.lru_cache(maxsize=None, typed=True)
 def page_applies(page: str) -> Applies:
     """``page``'s ``applies:`` frontmatter block (:class:`Applies`)."""
-    path = page_file(page)
-    if path is None:
-        raise ValueError(f"skill page {page!r} is neither shipped nor external")
-    return split_frontmatter(path.read_text(encoding="utf-8"))[0].applies
+    return split_frontmatter(page_text(page))[0].applies
 
 
 def applies_to(page: str, language: str, image: str | None, multinode: bool) -> bool:
@@ -387,6 +396,13 @@ def resolve(
     overlays = (*config.current().prompt.overlays, *prompt_layers(spec))
     if refusal := submission_mode.study_refusal(env, (*packet.tools, *packet.mcp), overlays):
         raise ValueError(f"packet spec {spec!r}: {refusal}")
+    mode = submission_mode.current(env)
+    if mode.study and not mode.allows(submission_mode.Capability.PROFILE):
+        described = [page for page in packet.pages if PROFILE_CALL.search(page_text(page))]
+        if described:
+            raise ValueError(
+                f"packet spec {spec!r}: {mode.text} serves no `profile`, and these pages call it: {described}"
+            )
     return packet
 
 

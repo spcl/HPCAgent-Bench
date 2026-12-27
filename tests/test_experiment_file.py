@@ -154,6 +154,15 @@ def test_a_key_a_script_reads_under_its_own_name_is_pinned_under_both(tmp_path: 
     assert (pinned["JUDGE_SLOTS_PER_NODE"], pinned["CLAUDE_BARE"]) == ("2", "1")
 
 
+# Reproducer (never remove): `config.judge.drain_reserve_s: 1200` reached run_cluster.sh as 1200.0, whose `$(( ))` ended the
+# job before its results were merged; a null reached a script as the text null (GRADE_CPUS=null).
+def test_a_script_reads_whole_seconds_and_an_empty_null(tmp_path: pathlib.Path) -> None:
+    doc = compiled(tmp_path, {"config": {"judge": {"drain_reserve_s": 1200, "grade_cpus": None}}})[2]
+    pinned = serialized(doc, tmp_path)
+    assert (pinned["JUDGE_DRAIN_RESERVE_SECONDS"], pinned["HPCAGENT_BENCH_JUDGE_DRAIN_RESERVE_S"]) == ("1200", "1200")
+    assert (pinned["GRADE_CPUS"], pinned["HPCAGENT_BENCH_JUDGE_GRADE_CPUS"]) == ("", "null")
+
+
 def test_a_config_key_present_at_its_default_is_explicit(tmp_path: pathlib.Path) -> None:
     """Presence, not value: a key written at config.yaml's default is pinned over the site/protocol value, so a
     file can restore that default; the old value-based rule dropped it and let the site's value win.
