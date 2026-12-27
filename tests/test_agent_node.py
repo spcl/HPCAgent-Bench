@@ -2,11 +2,13 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """hpcagent_agent/node.py: one agent node's run file, model endpoint and driver, run with stub programs."""
 
+import contextlib
 import json
 import os
 import pathlib
 import shlex
 import signal
+import socket
 import subprocess
 import sys
 import threading
@@ -174,6 +176,18 @@ def test_a_litellm_node_dials_its_own_proxy_and_stops_it(
     assert not node.alive(f"http://127.0.0.1:{free_tcp_port}/")
 
 
+@pytest.fixture(name="port_pair")
+def port_pair_fixture() -> int:
+    """The first of two neighbouring free ports, for the proxies of two key slots."""
+    while True:
+        with socket.socket() as first, socket.socket() as second:
+            first.bind(("127.0.0.1", 0))
+            port = int(first.getsockname()[1])
+            with contextlib.suppress(OSError, OverflowError):
+                second.bind(("127.0.0.1", port + 1))
+                return port
+
+
 SERVICE = {
     "INFERENCE_SOURCE": "service",
     "INFERENCE_NODELIST": "",
@@ -194,11 +208,11 @@ def service_step(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, port: 
 # Reproducer (never remove): every proxy, the driver and through it any process of the node read all keys of the pool in
 # their environment (node.start_service_proxies)
 def test_a_service_node_runs_a_proxy_per_key_and_no_other_process_holds_one(
-    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, free_tcp_port: int
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, port_pair: int
 ) -> None:
-    env = service_step(tmp_path, monkeypatch, free_tcp_port)
+    env = service_step(tmp_path, monkeypatch, port_pair)
     assert sorted((tmp_path / "litellm-ran").read_text().splitlines()) == [
-        f"{free_tcp_port + slot} LITELLM_UPSTREAM_AUTHORIZATION_{slot}=Bearer sk-up-{slot} "
+        f"{port_pair + slot} LITELLM_UPSTREAM_AUTHORIZATION_{slot}=Bearer sk-up-{slot} "
         f"LITELLM_UPSTREAM_KEY_{slot}=sk-up-{slot}"
         for slot in range(2)
     ]
@@ -235,6 +249,36 @@ def test_a_port_that_another_jobs_proxy_holds_is_not_ready(
     finally:
         other.kill()
         other.wait()
+
+
+# Reproducer (never remove): the slots were asked one after the other under one deadline, so a proxy that ran without
+# answering used it up: the others counted as down and the node gave up (node.start_service_proxies)
+@pytest.mark.parametrize(("answering", "started"), [({1}, True), (set(), False)])
+def test_a_proxy_that_does_not_answer_leaves_the_other_keys_in_use(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    answering: set[int],
+    started: bool,
+) -> None:
+    monkeypatch.setattr(node, "PROXY_TIMEOUT_S", 0.2)
+    monkeypatch.setattr(node, "PROXY_POLL_S", 0.01)
+    monkeypatch.setattr(node, "litellm", lambda config, port: ["sleep", "60"])
+    monkeypatch.setattr(
+        node, "alive", lambda url, token: url in [f"http://127.0.0.1:{4000 + k}/v1/models" for k in answering]
+    )
+    for slot in range(2):
+        monkeypatch.setenv(f"LITELLM_UPSTREAM_KEY_{slot}", f"sk-up-{slot}")
+    keys = ("inference.litellm_port=4000", "inference.service.base_url=https://svc/v1")
+    run = planned(tmp_path, {**job_env(tmp_path), **SERVICE}, *keys)
+    step = node.Node(run, run_config.job_facts(run), 0)
+    step.folder.mkdir(parents=True)
+    try:
+        assert node.start_service_proxies(step) is started
+    finally:
+        step.close()
+    said = capsys.readouterr().err
+    assert {slot for slot in range(2) if f"key slot {slot}'s proxy did not start" in said} == {0, 1} - answering
 
 
 # Reproducer (never remove): a proxy that died was never started again, so every later episode of its key failed

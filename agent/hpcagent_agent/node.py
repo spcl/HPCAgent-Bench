@@ -232,19 +232,18 @@ def start_service_proxies(node: Node) -> bool:
         return True
     # Asked with the job's own key: a proxy that an earlier line of the job left on the port refuses it.
     token = os.environ.get("VLLM_API_KEY", "")
-    deadline, up = time.monotonic() + PROXY_TIMEOUT_S, 0
-    for slot, proxy in enumerate(proxies):
-        ready = False
-        while proxy.process.poll() is None and time.monotonic() < deadline:
-            if ready := alive(f"http://{LOOPBACK}:{base + slot}/v1/models", token):
-                break
-            time.sleep(PROXY_POLL_S)
-        up += ready
-        if not ready:
-            print(f"agent node {node.rank}: key slot {slot}'s proxy did not start; see {proxy.log}", file=sys.stderr)
+    deadline, down = time.monotonic() + PROXY_TIMEOUT_S, dict(enumerate(proxies))
+    while True:
+        # Every slot each round: one that hangs says nothing about the others.
+        down = {slot: p for slot, p in down.items() if not alive(f"http://{LOOPBACK}:{base + slot}/v1/models", token)}
+        if all(proxy.process.poll() is not None for proxy in down.values()) or time.monotonic() >= deadline:
+            break
+        time.sleep(PROXY_POLL_S)
+    for slot, proxy in down.items():
+        print(f"agent node {node.rank}: key slot {slot}'s proxy did not start; see {proxy.log}", file=sys.stderr)
     node.keeper = threading.Thread(target=keep_running, args=(node, proxies), daemon=True)
     node.keeper.start()
-    return up > 0
+    return len(down) < len(proxies)
 
 
 def node_replicas(node: Node) -> tuple[str, ...]:
