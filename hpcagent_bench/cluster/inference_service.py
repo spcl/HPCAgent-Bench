@@ -196,14 +196,9 @@ ROLE_CREDENTIALS = frozenset({"HF_TOKEN", "SERPAPI_API_KEY", "WEBSEARCH_LLM_API_
 NO_CREDENTIALS = ("HPCAGENT_BENCH_", "SLURM", "PMI")
 
 
-#: Names the file load_service_keys (env_layers.sh) reads keys from.
-KEYS_FILE_ENV = "INFERENCE_SERVICE_KEYS_FILE"
-
-
 def credentials(environ: Mapping[str, str]) -> list[str]:
     """The set variables run_cluster.sh stops exporting before its first step: what holds a credential by its name but
-    for :data:`ROLE_CREDENTIALS` and settings, the keys the setup's service names, however they are spelled, and the path
-    of their file."""
+    for :data:`ROLE_CREDENTIALS` and settings, and the keys the setup's service names, however they are spelled."""
     named: list[str] = []
     for entry in (name.strip() for name in environ.get("INFERENCE_SERVICE_KEY_ENV", "").split(",") if name.strip()):
         named += starred_names(entry, environ) if entry.endswith("*") else [entry]
@@ -212,7 +207,6 @@ def credentials(environ: Mapping[str, str]) -> list[str]:
         name
         for name in environ
         if name in named
-        or name == KEYS_FILE_ENV
         or (judge_key.holds_credential(name) and name not in kept and not name.startswith(NO_CREDENTIALS))
     )
 
