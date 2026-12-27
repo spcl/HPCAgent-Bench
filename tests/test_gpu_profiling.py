@@ -783,8 +783,8 @@ def test_rocprof_reports_find_the_csvs_even_when_v3_nests_them(tmp_path: pathlib
 
 
 def test_rocprof_reports_name_which_kind_of_nothing_came_back(tmp_path: pathlib.Path) -> None:
-    """Three different silences: the device was refused, the tool died, or the tool ran and wrote no report. They
-    have three different fixes, so they get three different causes."""
+    """Four different silences: the device was refused, the tool died, nothing was dispatched, or dispatches were traced
+    and not summarized. They have different fixes, so they get different causes."""
     denied = gpu_profiling.rocprof_reports
     with pytest.raises(gpu_profile_stats.GpuProfilerUnavailable) as ei:
         denied(tmp_path, tool="rocprofv3", proc=completed(1, stderr="rocr: unable to open /dev/kfd: Permission denied"))
@@ -796,6 +796,13 @@ def test_rocprof_reports_name_which_kind_of_nothing_came_back(tmp_path: pathlib.
     assert ei.value.cause == "rocprof_failed"
     assert "134" in str(ei.value)
 
+    with pytest.raises(gpu_profile_stats.GpuProfilerUnavailable) as ei:
+        denied(tmp_path, tool="rocprofv3", proc=completed(0, stdout="done"))
+    # Reproducer (never remove): rocprofv3 writes no kernel summary for zero dispatches, and a submission that launched
+    # nothing was reported as a host fault (profiler review, finding 4).
+    assert ei.value.cause == "no_kernels"
+
+    write_rocprof(tmp_path, {gpu_profiling.KERNEL_TRACE_CSV: ROCPROF_CSVS[gpu_profiling.KERNEL_TRACE_CSV]}, nested=True)
     with pytest.raises(gpu_profile_stats.GpuProfilerUnavailable) as ei:
         denied(tmp_path, tool="rocprofv3", proc=completed(0, stdout="done"))
     assert ei.value.cause == "rocprof_report_missing"

@@ -501,12 +501,13 @@ def rocprof_reports(
     """What ``tool`` left in ``outdir`` as ``{report suffix: rows}``; ``proc`` tells a refusal from an empty answer."""
     found: dict[str, pathlib.Path | None] = {suffix: rocprof_csv(outdir, suffix) for suffix in ROCPROF_REPORTS}
     if found[KERNEL_STATS_CSV] is None:
-        raise rocprof_failure(proc, tool)
+        raise rocprof_failure(proc, tool, dispatched=found[KERNEL_TRACE_CSV] is not None)
     return {suffix: parse_csv(path.read_text()) if path else [] for suffix, path in found.items()}
 
 
-def rocprof_failure(proc: subprocess.CompletedProcess[str], tool: str) -> GpuProfilerUnavailable:
-    """Classify a ``tool`` run that produced no kernel report, separating device-access refusals."""
+def rocprof_failure(proc: subprocess.CompletedProcess[str], tool: str, *, dispatched: bool) -> GpuProfilerUnavailable:
+    """Classify a ``tool`` run that produced no kernel report. rocprofv3 writes a summary only when it has rows, so a
+    clean run without one launched no kernel, unless its trace shows a dispatch (``dispatched``)."""
     detail = ((proc.stderr or "") + (proc.stdout or "")).strip()[-600:]
     if any(marker in detail.lower() for marker in AMD_PERMISSION_MARKERS):
         return GpuProfilerUnavailable(
@@ -519,9 +520,11 @@ def rocprof_failure(proc: subprocess.CompletedProcess[str], tool: str) -> GpuPro
         return GpuProfilerUnavailable(
             "rocprof_failed", f"{tool} exited {proc.returncode} without a kernel report: {detail or 'no output'}"
         )
+    if not dispatched:
+        return empty_trace(tool)
     return GpuProfilerUnavailable(
         "rocprof_report_missing",
-        f"{tool} exited 0 but wrote no '*{KERNEL_STATS_CSV}': this build does not support "
+        f"{tool} traced dispatches but wrote no '*{KERNEL_STATS_CSV}': this build does not support "
         "'--stats' in the form asked for (rocprofv3 needs ROCm >= 6.2)",
     )
 
