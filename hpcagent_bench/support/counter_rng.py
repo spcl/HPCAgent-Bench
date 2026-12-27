@@ -43,6 +43,7 @@ __all__ = [
     "normal",
     "normal_affine_field",
     "normal_field",
+    "permutation_field",
     "uniform",
     "uniform_affine_field",
     "uniform_field",
@@ -262,3 +263,11 @@ def integers_field(
     if fast is None:
         return field(lambda index: integers(index, seed, bound, stream, xp), shape, xp, np.int64, first)
     return fast.integers(xp.empty(shape, dtype=np.int64), first, seed, bound, stream)
+
+
+def permutation_field(count: int, seed: int, stream: int = 0, xp: ModuleType = np) -> NDArray[np.int64]:
+    """The indices below ``count`` in the order of their :func:`bits`, the same in every array library."""
+    fast = accelerator(np) if xp is np else None
+    if fast is None:
+        return xp.argsort(bits(xp.arange(count, dtype=xp.uint64), seed, stream, xp), kind="stable")
+    return fast.permutation(count, seed, stream)

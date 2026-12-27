@@ -22,6 +22,8 @@ __all__ = [
     "ABS_MAX_BLOCK",
     "AFFINE_TILE",
     "BLOCK",
+    "BUCKETS",
+    "BUCKET_SHIFT",
     "CENTRE",
     "GAMMA",
     "MIX_SHIFT_1",
@@ -40,6 +42,8 @@ __all__ = [
     "abs_max",
     "abs_max_kernel",
     "blocks",
+    "bucket_count_kernel",
+    "bucket_scatter_kernel",
     "default_threads",
     "hashed",
     "integers",
@@ -47,6 +51,7 @@ __all__ = [
     "normal",
     "normal_affine",
     "normal_kernel",
+    "permutation",
     "pool",
     "run",
     "uniform",
@@ -62,6 +67,9 @@ NORMAL_BLOCK = BLOCK >> 2
 AFFINE_TILE = 1 << 16
 #: The fewest elements a thread scans in :func:`abs_max`.
 ABS_MAX_BLOCK = 1 << 20
+#: :func:`permutation` splits its keys by their top 10 bits: a bucket of a 10**8 element draw fits in the L2 cache.
+BUCKET_SHIFT = np.uint64(reference.WORD_BITS - 10)
+BUCKETS = 1 << 10
 
 GAMMA = np.uint64(reference.GAMMA)
 MULTIPLIER_1 = np.uint64(reference.MULTIPLIER_1)
@@ -146,6 +154,27 @@ def abs_max_kernel(values: NDArray[np.floating[Any]]) -> float:
         if magnitude > peak:
             peak = magnitude
     return peak
+
+
+@numba.njit(nogil=True, cache=True)
+def bucket_count_kernel(counts: NDArray[np.int64], first: int, stop: int, key: np.uint64) -> None:
+    """Add to ``counts`` how many hashes of the indices ``first`` to ``stop`` fall in each bucket."""
+    for index in range(first, stop):
+        counts[hashed(np.uint64(index), key) >> BUCKET_SHIFT] += 1
+
+
+@numba.njit(nogil=True, cache=True)
+def bucket_scatter_kernel(
+    keys: NDArray[np.uint64], order: NDArray[np.int64], slots: NDArray[np.int64], first: int, stop: int, key: np.uint64
+) -> None:
+    """Write the hash and the index of ``first`` to ``stop`` to the next slot of its bucket (``slots`` advances)."""
+    for index in range(first, stop):
+        value = hashed(np.uint64(index), key)
+        bucket = value >> BUCKET_SHIFT
+        slot = slots[bucket]
+        keys[slot] = value
+        order[slot] = index
+        slots[bucket] = slot + 1
 
 
 def default_threads() -> int:
@@ -302,3 +331,36 @@ def integers(
     """Fill the int64 ``out`` with the integer draw below ``bound`` of the flat indices ``first`` onward."""
     arguments = (np.uint64(reference.key(seed, stream)), np.uint64(bound))
     return run(integers_kernel, out, first, arguments, block, threads)
+
+
+def permutation(
+    count: int, seed: int, stream: int, block: int = BLOCK, threads: int | None = None
+) -> NDArray[np.int64]:
+    """The indices below ``count`` in the order of their hashes. The hash is a bijection, so no two keys are equal and
+    every correct sort returns this one array."""
+    workers = threads or default_threads()
+    ranges = blocks(count, block, workers)
+    if len(ranges) < 2:
+        return np.argsort(reference.bits(np.arange(count, dtype=np.uint64), seed, stream))
+    key = np.uint64(reference.key(seed, stream))
+    keys, order = np.empty(count, dtype=np.uint64), np.empty(count, dtype=np.int64)
+    counts = np.zeros((len(ranges), BUCKETS), dtype=np.int64)
+
+    def on_ranges(kernel: Callable[[NDArray[np.int64], int, int], None], per_range: NDArray[np.int64]) -> None:
+        for future in [pool(workers).submit(kernel, own, *part) for own, part in zip(per_range, ranges, strict=True)]:
+            future.result()
+
+    on_ranges(lambda own, start, stop: bucket_count_kernel(own, start, stop, key), counts)
+    # Bucket by bucket, and inside a bucket range by range: every range writes to slots of its own.
+    ends = np.cumsum(counts.T).reshape(BUCKETS, len(ranges))
+    slots = np.ascontiguousarray((ends - counts.T).T)
+    on_ranges(lambda own, start, stop: bucket_scatter_kernel(keys, order, own, start, stop, key), slots)
+    edges = [0, *ends[:, -1].tolist()]
+
+    def sort_bucket(bucket: int) -> None:
+        inside = slice(edges[bucket], edges[bucket + 1])
+        order[inside] = order[inside][np.argsort(keys[inside])]
+
+    for future in [pool(workers).submit(sort_bucket, bucket) for bucket in range(BUCKETS)]:
+        future.result()
+    return order

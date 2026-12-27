@@ -172,11 +172,9 @@ class CounterGenerator:
         return self.scalar_or_array(values, size)
 
     def permutation(self, x: int | NDArray[Any]) -> NDArray[Any]:
-        """A permutation of ``range(x)``, or of ``x``'s first axis: the stable order of one 64-bit hash per
-        position, which every array library sorts the same way."""
+        """A permutation of ``range(x)``, or of ``x``'s first axis: the order of one 64-bit hash per position."""
         count = int(x) if isinstance(x, (int, np.integer)) else int(x.shape[0])
-        keys = counter_rng.bits(self.xp.arange(count, dtype=self.xp.uint64), self.seed, self.next_stream(), self.xp)
-        order = self.xp.argsort(keys, kind="stable")
+        order = counter_rng.permutation_field(count, self.seed, self.next_stream(), self.xp)
         if isinstance(x, (int, np.integer)):
             return order
         return x[order]
