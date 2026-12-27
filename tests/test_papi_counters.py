@@ -14,7 +14,7 @@ from collections.abc import Callable, Iterator, Sequence
 
 import pytest
 
-from hpcagent_bench import flags, osinfo
+from hpcagent_bench import flags, osinfo, paths
 from hpcagent_bench.categories import Language, Preset
 from hpcagent_bench.flags import Mode
 from hpcagent_bench.harness import papi, papi_threads, profile_request, profiling
@@ -942,3 +942,37 @@ def test_a_serial_kernel_is_refused_as_not_openmp_rather_than_reported_balanced(
     assert report["imbalance"] is None
     assert "per_thread" in report["missing"]
     assert "'papi'" in report["missing"]
+
+
+#: Which presets PAPI 7.2's papi_events.csv defines on the CPUs we run on, for the metrics where they differ.
+GRACE = ("PAPI_L3_DCM", "PAPI_L3_DCA", "PAPI_RES_STL", "PAPI_INT_INS", "PAPI_TLB_DM", "PAPI_FP_OPS")
+ZEN4 = ("PAPI_FMA_INS", "PAPI_TLB_DM", "PAPI_FP_OPS")
+SAPPHIRE_RAPIDS = ("PAPI_L3_TCM", "PAPI_DP_OPS", "PAPI_SP_OPS")
+
+
+# Reproducer (never remove): Grace has no PAPI_L3_TCM, so every DRAM ratio was unavailable on a CPU that counts L3
+# data misses (review of 1.2.1).
+@pytest.mark.parametrize(
+    ("cpu", "presets", "l3", "absent"),
+    [
+        ("Grace", GRACE, "PAPI_L3_DCM", ["fma_instructions"]),
+        ("Zen 4", ZEN4, None, ["stalled_cycles", "l3_cache_misses", "integer_instructions"]),
+        (
+            "Sapphire Rapids",
+            SAPPHIRE_RAPIDS,
+            "PAPI_L3_TCM",
+            ["stalled_cycles", "data_tlb_misses", "integer_instructions", "fma_instructions"],
+        ),
+    ],
+    ids=["grace", "zen4", "sapphire-rapids"],
+)
+def test_the_page_names_what_each_cpu_cannot_count(
+    cpu: str, presets: tuple[str, ...], l3: str | None, absent: list[str]
+) -> None:
+    terms = papi.resolve("l3_cache_misses", presets)
+    assert (papi.expression(terms) if terms else None) == l3
+    varying = ("stalled_cycles", "l3_cache_misses", "data_tlb_misses", "integer_instructions", "fma_instructions")
+    assert [metric for metric in varying if papi.resolve(metric, presets) is None] == absent
+    page = (paths.ROOT / "hpcagent_bench" / "skills" / "profiling" / "SKILL.md").read_text()
+    row = next(line for line in page.splitlines() if line.startswith("| ") and cpu in line)
+    assert [metric for metric in varying if f"`{metric}`" in row.split("|")[2]] == absent, row
