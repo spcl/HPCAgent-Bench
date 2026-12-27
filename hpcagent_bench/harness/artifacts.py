@@ -710,7 +710,8 @@ def packed(
         # An archive of an earlier pack may never have reached the disk.
         settle(run_dir, directory)
         before = {
-            str(file.relative_to(run_dir)): stamp(file) for file in data_guard.listed(run_dir / episode.worker).files
+            str(file.relative_to(run_dir)): data_guard.stamp(file)
+            for file in data_guard.listed(run_dir / episode.worker).files
         }
         held = proven(run_dir, episode, directory, planned, removal=True)
         # Without a record the job's end cut the episode off: owed finds and times it by its loose prompt and transcript.
@@ -789,21 +790,17 @@ def proven(
     return wanted
 
 
-def stamp(file: pathlib.Path) -> tuple[int, int, int]:
-    """The size, modification and change time of ``file`` (a link's own): a write moves one of them."""
-    status = file.lstat()
-    return (status.st_size, status.st_mtime_ns, status.st_ctime_ns)
-
-
 def remove_worker_files(run_dir: pathlib.Path, episode: Episode, proved: Mapping[str, tuple[int, int, int]]) -> None:
     """Remove the files of a packed episode's worker directory but :data:`LOOSE_KEEP`: only what is in ``proved``
-    (the :func:`stamp` each file had before :func:`proven` read it), the files that hold a key, and sockets. Exits before
+    (the :func:`data_guard.stamp` each file had before :func:`proven` read it), the files that hold a key, and sockets. Exits before
     the first removal when another file is there or one was written since."""
     worker = run_dir / episode.worker
     found = data_guard.listed(worker)
     names = {str(file.relative_to(run_dir)): file for file in found.files}
     if unproven := [
-        name for name, file in names.items() if not episode.key_file(name) and proved.get(name) != stamp(file)
+        name
+        for name, file in names.items()
+        if not episode.key_file(name) and proved.get(name) != data_guard.stamp(file)
     ]:
         raise SystemExit(
             f"artifacts: {len(unproven)} files of {episode.label} came or changed after its archive was checked, first "
@@ -1135,6 +1132,7 @@ def build_parser() -> argparse.ArgumentParser:
     staged = sub.add_parser("stage", help="restore the episodes a problems file continues (run_cluster.sh)")
     staged.add_argument("problems", type=pathlib.Path)
     staged.add_argument("run_dir", type=pathlib.Path)
+    run_identity.add_verbs(sub)
     return parser
 
 
@@ -1167,14 +1165,14 @@ def run(args: argparse.Namespace) -> int:
                 return subprocess.run(submit_command(args), check=False).returncode
             threads = 0 if in_job() else politely()
             status = 0
-            # Every run directory is packed whatever an earlier one did; each failure is printed, the exit is 1.
-            run_dirs = (
-                [run for root in args.run_dir for run in fused_runs(root, args.job)] if args.job else args.run_dir
-            )
-            for root in args.run_dir if args.job else ():
-                if not fused_runs(root, args.job):  # its line failed before it made a run directory
+            run_dirs: list[pathlib.Path] = []
+            for root in args.run_dir:
+                found = fused_runs(root, args.job) if args.job else [root]
+                if not found:  # its line failed before it made a run directory
                     print(f"runs pack: {root} holds no run of job {args.job}", file=sys.stderr)
                     status = 1
+                run_dirs += found
+            # Every run directory is packed whatever an earlier one did; each failure is printed, the exit is 1.
             for run_dir in run_dirs:
                 try:
                     report(pack_run(run_dir, remove_loose=args.remove_loose, threads=threads), "packed")
@@ -1203,7 +1201,8 @@ def run(args: argparse.Namespace) -> int:
                 print(problem, file=sys.stderr)
             print(f"{run_dir}: {len(index(run_dir))} archives, {len(problems)} problems")
             return 1 if problems else 0
-    raise AssertionError(args.command)
+        case _:
+            return run_identity.run(args)
 
 
 if __name__ == "__main__":

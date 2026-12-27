@@ -229,7 +229,7 @@ Every extract's usage gives the episode's own token record: Claude
 Code's `tokens.json` totals from the restored logs, the runners' `usage.jsonl` counts.
 
 `collect archive` removes nothing unless given `--remove-sources`: then, after the verify, it checks
-the tar against the copy (every file listed, `tar --diff` clean) and every root against the copy as it
+the tar against the copy (every file with its bytes) and every root against the copy as it
 is now (every collected file with its bytes, every episode's transcript extract made again from the
 root and compared with the copy's, so a transcript that grew after the copy blocks the removal, every episode archive
 against the copy and its index, so a job packed after the copy blocks it too, every

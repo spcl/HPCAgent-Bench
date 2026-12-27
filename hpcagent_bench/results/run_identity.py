@@ -36,6 +36,7 @@ __all__ = [
     "UNKNOWN_UID",
     "ArchivedRun",
     "RunRecord",
+    "add_verbs",
     "adopt",
     "ensure",
     "fill_rows",
@@ -44,6 +45,7 @@ __all__ = [
     "locate_archived",
     "main",
     "read",
+    "run",
     "run_dbs",
     "search_roots",
 ]
@@ -345,10 +347,8 @@ def sqlite_text(value: str) -> str:
     return "'" + value.replace("'", "''") + "'"
 
 
-def build_parser() -> argparse.ArgumentParser:
-    """CLI parser for run-identity verbs."""
-    parser = argparse.ArgumentParser(prog="hpcagent-bench runs", description=(__doc__ or "").split("\n\n", 1)[0])
-    sub = parser.add_subparsers(dest="command", required=True)
+def add_verbs(sub: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
+    """Add the run-identity verbs of ``hpcagent-bench runs`` to ``sub``."""
     ensure_ = sub.add_parser("ensure", help="print a run folder's uid, writing its RUN.json first if it has none")
     ensure_.add_argument("run_dir", type=pathlib.Path)
     locate_ = sub.add_parser("locate", help="print the folder of the run with this uid")
@@ -366,12 +366,17 @@ def build_parser() -> argparse.ArgumentParser:
         default=[],
         help="a database outside the runs whose rows name them (pooled, canon); repeatable",
     )
-    return parser
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """CLI entry for run-identity verbs."""
-    args = build_parser().parse_args(sys.argv[1:] if argv is None else list(argv))
+    """Command line of the run-identity verbs alone (run_cluster.sh)."""
+    parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n", 1)[0])
+    add_verbs(parser.add_subparsers(dest="command", required=True))
+    return run(parser.parse_args(argv))
+
+
+def run(args: argparse.Namespace) -> int:
+    """Run the verb ``args`` names."""
     match args.command:
         case "ensure":
             print(ensure(args.run_dir).run_uid)
