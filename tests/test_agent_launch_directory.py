@@ -141,7 +141,7 @@ def test_a_fused_waves_setups_are_staged_beside_the_env(tmp_path: pathlib.Path) 
     run_dir = tmp_path / "run"
     setups = run_dir / "setups"
     setups.mkdir(parents=True)
-    for suffix in (".resolved", ".env", ".jsonl", ".keys", ".run.json"):
+    for suffix in (".resolved", ".env", ".jsonl", ".run.json"):
         (setups / f"setup-c{suffix}").write_text("x\n")
     (setups / "setup-c.config.json").write_text(json.dumps({"record.model": "m", "record.db_path": "/judge.db"}))
     env_file = tmp_path / "job.env"

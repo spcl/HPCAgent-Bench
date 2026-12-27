@@ -161,12 +161,11 @@ def test_each_fused_setup_resolves_its_own_keys_and_nothing_of_another(
     spec = {setup: {"env": [f"{key}={value}" for key, value in overlay.items()]} for setup, overlay in SETUPS.items()}
     setups_file.write_text(json.dumps({"setups": spec}), encoding="utf-8")
     fused_dir = tmp_path / "setups"
-    fused_split.split(job_env, problems, setups_file, fused_dir)
+    keys_of = fused_split.split(job_env, problems, setups_file, fused_dir)
     assert list(fused_split.SetupsFile.model_validate_json(setups_file.read_text()).setups) == list(SETUPS)
     for setup in SETUPS:
-        keys = (fused_dir / f"{setup}.keys").read_text(encoding="utf-8").split()
         resolved = fused_dir / f"{setup}.resolved"
-        resolved.write_text("".join(f"{key}={SETUPS[setup][key]}\n" for key in keys), encoding="utf-8")
+        resolved.write_text("".join(f"{key}={SETUPS[setup][key]}\n" for key in keys_of[setup]), encoding="utf-8")
         run_file.write_values(resolved, fused_dir / f"{setup}{fused.SETUP_CONFIG_SUFFIX}")
     monkeypatch.setenv(fused.SETUPS_DIR_ENV, str(fused_dir))
     fused.read_setup_config.cache_clear()

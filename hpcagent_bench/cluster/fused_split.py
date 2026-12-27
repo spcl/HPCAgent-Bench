@@ -2,8 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Split a fused owed wave into one setup-shaped env and problems file per setup.
 
-Writes ``<setup>.env`` (job lines plus overlay, overlay wins), ``<setup>.keys`` naming the overlay's keys,
-and per-setup problems lines."""
+Writes ``<setup>.env`` (job lines plus overlay, overlay wins) and ``<setup>.jsonl``, its problems."""
 
 import pathlib
 import re
@@ -50,8 +49,11 @@ def line_key(line: str) -> str:
     return match.group(1) if match else ""
 
 
-def split(env_path: pathlib.Path, problems_path: pathlib.Path, setups_path: pathlib.Path, out: pathlib.Path) -> None:
-    """Split a fused job's env and problems files into one pair per setup under ``out``."""
+def split(
+    env_path: pathlib.Path, problems_path: pathlib.Path, setups_path: pathlib.Path, out: pathlib.Path
+) -> dict[str, list[str]]:
+    """Split a fused job's env and problems files into one pair per setup under ``out``. The keys of each setup's
+    overlay."""
     job_lines = [
         line for line in env_path.read_text(encoding="utf-8").splitlines() if line_key(line) not in JOB_FILE_KEYS
     ]
@@ -66,22 +68,21 @@ def split(env_path: pathlib.Path, problems_path: pathlib.Path, setups_path: path
         if env_file not in by_setup:
             raise SystemExit(f"fused_split: {problems_path}:{number} names env file {env_file!r}, not in {setups_path}")
         by_setup[env_file].append(line)
+    owned: dict[str, list[str]] = {}
     # Every setup is checked before any is written: a refused wave leaves nothing for a later attempt's `*.env` glob.
     for name, spec in setups.items():
         if not SETUP_ID.match(name):
             raise SystemExit(f"fused_split: {name!r} is not a setup name")
         if not by_setup[name]:
             raise SystemExit(f"fused_split: setup {name} has no problem in {problems_path}")
-        keys = [line_key(line) for line in spec.env]
-        if not all(keys) or any(key in JOB_FILE_KEYS for key in keys):
+        owned[name] = [line_key(line) for line in spec.env]
+        if not all(owned[name]) or any(key in JOB_FILE_KEYS for key in owned[name]):
             raise SystemExit(f"fused_split: setup {name} overlay has a line that is not KEY=VALUE or names a job file")
     out.mkdir(parents=True, exist_ok=True)
     for name, spec in setups.items():
-        overlay = spec.env
-        keys = [line_key(line) for line in overlay]
-        owned = set(keys)
         problems = out / f"{name}.jsonl"
         problems.write_text("\n".join(by_setup[name]) + "\n", encoding="utf-8")
-        lines = [line for line in job_lines if line_key(line) not in owned] + overlay + [f"PROBLEMS_FILE={problems}"]
+        kept = [line for line in job_lines if line_key(line) not in owned[name]]
+        lines = [*kept, *spec.env, f"PROBLEMS_FILE={problems}"]
         (out / f"{name}.env").write_text("\n".join(lines) + "\n", encoding="utf-8")
-        (out / f"{name}.keys").write_text("".join(f"{key}\n" for key in keys), encoding="utf-8")
+    return owned
