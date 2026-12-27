@@ -453,6 +453,8 @@ Runs at float64, the default, are unchanged unless a line says so.
 - **mini-SWE-agent's `miniswe.traj.json` no longer holds the model API key.** The files of earlier releases do: remove
   `api_key` from them, or revoke the key, before you share them.
 - Session files and episode archives can show a key that an agent printed. `collect` does not search file contents.
+- The OpenHands SDK is no longer given the model key and the judge token in the configuration of its MCP servers, which
+  it saves with the conversation. SDK 1.58.2 masks them there, and the archives relied on it. A server of a plugin gets no credential of the agent's environment under OpenHands.
 - The OpenHands runner waits for a `/submit` as long as its grade may take. A shell command of the native runners
   returns at its time limit although a detached process still runs.
 - Two `collect archive` runs that write into one folder keep each other's lines of `archives.jsonl`.
