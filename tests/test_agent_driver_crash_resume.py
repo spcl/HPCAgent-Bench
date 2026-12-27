@@ -1213,6 +1213,25 @@ def test_a_session_the_service_always_refuses_uses_up_its_attempts(
     assert len(promoted) == int(cause == "relaunch_limit")
 
 
+# Reproducer (never remove): with three keys an outage of the service's accounts refused an episode three times within
+# seconds, which ended it, where the same episode on one key waited the outage out (ServiceWait.moved)
+def test_two_keys_that_refuse_in_a_row_are_followed_by_a_wait(tmp_path: pathlib.Path) -> None:
+    launches, started = list[dict[str, str]](), list[float]()
+    recorded = service_spawner([refused_leg("API Error: 401 no access")] * 2, launches)
+
+    def spawn(*args: object, **named: object) -> object:
+        started.append(time.monotonic())
+        return recorded(*args, **named)
+
+    env = (*HOSTED_ENV, ("VLLM_REPLICA_URLS", ",".join(f"http://127.0.0.1:{4000 + slot}/v1" for slot in range(3))))
+    slots = service_keys(tmp_path, "K0", "K1", "K2")
+    run_agent(tmp_path, spawn, env, slots=slots, overrides={"REFUSED_REST_S": 1.0})
+    record = EpisodeRecord.model_validate_json((tmp_path / capture.WORKDIR / "tokens.json").read_bytes())
+    assert (record.cause, record.returncode) == ("agent", 0)
+    assert record.inference_key.startswith("K0,K1"), "the first refusal alone costs no wait"
+    assert started[2] - started[1] >= 1.0
+
+
 def test_a_single_key_that_refuses_two_episodes_ends_them_as_owed(tmp_path: pathlib.Path) -> None:
     """Nothing is left to wait for, so the second episode ends at once, and one not started yet does not start."""
     slots, launches = service_keys(tmp_path, "K0"), list[dict[str, str]]()

@@ -131,10 +131,13 @@ class ServiceWait:
             self.refusals = 0
 
     def moved(self, closing: Closing, seconds: float) -> bool:
-        """Whether the episode can go on: on another key at once, or once its own has rested ``seconds``. False when the
-        job stops the agents or no key is left."""
+        """Whether the episode can go on: on another key at once, or once its own has rested ``seconds``. After a second
+        refusal in a row it waits that long for any key, since the keys may all share an outage. False when the job stops
+        the agents or no key is left."""
         if self.lease is None:
             return not JOB_CANCELLED.wait(seconds)
         if not closing.refused:
             self.lease.slots.rest(self.lease.slot, seconds)
+        elif self.refusals > 1 and JOB_CANCELLED.wait(seconds):
+            return False
         return self.lease.move(JOB_CANCELLED)
