@@ -287,10 +287,12 @@ def run_command(
     cwd: str | None = None,
     timeout: float | None = None,
     cpus: frozenset[int] = frozenset(),
+    stdin: str | None = None,
 ) -> subprocess.CompletedProcess[str]:
     """``subprocess.run(argv, capture_output=True, text=True, timeout=timeout)`` that, inside an
     :func:`abandoned_by` block, also stops once the event is set, returning what it printed so far. Non-empty
-    ``cpus`` pin the command, and so everything it starts, to those CPUs before it execs.
+    ``cpus`` pin the command, and so everything it starts, to those CPUs before it execs. ``stdin`` is written to its
+    standard input.
 
     The command leads its own process group and every early end (the timeout, the abandon event, an
     exception in the caller) kills the whole group: a profile is ``perf`` over a python child over a
@@ -301,6 +303,7 @@ def run_command(
     started = time.monotonic()
     with subprocess.Popen(
         list(argv),
+        stdin=None if stdin is None else subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
@@ -313,9 +316,10 @@ def run_command(
         try:
             while True:
                 try:
-                    out, err = proc.communicate(timeout=poll)
+                    out, err = proc.communicate(stdin, timeout=poll)
                     break
                 except subprocess.TimeoutExpired:
+                    stdin = None  # communicate keeps what is unsent and refuses to be given it again
                     if timeout is not None and (abandoned is None or time.monotonic() - started >= timeout):
                         kill_group(proc)
                         raise subprocess.TimeoutExpired(proc.args, timeout, *proc.communicate()) from None
