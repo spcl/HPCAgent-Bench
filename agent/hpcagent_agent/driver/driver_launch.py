@@ -41,9 +41,11 @@ from hpcagent_agent.driver.driver_records import (
     TOKEN_POLL_SECONDS,
     AttemptCause,
     AutoSubmit,
+    LegClock,
     SpanMark,
     attempt_cause,
     auto_submit,
+    read_leg_clock,
     read_new_lines,
 )
 from hpcagent_agent.driver.driver_sandbox import (
@@ -93,6 +95,7 @@ __all__ = [
     "open_tool_use_stall_seconds",
     "promote_at_agent_exit",
     "resume_command",
+    "seconds_run",
     "spent_its_submission",
     "start_agent",
     "start_runner",
@@ -368,6 +371,23 @@ def transcript_closing(log_path: pathlib.Path) -> Closing:
         asked_at=asked_at(events, begun, turns, failing=retrying or fault is not None),
         retrying=retrying,
     )
+
+
+def seconds_run(workdir: pathlib.Path) -> float | None:
+    """The clock of an episode that a kill left without a record, over all its launches: from its start to its last sign
+    of life, without what its service kept it and without the request left unanswered then. None when its stamp does not
+    say when it began."""
+    begun = http_json.read_episode_stamp(workdir / http_json.EPISODE_FILE).start_ms
+    if begun is None:
+        return None
+    log = workdir / "claude.log"
+    stopped = log.stat().st_mtime
+    leg = read_leg_clock(workdir) or LegClock(start_ms=int(stopped * 1000), service_seconds=0.0)
+    closing = transcript_closing(log)
+    unanswered = not closing.recorded or closing.api_timeout or closing.refused
+    if unanswered and closing.asked_at is not None:
+        stopped = min(stopped, max(closing.asked_at, leg.start_ms / 1000))
+    return max(0.0, stopped - begun / 1000 - leg.service_seconds)
 
 
 def claude_closing(workdir: pathlib.Path) -> Closing:

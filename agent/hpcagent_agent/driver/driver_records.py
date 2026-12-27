@@ -18,6 +18,7 @@ import time
 from collections.abc import Callable, Mapping
 from typing import NamedTuple, TextIO
 
+import pydantic
 import yaml
 
 from hpcagent_agent import prompt_blocks, run_config, submission_mode
@@ -52,6 +53,7 @@ __all__ = [
     "BUDGET_CLOSING",
     "CANCELLED_MARKER",
     "CLEAN_ENDS",
+    "CLOCK_NAME",
     "CONTEXT_OVERFLOW_MARK",
     "COST_KEYS",
     "CPF_TOOL_PAGES",
@@ -90,6 +92,7 @@ __all__ = [
     "AttemptCause",
     "AutoSubmit",
     "CrashRelaunch",
+    "LegClock",
     "Restored",
     "SpanMark",
     "agent_rootfs_mode",
@@ -124,6 +127,7 @@ __all__ = [
     "previous_attempt_returncode",
     "prompt_layer_sources",
     "prompt_layers",
+    "read_leg_clock",
     "read_lines",
     "read_new_lines",
     "remove_entries",
@@ -132,7 +136,6 @@ __all__ = [
     "skill_reminder",
     "spent_seconds",
     "stamp_promoted_leg",
-    "stamp_service_seconds",
     "start_source",
     "task_token_totals",
     "transcript_total_tokens",
@@ -141,6 +144,7 @@ __all__ = [
     "watch_for_job_cancellation",
     "write_cost_record",
     "write_episode_stamp",
+    "write_leg_clock",
 ]
 
 
@@ -271,12 +275,30 @@ def write_episode_stamp(workdir: pathlib.Path, folder: pathlib.Path, kernel: str
         )
 
 
-def stamp_service_seconds(workdir: pathlib.Path, seconds: float) -> None:
-    """Add to the episode's stamp how long its service has kept it: ``owed`` times an episode that leaves no record."""
-    path = workdir / http_json.EPISODE_FILE
-    stamp = http_json.read_episode_stamp(path).model_copy(update={"service_seconds": round(seconds, 1)})
+class LegClock(pydantic.BaseModel):
+    """What :data:`CLOCK_NAME` says of an episode's last leg: ``owed`` times an episode that a kill left without a record
+    by it (``driver_launch.seconds_run``)."""
+
+    model_config = pydantic.ConfigDict(frozen=True, extra="forbid")
+
+    #: When the leg began (epoch ms), which dates its first request.
+    start_ms: int
+    #: Seconds the episode's service had kept it in this launch by then (``service_wait``), no part of its clock.
+    service_seconds: float
+
+
+def read_leg_clock(workdir: pathlib.Path) -> LegClock | None:
+    """The clock in ``workdir``; None when there is none, or a kill tore it."""
+    try:
+        return LegClock.model_validate_json((workdir / CLOCK_NAME).read_bytes())
+    except (OSError, ValueError):
+        return None
+
+
+def write_leg_clock(workdir: pathlib.Path, start_ms: int, service_seconds: float) -> None:
+    clock = LegClock(start_ms=start_ms, service_seconds=round(service_seconds, 1))
     with contextlib.suppress(OSError):
-        path.write_text(stamp.model_dump_json(exclude_unset=True) + "\n", encoding="utf-8")
+        (workdir / CLOCK_NAME).write_text(clock.model_dump_json() + "\n", encoding="utf-8")
 
 
 def spent_seconds(problem: Problem) -> float:
@@ -720,6 +742,8 @@ def clear_cancelled(workdir: pathlib.Path) -> None:
 KNOWLEDGE_USAGE_NAME = "knowledge-usage.jsonl"
 #: The worker's own copy of the run file, in the workdir: the seal covers the directory of the driver's.
 WORKER_RUN_NAME = "worker-run.json"
+#: The driver's clock of the episode's last leg, in the workdir (:class:`LegClock`).
+CLOCK_NAME = "clock.json"
 #: What a fresh relaunch KEEPS in the worker directory (plus the submission marker and moved transcripts).
 RELAUNCH_KEEPS: frozenset[str] = frozenset(
     {

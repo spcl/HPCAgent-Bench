@@ -117,11 +117,11 @@ from hpcagent_agent.driver.driver_records import (
     restored_episode,
     spent_seconds,
     stamp_promoted_leg,
-    stamp_service_seconds,
     transcript_total_tokens,
     watch_for_job_cancellation,
     write_cost_record,
     write_episode_stamp,
+    write_leg_clock,
 )
 from hpcagent_agent.driver.driver_sandbox import (
     McpUnavailable,
@@ -368,6 +368,7 @@ def run_agent(
             observer.enter(agent_dir, ledger_offset + crash_attempts)
         # The span of this ledger line's own run: from before its first harness call to its last run's end.
         started = SpanMark.now()
+        write_leg_clock(workdir, started.utc_ms, service.seconds)
         # The job stopped the agents before this one was done, or its service is gone: the episode ends here, and `owed`
         # continues it.
         cut, cut_by, held_back = False, "the job stopped the agents", ""
@@ -476,7 +477,6 @@ def run_agent(
                     held_back = held_back_by(returncode, closing) if attempt_crashed else ""
                     if held_back:
                         service.charge(closing, leg_started)
-                        stamp_service_seconds(workdir, service.seconds)
                         deadline = clock_end + service.seconds if timeout_s else 0.0
                     spent = deadline and time.monotonic() >= deadline
                     cause = attempt_cause(returncode, closing)
@@ -507,7 +507,6 @@ def run_agent(
                         cause = AttemptCause.LIMIT
                     if held_back:
                         stopped_by = service.wait(closing, leg_started, held_back, log)
-                        stamp_service_seconds(workdir, service.seconds)
                         if stopped_by:
                             cut, cut_by = True, stopped_by
                             break
@@ -544,6 +543,7 @@ def run_agent(
                     since = mark_resume(log, log_path, tokens_path, workdir, session, returncode, next_attempt)
                     leg = harness.resume(context, session, REPLY_CAP_CONTINUE_PROMPT if capped else CRASH_RESUME_PROMPT)
                     leg_started = SpanMark.now()
+                    write_leg_clock(workdir, leg_started.utc_ms, service.seconds)
                     if observer is not None:
                         observer.enter(agent_dir, next_attempt)
                     try:

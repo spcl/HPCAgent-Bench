@@ -688,6 +688,7 @@ def test_an_episode_cut_off_after_a_relaunch_is_archived_and_stays_owed(
         run,
         {
             f"{worker}/prompt.txt": "the task\n",
+            f"{worker}/episode.json": '{"start_ms": 1000}\n',
             f"{worker}/attempts.jsonl": '{"attempt": 1}\n',
             f"{worker}/mcp.json": json.dumps(config),
         },
