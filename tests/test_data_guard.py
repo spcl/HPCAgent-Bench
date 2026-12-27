@@ -372,6 +372,27 @@ def test_archive_moves_nothing_when_an_entry_cannot_be_read(
         assert "shared/agent-0/note.c" in tar.getnames()
 
 
+def test_archive_moves_nothing_when_a_file_is_written_after_it_was_compared(
+    finished_job: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """# Reproducer: a file written between the compare of the tar and the removal went with its new content."""
+    note = finished_job / "shared" / "agent-0" / "note.c"
+    note.write_text("int x;")
+    tar = subprocess.run
+
+    def then_a_late_write(command: list[str], **options: object) -> object:
+        done = tar(command, **options)
+        if "--compare" in command:
+            note.write_text("int late;")
+        return done
+
+    with monkeypatch.context() as patch, pytest.raises(SystemExit, match="note.c changed.*nothing moved"):
+        patch.setattr(data_guard.subprocess, "run", then_a_late_write)
+        data_guard.archive(finished_job)
+    assert note.read_text() == "int late;"
+    assert not list(finished_job.glob("*workspaces.tar*"))
+
+
 def test_archive_moves_a_file_whose_name_is_not_utf_8(finished_job: pathlib.Path) -> None:
     # Reproducer: the names went to tar as strict UTF-8, so one such file failed the end of its job.
     name = os.fsdecode(b"shared/agent-0/b\xff")

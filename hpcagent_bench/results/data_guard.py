@@ -42,6 +42,7 @@ __all__ = [
     "real",
     "remove",
     "seal",
+    "stamp",
     "unsealed",
     "walked",
     "within",
@@ -155,6 +156,12 @@ def listed(top: pathlib.Path) -> Listing:
         for name in sorted(names):
             found.add(folder / name)
     return found
+
+
+def stamp(file: pathlib.Path) -> tuple[int, int, int]:
+    """The size, modification and change time of ``file`` (a link's own): a write moves one of them."""
+    status = file.lstat()
+    return (status.st_size, status.st_mtime_ns, status.st_ctime_ns)
 
 
 def graded_record(run_dir: pathlib.Path) -> list[pathlib.Path]:
@@ -279,6 +286,7 @@ def archive(run_dir: pathlib.Path, *, dry_run: bool = False) -> int:
     names = "".join(f"{entry.relative_to(run_dir)}\0" for entry in (*entries.folders, *entries.files))
     partial = run_dir / f".{run_layout.WORKSPACES_ARCHIVE}.partial"
     with unsealed(run_dir):
+        before = {file: stamp(file) for file in entries.files}
         for command in (["--create", f"--file={partial}"], ["--compare", f"--file={partial}"]):
             if partial.exists():
                 sync(partial)
@@ -288,6 +296,9 @@ def archive(run_dir: pathlib.Path, *, dry_run: bool = False) -> int:
             if done.returncode != 0:
                 partial.unlink(missing_ok=True)
                 raise SystemExit(f"data_guard archive: {' '.join(tar[:2])} exited {done.returncode}: {done.stderr!r}")
+        if changed := [file for file in entries.files if stamp(file) != before[file]]:
+            partial.unlink()
+            raise SystemExit(f"data_guard archive: {changed[0]} changed while it was archived; nothing moved")
         partial.rename(target)
         sync(run_dir)
         for entry in (*entries.files, *entries.empty):
