@@ -267,6 +267,12 @@ def episodes(run: pathlib.Path) -> list[EpisodeRecord]:
     return [EpisodeRecord.model_validate_json(record.read_bytes()) for record in records]
 
 
+def said(job: Job, model: str) -> str:
+    """The end of what the line of ``model`` wrote, to read a failure by."""
+    logs = sorted((job.root / "site" / ".rendered").glob(f"fused-*/logs/*mixed-{model}.*"))
+    return "\n".join(f"== {log.name}\n{log.read_text(encoding='utf-8', errors='replace')[-6000:]}" for log in logs)
+
+
 def test_the_example_file_becomes_one_line_per_model(job: Job) -> None:
     said = job.staged.stdout.splitlines()
     assert [line.split(") as ")[1].split(",")[0] for line in said if line.startswith("joint: ")] == LINES
@@ -280,7 +286,7 @@ def test_the_three_sources_run_at_the_same_time_and_every_episode_ends_with_an_a
     assert order[:3] == [["start", line] for line in LINES]
     for model, run in job.runs.items():
         records = episodes(run)
-        assert len(records) == 6, model
+        assert len(records) == 6, said(job, model)
         assert {(record.cause, record.returncode) for record in records} == {("agent", 0)}, model
         assert {record.setup for record in records} == {f"mixed-{model}-c", f"mixed-{model}-c-lang-skills"}
         with contextlib.closing(sqlite3.connect(run / "results.db")) as conn:
