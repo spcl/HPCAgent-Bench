@@ -33,7 +33,7 @@ from hpcagent_bench import paths
 from hpcagent_bench.harness.episodes import EpisodeRecord
 from hpcagent_bench.results import owed_classes
 from tests import results_seed
-from tests.fresh_module import get_in_driver, module_at, set_in_driver
+from tests.fresh_module import fresh, get_in_driver, module_at, set_in_driver
 
 REPO = paths.ROOT
 FIXTURES = REPO / "tests" / "fixtures" / "claude_driver_golden"
@@ -165,6 +165,17 @@ def run_agent(
         problem.update(stamps or {})
         agent_driver.run_agent(problem, 2, capture.NODE_DIR, list(capture.JUDGES), 7, 3, slots=slots)
     return driver
+
+
+def counted_waits(waits: list[int]) -> dict[str, object]:
+    """:func:`run_agent` overrides under which each wait on the service is over at once: ``waits`` gets the refusals in a
+    row before it, which decide its length."""
+
+    def wait(streak: int) -> float:
+        waits.append(streak)
+        return 0.0
+
+    return {"throttle_wait": wait}
 
 
 def resumed_run(root: pathlib.Path) -> tuple[pathlib.Path, list[tuple[list[str], pathlib.Path]], ModuleType]:
@@ -531,10 +542,11 @@ def test_a_throttled_runner_waits_resumes_and_costs_no_attempt(tmp_path: pathlib
             end.write_text(json.dumps({"reason": "api_timeout", "turns": 2, "throttled": True}))
         return process
 
-    run_agent(tmp_path, spawn, infra_attempts=3, throttle_waits=(0.2, 0.2), config=RUNNER_CONFIG)
+    waits: list[int] = []
+    run_agent(tmp_path, spawn, infra_attempts=3, config=RUNNER_CONFIG, overrides=counted_waits(waits))
     assert len(launches) == 2
     record = runner_record(tmp_path)
-    assert (record["cause"], record["throttled_seconds"], record["resumes"]) == ("agent", 0.2, 0)
+    assert (record["cause"], record["resumes"], waits) == ("agent", 0, [0])
 
 
 # Reproducer (never remove): a runner whose very first request was throttled has no checkpoint to resume, and it was
@@ -553,10 +565,12 @@ def test_a_runner_throttled_before_its_first_checkpoint_waits_and_starts_over(tm
         return process
 
     # Two attempts are left: the two refusals spend none, the lost request of the third launch spends one.
-    run_agent(tmp_path, spawn, infra_attempts=2, throttle_waits=(0.2, 1.0), config=RUNNER_CONFIG)
+    waits: list[int] = []
+    run_agent(tmp_path, spawn, infra_attempts=2, config=RUNNER_CONFIG, overrides=counted_waits(waits))
     record = runner_record(tmp_path)
     assert len(launches) == 4
-    assert (record["cause"], record["throttled_seconds"]) == ("agent", pytest.approx(0.2 + 0.4))
+    assert (record["cause"], waits) == ("agent", [0, 1])
+    assert (record["fresh_relaunches"], record["uncharged_relaunches"]) == (2, 2)  # `owed` charges the difference
 
 
 def unresumable_init() -> str:
@@ -1029,7 +1043,8 @@ def test_a_throttled_end_waits_resumes_and_costs_no_attempt(tmp_path: pathlib.Pa
         stdout.flush()
         return capture.RecordedProcess(1 if first else 0)
 
-    run_agent(tmp_path, spawn, infra_attempts=3, throttle_waits=(0.2, 0.2))
+    waits: list[int] = []
+    run_agent(tmp_path, spawn, infra_attempts=3, overrides=counted_waits(waits))
     assert len(launches) == 2
     assert launches[1][0][launches[1][0].index("--resume") + 1] == SESSION
     workdir = tmp_path / capture.WORKDIR
@@ -1037,7 +1052,7 @@ def test_a_throttled_end_waits_resumes_and_costs_no_attempt(tmp_path: pathlib.Pa
     assert [(line["crashed"], line["cause"]) for line in lines] == [(False, "agent")]
     record = json.loads((workdir / "tokens.json").read_text(encoding="utf-8"))
     assert record["tokens_billed"] == 1000 + 1200 + 1350 + 1500 + 270
-    assert (record["output"], record["throttled_seconds"]) == (270, 0.2)
+    assert (record["output"], waits) == (270, [0])
     assert "throttled (HTTP 429)" in (workdir / "claude.log").read_text(encoding="utf-8")
 
 
@@ -1047,8 +1062,8 @@ def test_a_throttled_end_waits_resumes_and_costs_no_attempt(tmp_path: pathlib.Pa
 def test_the_throttle_wait_doubles_over_refusals_in_a_row_and_restarts_after_progress(
     tmp_path: pathlib.Path, turns: int
 ) -> None:
-    """Two legs refused before any answer wait 0.1 s then 0.2 s; a third leg that took turns before its refusal waits
-    0.1 s again: the service admitted requests in between."""
+    """Two legs refused before any answer wait the first and the second time; a third leg that took turns before its
+    refusal waits the first time again: the service admitted requests in between."""
     refusal = "API Error: 429 rate limit exceeded"
     legs = [
         [init_line(), result(refusal, is_error=True, turns=turns)],
@@ -1056,10 +1071,14 @@ def test_the_throttle_wait_doubles_over_refusals_in_a_row_and_restarts_after_pro
         [*CRASHED_LEG[:-1], result(refusal, is_error=True, turns=3)],
     ]
     launches: list[dict[str, str]] = []
-    run_agent(tmp_path, service_spawner(legs, launches), infra_attempts=3, throttle_waits=(0.1, 10.0))
-    assert len(launches) == 4
-    record = json.loads((tmp_path / capture.WORKDIR / "tokens.json").read_text(encoding="utf-8"))
-    assert record["throttled_seconds"] == pytest.approx(0.1 + 0.2 + 0.1)
+    waits: list[int] = []
+    run_agent(tmp_path, service_spawner(legs, launches), infra_attempts=3, overrides=counted_waits(waits))
+    assert (len(launches), waits) == (4, [0, 1, 0])
+
+
+def test_the_throttle_wait_doubles_from_half_a_minute_to_ten() -> None:
+    fresh("agent_driver")
+    assert [driver_launch.throttle_wait(streak) for streak in (0, 1, 2, 5, 99)] == [30.0, 60.0, 120.0, 600.0, 600.0]
 
 
 def service_spawner(legs: list[list[str]], launches: list[dict[str, str]]) -> Callable[..., object]:
@@ -1299,13 +1318,14 @@ def test_a_throttled_first_request_waits_and_resumes_on_the_last_attempt(tmp_pat
         stdout.flush()
         return capture.RecordedProcess(1 if first else 0)
 
-    run_agent(tmp_path, spawn, infra_attempts=3, throttle_waits=(0.2, 0.2))
+    waits: list[int] = []
+    run_agent(tmp_path, spawn, infra_attempts=3, overrides=counted_waits(waits))
     assert len(launches) == 2
     assert launches[1][0][launches[1][0].index("--resume") + 1] == SESSION
     record = json.loads((tmp_path / capture.WORKDIR / "tokens.json").read_text(encoding="utf-8"))
-    assert (record["cause"], record["throttled_seconds"]) == ("agent", 0.2)
+    assert (record["cause"], waits) == ("agent", [0])
     # Every key the driver writes is one the merge reads: an unknown key made every 12-01 record unreadable.
-    assert EpisodeRecord.model_validate(record).throttled_seconds == 0.2
+    assert EpisodeRecord.model_validate(record).throttled_seconds == record["throttled_seconds"]
 
 
 THROTTLED_END = result("API Error: 429 rate limit exceeded", is_error=True, turns=3)

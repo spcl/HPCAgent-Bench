@@ -8,6 +8,7 @@ import dataclasses
 import os
 import sys
 import time
+from typing import TextIO
 
 from hpcagent_agent.driver import key_slots
 from hpcagent_agent.driver.driver_launch import throttle_wait
@@ -79,14 +80,13 @@ class ServiceWait:
         self.seconds += seconds
         self.unanswered += seconds
 
-    def hold(self) -> float:
-        """The seconds the next :meth:`wait` lasts at most, when no other key is free."""
-        return throttle_wait(self.streak)
-
-    def wait(self, closing: Closing, held_back: str) -> str:
+    def wait(self, closing: Closing, held_back: str, log: TextIO) -> str:
         """Wait until the episode can go on: at once on another key, or once its own has rested. "" then, else why the
         episode ends here."""
-        started, seconds = time.monotonic(), self.hold()
+        seconds = throttle_wait(self.streak)
+        log.write(f"\nagent_driver: {held_back}; waiting up to {seconds:.0f} s, then going on\n")
+        log.flush()
+        started = time.monotonic()
         served_by = self.lease.slot if self.lease is not None else 0
         goes_on = self.moved(closing, seconds)
         self.add(time.monotonic() - started)

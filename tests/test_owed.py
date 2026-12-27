@@ -331,6 +331,19 @@ def test_a_continued_episodes_earlier_resumes_are_spent_once(tmp_path: pathlib.P
     assert owed_classes.infra_attempts([job]) == {owed_classes.Run(TAG_KERNELS[0]): 4}
 
 
+# Reproducer (never remove): a runner that started over each time its service refused the first request spent the attempts of
+# its episode, so once the job ended `owed` left the episode out (owed_classes.record_attempts)
+def test_the_relaunches_a_service_caused_spend_no_attempt(tmp_path: pathlib.Path) -> None:
+    job = make_job(tmp_path, "100", "exp")
+    launch(tmp_path, "100", [problem_of(TAG_KERNELS[0], 1)])
+    relaunches = {"infra_attempts": 0, "resumes": 0, "fresh_relaunches": 6, "uncharged_relaunches": 6}
+    episode(job, 0, TAG_KERNELS[0], 143, 10, cancelled=True, cause="infra", relaunches=relaunches)
+    assert owed_classes.infra_attempts([job]) == {owed_classes.Run(TAG_KERNELS[0]): 0}
+    assert owed_classes.owed([owed_classes.Job("100", job, "exp")], TAG_RUNS[:1]) == {
+        TAG_RUNS[0]: owed_classes.OwedClass.INFRA
+    }
+
+
 @pytest.mark.parametrize("relaunches", [{"resumes": 1, "fresh_relaunches": 0}, {"resumes": 0, "fresh_relaunches": 1}])
 def test_a_resumed_and_a_fresh_relaunch_each_spend_one_attempt(
     tmp_path: pathlib.Path, relaunches: dict[str, int]

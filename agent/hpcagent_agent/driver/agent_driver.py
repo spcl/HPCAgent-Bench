@@ -499,9 +499,7 @@ def run_agent(
                         # (counted, unsolved, never rerun on a fresh clock).
                         cause = AttemptCause.LIMIT
                     if held_back:
-                        log.write(f"\nagent_driver: {held_back}; waiting up to {service.hold():.0f} s, then going on\n")
-                        log.flush()
-                        stopped_by = service.wait(closing, held_back)
+                        stopped_by = service.wait(closing, held_back, log)
                         if stopped_by:
                             cut, cut_by = True, stopped_by
                             break
@@ -662,6 +660,7 @@ def run_agent(
             **episode_interventions(network, knowledge_base, workdir),
             **({"inference_key": ",".join(lease.used)} if lease is not None else {}),
             **({"restored_repairs": restored_repairs} if restored else {}),
+            **({"uncharged_relaunches": uncharged} if uncharged else {}),
             "throttled_seconds": round(service.seconds, 1),
             **captured,
             # The episode's clock over every launch, what a resumed repair owes: throttled waits are no part of it.
