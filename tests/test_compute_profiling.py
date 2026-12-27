@@ -322,21 +322,21 @@ def test_ncu_counts_one_launch_after_the_warmup_launches(device_kernel: str | No
     ]
 
 
-def test_a_regex_device_kernel_is_refused_before_the_host_is_probed(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_regex_device_kernel_is_refused_before_the_host_is_probed(
+    make_judge: JudgeFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """``regex:k`` also matches every kernel whose name CONTAINS k, and the report says so only in its header."""
 
     def probed(language: str) -> str:
         raise AssertionError("the host was probed for a request that is malformed")
 
     monkeypatch.setattr(compute_profiling, "compute_check", probed)
-    with pytest.raises(ValueError, match="exact kernel name"):
-        compute_profiling.profile_compute_submission(
-            Submission(language=Language.C, source="void gemm_fp64(void) {}"),
-            Task("gemm", SourceMode.RESTRICTED, Language.C),
-            preset=Preset.S,
-            home=(pathlib.Path("/j"), "/a"),
-            device_kernel="regex:gemm",
-        )
+    from tests.test_gpu_profiling import gpu_submission
+
+    fields = {**gpu_submission("cuda").to_json(), "tool": "ncu", "device_kernel": "regex:gemm"}
+    status, answer = post_profile(make_judge(service_requests.ServiceConfig())[1], fields)
+    assert status == 400, answer
+    assert "exact kernel name" in str(answer["error"]), answer
 
 
 def test_an_amd_host_without_rocprof_compute_is_refused_by_that_name(monkeypatch: pytest.MonkeyPatch) -> None:

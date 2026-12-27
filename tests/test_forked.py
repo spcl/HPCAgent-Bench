@@ -72,6 +72,13 @@ def stream_then_hang(progress: multiprocessing.queues.Queue | None = None) -> No
     time.sleep(30)
 
 
+def test_a_command_may_print_any_byte() -> None:
+    # Reproducer (never remove): one byte outside UTF-8 raised UnicodeDecodeError, a ValueError, which `/profile` answered
+    # as a bad request without the program's output (profiler review, round 2, finding 3).
+    done = forked.run_command(["printf", r"a\377b"])
+    assert (done.returncode, done.stdout) == (0, "a\ufffdb")
+
+
 def test_ok_returns_value() -> None:
     r = run_forked(child_ok)
     assert r.ok

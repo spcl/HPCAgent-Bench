@@ -468,5 +468,20 @@ def test_a_field_the_tool_would_ignore_is_the_request_s_fault(
 ) -> None:
     monkeypatch.setattr(perf_reports, "perf_check", refuse_perf)
     status, answer = post_profile(make_judge(ServiceConfig())[1], fields)
+def test_a_profiler_that_wrote_nonsense_is_the_judges_fault(
+    make_judge: Callable[..., tuple[ThreadingHTTPServer, str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Reproducer (never remove): every ValueError of the whole run was a 400, a tool's unreadable cell included, so the
+    # agent was told to correct a correct request (profiler review, round 2, finding 3).
+    def unreadable(*args: object, **kwargs: object) -> None:
+        raise ValueError("could not convert string to float: '[N/A]'")
+
+    monkeypatch.setattr(profiling, "profile_submission", unreadable)
+    status, answer = post_profile(make_judge(ServiceConfig())[1], {"tool": "linuxperf"})
+    assert (status, answer.get("cause")) == (500, "judge_fault"), answer
+    status, answer = post_profile(make_judge(ServiceConfig())[1], {"tool": "linuxperf", "threads": 4})
+    assert status == 400, answer
+
+
     assert status == 400, answer
     assert named in str(answer["error"]), answer
