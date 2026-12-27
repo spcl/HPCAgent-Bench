@@ -19,6 +19,7 @@
 - conv2d_gelu_gap
 - conv2d_gn_scale_maxpool_clamp
 - conv2d_gn_tanh_hswish_res_lse
+- conv2d_hardswish_relu
 - conv2d_in_div
 - conv2d_min_add_mul
 - conv2d_min_tanh_tanh
