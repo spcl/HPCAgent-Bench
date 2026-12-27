@@ -73,7 +73,8 @@ class KernelOrigin(Coded):
     SUBMISSION = enum.auto()
     #: The judge's own staging. It uses cupy, which no compiled submission loads.
     JUDGE = enum.auto()
-    #: The HIP runtime's copy and fill shaders. They serve the judge's copies and the submission's alike.
+    #: The HIP runtime's copy and fill shaders. They serve the judge's copies and the submission's alike,
+    #: and nsys reports the same copies as memory operations.
     RUNTIME = enum.auto()
 
 
@@ -116,6 +117,8 @@ class LaunchRow(TypedDict):
     """One launch geometry, in the shape both vendors answer in. ``grid`` is BLOCKS on both."""
 
     name: str
+    #: A :class:`KernelOrigin`.
+    origin: str
     grid: list[int]
     block: list[int]
     threads_per_block: int
@@ -329,6 +332,7 @@ def launch_row(
     threads = block[0] * block[1] * block[2]
     return {
         "name": name,
+        "origin": kernel_origin(name).text,
         "grid": list(grid),
         "block": list(block),
         "threads_per_block": threads,
