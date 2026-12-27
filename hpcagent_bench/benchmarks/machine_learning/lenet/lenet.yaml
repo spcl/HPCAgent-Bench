@@ -40,4 +40,3 @@ args:
   fc3w: {shape: "(84, 10)", keep_draw: true}
   fc3b: (10,)
   out: {shape: "(N, 10)", out: true}
-  C_before_fc1: 0
