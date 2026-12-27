@@ -209,8 +209,9 @@ Runs at float64, the default, are unchanged unless a line says so.
   `Authorization` and `x-api-key`.
 - **A hosted model's address comes from its model block alone.** An exported `INFERENCE_SERVICE_BASE_URL` passed the
   checks and never reached the proxies, whose default address is another provider's.
-- No step of a job inherits the keys of the submitting shell. The agent step gets the keys of its own service. A keys file
-  (`INFERENCE_SERVICE_KEYS_FILE`) in the checkout or the site folder is refused, since a judge mounts both.
+- No step of a job inherits the keys of the submitting shell, those in lower case or named `..._KEY1`, `...APIKEY` or
+  `..._PAT` included. The agent step gets the keys of its own service. A keys file (`INFERENCE_SERVICE_KEYS_FILE`) in the
+  checkout or the site folder is refused, since a judge mounts both.
 - A launch leaves out a key that the service refuses, names it, and starts with the others. `inference.json` lists the
   keys in use. One refused key ended the launch.
 - Settings that a hosted setup does not honour are refused: a cap per key under a runner, `agent.llm_mode: litellm`, a
