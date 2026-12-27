@@ -629,25 +629,15 @@ def config_text() -> list[str]:
     return kept
 
 
-def template(edits: Mapping[str, object] | None = None, header: str = "", *, with_defaults: bool = False) -> str:
+def template(*, with_defaults: bool = False) -> str:
     """The experiment file template: every run key with its default, every required value empty, ``config: {}`` for
-    no pinned config key. ``with_defaults`` adds the full ``config.yaml`` inventory instead. ``edits`` (a dotted
-    key of ``scheduler``, ``resources`` or ``run`` -> its value) replaces defaults; ``header`` adds comment lines."""
+    no pinned config key. ``with_defaults`` adds the full ``config.yaml`` inventory instead."""
     values = Experiment.model_construct().model_dump()
-    for dotted, value in (edits or {}).items():
-        *trail, leaf = dotted.split(".")
-        node = values
-        for part in trail:
-            node = node[part]
-        if leaf not in node:
-            raise KeyError(f"template edit {dotted!r} names no key")
-        node[leaf] = value
     lines = [
         "# Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.",
         "# SPDX-License-Identifier: GPL-3.0-or-later",
         "# An HPCAgent-Bench experiment file (hpcagent-bench experiment template). Every key shows its default; fill",
         f"# the required values ({', '.join(REQUIRED)}) and edit the rest. docs/launch.md describes each section.",
-        *(f"# {line}" if line else "#" for line in header.splitlines()),
         "",
     ]
     for name in ("scheduler", "resources", "run"):
