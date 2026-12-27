@@ -216,3 +216,17 @@ def test_an_archive_indexed_while_another_writes_the_index_keeps_the_others_line
         index.write_text(other.model_dump_json() + "\n", encoding="utf-8")
     indexing.join()
     assert [entry.archive for entry in run_identity.read_index(tmp_path)] == ["theirs.tar", "mine.tar"]
+
+
+def test_adopt_of_one_run_leaves_the_canon_rows_of_an_experiment_with_more(
+    tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """# Reproducer: naming one run folder gave it every canon row of its experiment, whichever run had written it."""
+    folder = run_folder(tmp_path, "rev-llr40", "750001")
+    run_folder(tmp_path, "rev-llr40", "750002")
+    pooled = tmp_path / "canon.db"
+    row = {"run": "rev-llr40", "column": "numba", "kernel": "gemm", "preset": "S", "datatype": "float64"}
+    canon_db.record(pooled, [row | {"median_ms": 1.0, "status": "ok"}])
+    run_identity.adopt([folder], [pooled])
+    assert uids(pooled, "canon") == [run_identity.UNKNOWN_UID]
+    assert "rev-llr40 has several runs" in capsys.readouterr().err

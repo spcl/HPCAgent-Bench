@@ -308,7 +308,8 @@ def is_run(folder: pathlib.Path) -> bool:
 
 
 def adopt(roots: Sequence[pathlib.Path], dbs: Sequence[pathlib.Path] = ()) -> list[tuple[pathlib.Path, RunRecord, int]]:
-    """Adopt run folders: create records and fill uids in their DBs and ``dbs``."""
+    """Adopt run folders: create records and fill uids in their DBs and ``dbs``. A canon row names its experiment alone,
+    so it gets a uid only from the one run in its experiment's folder."""
     runs = [root for root in roots if is_run(root)]
     runs += [
         child
@@ -328,13 +329,20 @@ def adopt(roots: Sequence[pathlib.Path], dbs: Sequence[pathlib.Path] = ()) -> li
         per_experiment.setdefault(record.experiment, []).append(record)
     for db in dbs:
         for index, (run_dir, record, filled) in enumerate(adopted):
+            siblings = [folder for folder in run_dir.resolve().parent.iterdir() if is_run(folder)]
             where: dict[str, str] = {}
             if record.run_id.isdigit():
                 job = int(record.run_id)
                 where["episodes"] = f"job = {job}"
                 where["grades"] = f"episode_id IN (SELECT id FROM episodes WHERE job = {job})"
-            if len(per_experiment[record.experiment]) == 1:
+            if len(per_experiment[record.experiment]) == 1 and len(siblings) == 1:
                 where["canon"] = "run = " + sqlite_text(record.experiment)
+            else:
+                print(
+                    f"runs adopt: {record.experiment} has several runs: the canon rows of {db} do not say which one "
+                    f"wrote them and get no uid from {run_dir}",
+                    file=sys.stderr,
+                )
             if where:
                 adopted[index] = (run_dir, record, filled + fill_rows(db, record.run_uid, where))
     return adopted
