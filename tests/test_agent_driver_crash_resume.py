@@ -1448,6 +1448,37 @@ def test_a_tool_that_hangs_beside_one_that_returned_is_no_silence_of_the_service
     assert record.throttled_seconds == pytest.approx(given_back, abs=60)
 
 
+# Reproducer (never remove): one tool call that never got a result left every later request of the leg without a date, so an
+# outage in it stayed on the agent's clock (driver_launch.asked_at)
+@pytest.mark.parametrize("after_a_reply", [False, True])
+def test_a_call_that_lost_its_result_leaves_the_later_requests_dated(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, after_a_reply: bool
+) -> None:
+    """A reply breaks off after its call ``b``, which never runs. The CLI asks again, at once or after one more turn, and
+    the service answers no more. The time up to the last tool result stays the agent's."""
+
+    def calls(message: str, name: str) -> str:
+        block = {"type": "tool_use", "id": name, "name": "Bash", "input": {}}
+        return json.dumps({"type": "assistant", "message": {"id": message, "content": [block]}})
+
+    def returns(name: str, after: float) -> str:
+        block = {"type": "tool_result", "tool_use_id": name, "content": "ok"}
+        return json.dumps(json.loads(tool_result(after)) | {"message": {"content": [block]}})
+
+    ahead, launches = ahead_clock(monkeypatch), list[dict[str, str]]()
+    more = [calls("msg_a3", "c"), returns("c", 1200)] if after_a_reply else []
+    refusal = result("API Error: Request rejected (429) · allowance used up", is_error=True, turns=3)
+    broken = [init_line(), calls("msg_a1", "a"), returns("a", 600), calls("msg_a2", "b"), *more]
+    leg = [*broken, *[API_RETRY] * 10, refusal]
+    ran = 1200.0 if after_a_reply else 600.0
+    spawn = timed_legs([(leg, ran + GIVEN_UP_S)], ahead, launches)
+    run_agent(tmp_path, spawn, HOSTED_ENV, throttle_waits=(0.01, 0.01), slots=service_keys(tmp_path, "K0"))
+    record = EpisodeRecord.model_validate_json((tmp_path / capture.WORKDIR / "tokens.json").read_bytes())
+    assert (len(launches), record.cause) == (2, "agent")
+    assert record.throttled_seconds == pytest.approx(GIVEN_UP_S, abs=60)
+    assert record.spent_seconds == pytest.approx(ran + 600, abs=60)
+
+
 # Reproducer (never remove): after one failed request, a leg too short for a first token was taken for the next outage. Its time
 # was given back and its healthy key rested, over and over for six hours, where the clock had run out (service_wait.ended_by)
 def test_a_clock_that_runs_out_before_the_first_token_after_an_outage_is_the_limit(
