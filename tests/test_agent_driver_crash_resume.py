@@ -1188,6 +1188,18 @@ def test_an_outage_of_the_jobs_own_server_costs_no_attempt(tmp_path: pathlib.Pat
     assert owed_classes.record_attempts(record) == 1
 
 
+def test_a_server_that_stays_down_ends_the_episode_as_owed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+) -> None:
+    """The third request of 6 minutes passes the 15 that an episode waits. No node watches the servers of a pool."""
+    ahead, launches = ahead_clock(monkeypatch), list[dict[str, str]]()
+    env = (*capture.BASE_ENV, ("INFERENCE_SOURCE", "pool"))
+    spawn = timed_legs([(refused_leg(CONNECTION_REFUSED), 360.0)] * 9, ahead, launches)
+    run_agent(tmp_path, spawn, env, overrides=SERVER_DOWN, throttle_waits=(0.01, 0.01))
+    assert len(launches) == 3
+    assert owed_class(tmp_path) is owed_classes.OwedClass.INFRA
+
+
 @pytest.mark.parametrize(
     ("launch", "lost_before", "answered", "down", "ended"),
     [

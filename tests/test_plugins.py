@@ -109,8 +109,8 @@ def test_a_user_plugin_is_found_beside_the_shipped_ones(probe: pathlib.Path) -> 
 
 def test_a_plugin_tool_is_served_only_where_its_packet_carries_it(probe: pathlib.Path) -> None:
     agent_plugins.import_tools()
-    without = registry.Setup.read({agent_plugins.USER_PLUGIN_DIRS_ENV: str(probe.parent)})
-    carrying = registry.Setup.read({registry.PACKET_TOOLS_ENV: "probe_echo"})
+    without = registry.Setup.read({"LANGUAGE": "c", agent_plugins.USER_PLUGIN_DIRS_ENV: str(probe.parent)})
+    carrying = registry.Setup.read({"LANGUAGE": "c", registry.PACKET_TOOLS_ENV: "probe_echo"})
     assert "probe_echo" not in registry.served(without)
     served = registry.served(carrying)["probe_echo"]
     assert served.input_schema == {
