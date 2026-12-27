@@ -42,7 +42,6 @@ from hpcagent_agent.driver.token_fold import (
     request_completed,
     stream_message_id,
     track_open_message,
-    transcripts,
     usage_event,
 )
 from hpcagent_agent.records import ArchiveWorker, UsageLine, parse_log
@@ -73,6 +72,7 @@ __all__ = [
     "episode_cost",
     "episode_totals",
     "events_cost",
+    "extracted_workers",
     "final_attempt_start",
     "fold_prompt",
     "is_synthetic",
@@ -89,6 +89,8 @@ __all__ = [
     "usage_lines_cost",
     "usage_model_calls",
     "usage_records",
+    "worker_cost",
+    "worker_dirs",
 ]
 
 #: One episode's cost row. Mostly counts, plus the two strings that say where ``output`` came from.
@@ -906,6 +908,37 @@ def packed_workers(run_dir: pathlib.Path) -> list[pathlib.Path]:
     return [worker for worker in workers if not (worker / "prompt.txt").exists()]
 
 
+def worker_dirs(run_dir: pathlib.Path) -> list[pathlib.Path]:
+    """The worker directory of every episode of ``run_dir``."""
+    return sorted(path for path in run_dir.glob("agents/*/*") if path.is_dir())
+
+
+#: The extract a collected copy holds in place of a claude transcript (``hpcagent_bench.results.transcripts``).
+EXTRACT_NAME = "transcript.extract.jsonl.zst"
+
+
+def extracted_workers(run_dir: pathlib.Path) -> list[pathlib.Path]:
+    """The worker directories of the collected copy ``run_dir`` that hold an extract and no transcript to count."""
+    return [
+        worker
+        for worker in worker_dirs(run_dir)
+        if (worker / EXTRACT_NAME).is_file() and not attempt_transcripts(worker)
+    ]
+
+
+def worker_cost(worker_dir: pathlib.Path) -> CostRow | None:
+    """:func:`episode_cost` summed over every attempt of the episode in ``worker_dir``, those before a fresh relaunch
+    included, and their number as ``attempts``; None without a transcript. The texts of the row are the last attempt's."""
+    costs = [episode_cost(log) for log in attempt_transcripts(worker_dir)]
+    if not costs:
+        return None
+    row = dict(costs[-1])
+    for name, value in row.items():
+        if not isinstance(value, str):
+            row[name] = sum(cast("float", cost[name]) for cost in costs)
+    return row | {"attempts": len(costs)}
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("run_dirs", nargs="+", type=pathlib.Path)
@@ -919,7 +952,14 @@ def main() -> int:
             f"run `hpcagent-bench runs unpack {run_dir}` first",
             file=sys.stderr,
         )
-    if packed:
+    extracted = {run_dir: workers for run_dir in args.run_dirs if (workers := extracted_workers(run_dir))}
+    for run_dir, workers in extracted.items():
+        print(
+            f"{run_dir}: a copy with the transcript extracts of {len(workers)} episodes, first {workers[0].name}: "
+            "count the run itself or a `collect copy --full-transcripts` of it",
+            file=sys.stderr,
+        )
+    if packed or extracted:
         return 2
 
     rows: list[CostRow] = []
@@ -927,11 +967,10 @@ def main() -> int:
         if not run_dir.is_dir():
             print(f"no such run dir: {run_dir}", file=sys.stderr)
             continue
-        for log in transcripts(run_dir):
-            row = episode_cost(log)
-            row["run_dir"] = run_dir.name
-            row["episode"] = log.parent.name
-            rows.append(row)
+        for worker in worker_dirs(run_dir):
+            row = worker_cost(worker)
+            if row is not None:
+                rows.append(row | {"run_dir": run_dir.name, "episode": worker.name})
     if not rows:
         print("no transcripts found", file=sys.stderr)
         return 2
@@ -951,7 +990,7 @@ def main() -> int:
             "api_ms",
         ):
             total[key] += int(cast("float", row.get(key, 0)))
-    print(f"{len(rows)} episodes")
+    print(f"{len(rows)} episodes, {sum(int(row['attempts']) for row in rows)} attempts")
     print(f"  fresh input   {total['fresh_input']:>16,}")
     print(f"  cached input  {total['cached_input']:>16,}   billed at {CACHE_DISCOUNT:.0%}")
     print(f"  output        {total['output']:>16,}   every generated token, reasoning included")
@@ -971,12 +1010,18 @@ def main() -> int:
         fields = [
             "run_dir",
             "episode",
+            "attempts",
             "turns",
             "fresh_input",
             "cached_input",
             "output",
             "thinking_estimate",
             "compactions",
+            "compaction_estimate",
+            "lost_fresh_input",
+            "lost_cached_input",
+            "lost_output",
+            "lost_effective",
             "output_source",
             "output_delta_shape",
             "naive_total",

@@ -7,7 +7,7 @@
 # needs fastmcp 3, and so mcp < 2 -- a harness- dependency group of the one uv.lock cannot resolve, and
 # every group venv is synced with --package hpcagent-agent. This lock therefore never carries
 # hpcagent-agent: the launch hook puts the checkout's agent/ on this venv's path with a .pth, which is all
-# its runner imports (runner_common: pydantic and hpcagent_agent.coded). The driver's MCP server runs on
+# its runner imports (hpcagent_agent, with pydantic and the pydantic-settings mcp brings). The driver's MCP server runs on
 # the driver's interpreter, so the runner is only a client and talks to it over stdio on the wire both
 # mcp generations speak.
 [project]
