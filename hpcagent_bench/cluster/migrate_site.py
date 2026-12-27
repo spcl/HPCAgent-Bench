@@ -6,7 +6,7 @@
 
 The old form named settings by launch variable (``env:`` maps of ``INFERENCE_MODE: replicas``); the new one names
 ``config.yaml`` keys (``config:`` maps of ``inference.mode: replicas``). Every line of an env table is rewritten in
-place, comments and blank lines kept: a name becomes its dotted key (:data:`hpcagent_bench.cluster.site_schema.SHELL_NAMES`,
+place, comments and blank lines kept: a name becomes its dotted key (:data:`hpcagent_bench.cluster.site_schema.SHELL_NAMES`, ``OLD_NAMES``,
 or ``HPCAGENT_BENCH_<KEY>`` read as ``<key>``), a value is read as the launch file spelled it and written as the key's
 type (``[low, medium]`` as ``"low medium"``, ``"[1,2,4]"`` as ``[1, 2, 4]``), the third-party engine variables
 (``SGLANG_*``, ``AITER_*``, ``NCCL_*``, ``VLLM_*``) gather under ``inference.engine_env``, and ``HPCAGENT_BENCH_SYSTEM`` of a
@@ -60,7 +60,7 @@ class MigrateError(ValueError):
 
 def inverse_names() -> dict[str, str]:
     """Old env name -> the dotted key it stands for."""
-    names = {legacy: dotted for dotted, legacy in site_schema.SHELL_NAMES.items()}
+    names = {legacy: dotted for dotted, legacy in (site_schema.SHELL_NAMES | site_schema.OLD_NAMES).items()}
     for dotted, engines in site_schema.ENGINE_NAMES.items():
         names |= dict.fromkeys(engines.values(), dotted)
     names |= {config.env_name(dotted): dotted for dotted in config.FIELDS}

@@ -105,7 +105,7 @@ The function serves `plan_schema.MODEL_PATH` (the node replaces it with the snap
 `0.0.0.0:<inference.port>`, tensor-parallel over the node's GPUs. Under `pp` it takes size, rank and rendezvous from
 the `Placement` it is given; only rank 0 binds the port.
 The endpoint must answer `GET /v1/models`, `POST /v1/chat/completions` and, in the default
-`AGENT_LLM_MODE=direct`, Anthropic `POST /v1/messages` (`AGENT_LLM_MODE=litellm` fronts it with a proxy).
+`agent.llm_mode: direct`, Anthropic `POST /v1/messages` (`agent.llm_mode: litellm` fronts it with a proxy).
 
 ```bash
 sbatch -p mi300 containers/images/build_and_verify.sbatch <engine>
