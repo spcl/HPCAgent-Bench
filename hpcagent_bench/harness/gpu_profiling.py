@@ -12,8 +12,10 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from dataclasses import dataclass
 
+from hpcagent_agent import timeouts
 from hpcagent_agent.gpu_targets import ROCMINFO_TIMEOUT
 
 from hpcagent_bench import config, languages_offload, osinfo, seal
@@ -51,6 +53,7 @@ __all__ = [
     "AMD_COUNTER_NOTE",
     "AMD_OCCUPANCY_NOTE",
     "AMD_PERMISSION_MARKERS",
+    "BUDGET_SHARE",
     "CAUSES",
     "GFX_AGENT",
     "KERNEL_REPORT",
@@ -63,6 +66,7 @@ __all__ = [
     "MEM_TIME_REPORT",
     "MODULE",
     "NSYS_FORMAT",
+    "NSYS_REFUSALS",
     "NSYS_SAMPLE",
     "NSYS_TRACE",
     "NVIDIA_DEVICE",
@@ -74,15 +78,20 @@ __all__ = [
     "ROCM_INFO",
     "ROCPROF_CHILD_ENV",
     "ROCPROF_OUTDIR",
+    "ROCPROF_REFUSALS",
     "ROCPROF_REPORTS",
     "ROCPROF_TOOL",
     "ROCPROF_TRACE",
     "ROCTX_HEADER",
     "ROCTX_LIBRARY",
+    "RUNTIME_DENIALS",
     "SEALED_OUTSIDE_FLAG",
+    "STARTED_LINE",
     "STATS_STEM",
     "TRACE_REPORT",
+    "Budget",
     "GpuRun",
+    "Refusals",
     "child_argv",
     "empty_trace",
     "gpu_check",
@@ -95,23 +104,25 @@ __all__ = [
     "nsys_stats",
     "offload_traced",
     "origin_mark",
+    "output_tail",
     "per_rep_ns",
     "profile_amd_once",
+    "profile_deadline",
     "profile_gpu_once",
     "profile_gpu_submission",
     "profile_nvidia_once",
-    "record_failure",
     "recording",
+    "recording_failure",
     "render_report",
     "rocm_agents",
     "rocprof_check",
     "rocprof_command",
     "rocprof_csv",
     "rocprof_env",
-    "rocprof_failure",
     "rocprof_record",
     "rocprof_reports",
     "roctx_build_flags",
+    "run_failure",
     "shown",
     "submission_kernels",
     "traces_amd",
@@ -257,6 +268,65 @@ CAUSES = (
 
 
 @dataclass(frozen=True, slots=True)
+class Refusals:
+    """The causes one profiler refuses with when it leaves no recording."""
+
+    tool: str
+    markers: tuple[str, ...]
+    denied: str
+    failed: str
+    missing: str
+    fix: str
+
+
+NSYS_REFUSALS = Refusals(
+    "nsys",
+    PERMISSION_MARKERS,
+    "insufficient_permissions",
+    "nsys_failed",
+    "nsys_failed",
+    "run the container with --cap-add=CAP_SYS_ADMIN, or clear the driver's restricted-profiling gate "
+    "(NVreg_RestrictProfilingToAdminUsers=0, /proc/driver/nvidia/params)",
+)
+ROCPROF_REFUSALS = Refusals(
+    ROCPROF_TOOL,
+    AMD_PERMISSION_MARKERS,
+    "kfd_permission_denied",
+    "rocprof_failed",
+    "rocprof_report_missing",
+    "add the user to the 'render' and 'video' groups, or start the container with "
+    "'--device /dev/kfd --device /dev/dri --group-add render'",
+)
+
+#: What the measured child prints before it runs any of the submission: a tracer that could not start it never shows it.
+STARTED_LINE = "HPCAGENT_BENCH_TRACED_CHILD_STARTED"
+
+#: Lowercased host refusals that end a child which did start: the driver's and the HSA runtime's own words.
+RUNTIME_DENIALS = ("nvgpuctrperm", "unable to open /dev/kfd")
+
+#: The share of the router's wait on the judge a GPU profile may take from its build on. The rest is for the wait on a
+#: device slot, so ``timed_out`` reaches the agent and not the router's own timeout.
+BUDGET_SHARE = 0.5
+
+
+@dataclass(frozen=True, slots=True)
+class Budget:
+    """The time one GPU profile has left: ``cap`` seconds for any one step, and none past ``until`` (monotonic)."""
+
+    until: float
+    cap: float
+
+    def left(self) -> float:
+        """Seconds the next step may run."""
+        return min(self.cap, max(0.0, self.until - time.monotonic()))
+
+
+def profile_deadline() -> float:
+    """The monotonic time by which a GPU profile that starts now has to answer."""
+    return time.monotonic() + BUDGET_SHARE * timeouts.upstream_timeout()
+
+
+@dataclass(frozen=True, slots=True)
 class GpuRun:
     """One traced run: host-measured time and vendor-independent device activity."""
 
@@ -351,19 +421,38 @@ def recording(root: pathlib.Path) -> pathlib.Path | None:
     return None
 
 
-def record_failure(proc: subprocess.CompletedProcess[str]) -> GpuProfilerUnavailable:
-    """Classify an ``nsys profile`` run that produced no recording, separating permission refusals."""
-    detail = ((proc.stderr or "") + (proc.stdout or "")).strip()[-600:]
-    if any(marker in detail.lower() for marker in PERMISSION_MARKERS):
+def output_tail(*texts: str) -> str:
+    """The last 600 characters of the joined ``texts``."""
+    return "".join(texts).strip()[-600:]
+
+
+def recording_failure(
+    proc: subprocess.CompletedProcess[str], refusals: Refusals, expected: str
+) -> GpuProfilerUnavailable:
+    """Why a profiler left no recording: device access, a failed run, or a clean exit with nothing."""
+    detail = output_tail(proc.stderr or "", proc.stdout or "")
+    if any(marker in detail.lower() for marker in refusals.markers):
         return GpuProfilerUnavailable(
-            "insufficient_permissions",
-            "nsys was not permitted to trace this process: run the container with "
-            "--cap-add=CAP_SYS_ADMIN, or clear the driver's restricted-profiling gate "
-            "(NVreg_RestrictProfilingToAdminUsers=0, /proc/driver/nvidia/params). "
-            f"nsys said: {detail}",
+            refusals.denied, f"{refusals.tool} could not open the GPU: {refusals.fix}. {refusals.tool} said: {detail}"
+        )
+    if proc.returncode != 0:
+        return GpuProfilerUnavailable(
+            refusals.failed, f"{refusals.tool} exited {proc.returncode} without {expected}: {detail or 'no output'}"
         )
     return GpuProfilerUnavailable(
-        "nsys_failed", f"nsys profile wrote no recording (exit {proc.returncode}): {detail or 'no output'}"
+        refusals.missing, f"{refusals.tool} exited 0 and wrote no {expected}: {detail or 'no output'}"
+    )
+
+
+def run_failure(proc: subprocess.CompletedProcess[str], refusals: Refusals, *logs: str) -> RuntimeError:
+    """Why the measured child printed no result (``logs``: where else the profiler relays its output). A child that never
+    started, or that the host kept from the GPU, is the judge's fault. Any other died running the submission."""
+    text = "\n".join((proc.stdout or "", proc.stderr or "", *logs))
+    if STARTED_LINE not in text or any(marker in text.lower() for marker in RUNTIME_DENIALS):
+        return recording_failure(proc, refusals, "start of the measured program")
+    return profiling.ProfiledRunFailed(
+        f"run failed under {refusals.tool} (exit {proc.returncode}): "
+        f"{output_tail(proc.stderr or proc.stdout or '').replace(STARTED_LINE, '').strip()}"
     )
 
 
@@ -508,32 +597,13 @@ def rocprof_reports(
     """What ``tool`` left in ``outdir`` as ``{report suffix: rows}``; ``proc`` tells a refusal from an empty answer."""
     found: dict[str, pathlib.Path | None] = {suffix: rocprof_csv(outdir, suffix) for suffix in ROCPROF_REPORTS}
     if found[KERNEL_STATS_CSV] is None:
-        raise rocprof_failure(proc, tool, dispatched=found[KERNEL_TRACE_CSV] is not None)
+        failure = recording_failure(proc, ROCPROF_REFUSALS, f"'*{KERNEL_STATS_CSV}'")
+        # rocprofv3 writes a summary only when it has rows: a clean run without one launched no kernel, unless its trace
+        # shows a dispatch.
+        if failure.cause == ROCPROF_REFUSALS.missing and found[KERNEL_TRACE_CSV] is None:
+            raise empty_trace(tool)
+        raise failure
     return {suffix: parse_csv(path.read_text()) if path else [] for suffix, path in found.items()}
-
-
-def rocprof_failure(proc: subprocess.CompletedProcess[str], tool: str, *, dispatched: bool) -> GpuProfilerUnavailable:
-    """Classify a ``tool`` run that produced no kernel report. rocprofv3 writes a summary only when it has rows, so a
-    clean run without one launched no kernel, unless its trace shows a dispatch (``dispatched``)."""
-    detail = ((proc.stderr or "") + (proc.stdout or "")).strip()[-600:]
-    if any(marker in detail.lower() for marker in AMD_PERMISSION_MARKERS):
-        return GpuProfilerUnavailable(
-            "kfd_permission_denied",
-            f"{tool} could not open the GPU: add the user to the 'render' and 'video' "
-            f"groups, or start the container with '--device /dev/kfd --device /dev/dri --group-add render'. "
-            f"{tool} said: {detail}",
-        )
-    if proc.returncode != 0:
-        return GpuProfilerUnavailable(
-            "rocprof_failed", f"{tool} exited {proc.returncode} without a kernel report: {detail or 'no output'}"
-        )
-    if not dispatched:
-        return empty_trace(tool)
-    return GpuProfilerUnavailable(
-        "rocprof_report_missing",
-        f"{tool} traced dispatches but wrote no '*{KERNEL_STATS_CSV}': this build does not support "
-        "'--stats' in the form asked for (rocprofv3 needs ROCm >= 6.2)",
-    )
 
 
 #: :func:`main`'s flag for a child inside a seal around its tracer (:func:`child_argv`).
@@ -600,32 +670,32 @@ def profile_gpu_once(
     *,
     language: Language,
     profiler: tuple[str, str],
-    timeout: float,
+    budget: Budget,
     min_percent: float,
 ) -> GpuRun:
-    """Trace one run and read its reports into a :class:`GpuRun`; a profiler outliving ``timeout`` is ``timed_out``."""
+    """Trace one run and read its reports into a :class:`GpuRun`; a profiler outliving ``budget`` is ``timed_out``."""
     try:
         if traces_amd(language):
-            return profile_amd_once(root, request_file, profiler=profiler, timeout=timeout, min_percent=min_percent)
-        return profile_nvidia_once(root, request_file, language=language, timeout=timeout, min_percent=min_percent)
+            return profile_amd_once(root, request_file, profiler=profiler, budget=budget, min_percent=min_percent)
+        return profile_nvidia_once(root, request_file, language=language, budget=budget, min_percent=min_percent)
     except subprocess.TimeoutExpired as wedged:
         raise GpuProfilerUnavailable(
-            "timed_out", f"{profiler[0]} wedged past {timeout:g}s and was killed: {wedged.cmd}"
+            "timed_out", f"{profiler[0]} wedged past {wedged.timeout:g}s and was killed: {wedged.cmd}"
         ) from wedged
 
 
 def profile_nvidia_once(
-    root: pathlib.Path, request_file: pathlib.Path, *, language: Language, timeout: float, min_percent: float
+    root: pathlib.Path, request_file: pathlib.Path, *, language: Language, budget: Budget, min_percent: float
 ) -> GpuRun:
     """Trace ONE run under ``nsys`` and read the four reports off it."""
-    proc = nsys_record(child_argv(request_file), root / REPORT_STEM, cwd=root, timeout=timeout, language=language)
+    proc = nsys_record(child_argv(request_file), root / REPORT_STEM, cwd=root, timeout=budget.left(), language=language)
     result = profile_request.child_result(proc.stdout)
-    if result is None:  # the workload died: report ITS failure
-        raise RuntimeError(f"traced run failed (exit {proc.returncode}): {(proc.stderr or proc.stdout).strip()[-600:]}")
+    if result is None:
+        raise run_failure(proc, NSYS_REFUSALS)
     report = recording(root)
     if report is None:  # the workload ran: nsys's own refusal
-        raise record_failure(proc)
-    reports = nsys_stats(report, language=language, timeout=timeout)
+        raise recording_failure(proc, NSYS_REFUSALS, "recording")
+    reports = nsys_stats(report, language=language, timeout=budget.left())
     kernels, omitted, device_ns, launch_count = submission_kernels(reports[KERNEL_REPORT], min_percent, "nsys")
     return GpuRun(
         elapsed_ns=profile_request.workload_result(result)["elapsed_ns"],
@@ -645,7 +715,7 @@ def profile_nvidia_once(
 
 
 def profile_amd_once(
-    root: pathlib.Path, request_file: pathlib.Path, *, profiler: tuple[str, str], timeout: float, min_percent: float
+    root: pathlib.Path, request_file: pathlib.Path, *, profiler: tuple[str, str], budget: Budget, min_percent: float
 ) -> GpuRun:
     """Trace one run under ``rocprofv3`` and read its CSVs; the workload's own failure is reported first."""
     tool, exe = profiler
@@ -655,13 +725,13 @@ def profile_amd_once(
         measured_argv(request_file, sealed_outside=plan is not None),
         outdir,
         cwd=root,
-        timeout=timeout,
+        timeout=budget.left(),
         exe=exe,
         plan=plan,
     )
     result = profile_request.child_result(proc.stdout)
-    if result is None:  # the workload died: report ITS failure
-        raise RuntimeError(f"traced run failed (exit {proc.returncode}): {(proc.stderr or proc.stdout).strip()[-600:]}")
+    if result is None:
+        raise run_failure(proc, ROCPROF_REFUSALS)
     reports = rocprof_reports(outdir, tool=tool, proc=proc)
     kernels, omitted, device_ns, launch_count = submission_kernels(reports[KERNEL_STATS_CSV], min_percent, tool)
     return GpuRun(
@@ -766,8 +836,10 @@ def profile_gpu_submission(
     counters: bool = False,
 ) -> GpuPayload | profiling.BuildFailure:
     """Build, run and trace ``submission`` on GPU; returns profile payload. Raises :class:`GpuProfilerUnavailable`
-    before compiling when untraceable and RuntimeError on traced run failure; build failure is a normal answer.
+    before compiling when untraceable and :class:`profiling.ProfiledRunFailed` when the submission crashes; build
+    failure is a normal answer.
     """
+    until = profile_deadline()
     if counters:
         tool = AMD_COUNTER_NOTE if traces_amd(task.language) else "Nsight Compute, which /profile serves as tool 'ncu'"
         raise GpuProfilerUnavailable(
@@ -784,7 +856,7 @@ def profile_gpu_submission(
         name="profile_request.json",
         preset=preset,
         datatype=datatype,
-        reps=reps,
+        reps=reps or profile_request.PROFILE_REPS,
         judge_compile=range_compile,
         judge_link=range_link,
     ) as measured:
@@ -795,7 +867,7 @@ def profile_gpu_submission(
             measured.request,
             language=task.language,
             profiler=profiler,
-            timeout=measured.backstop,
+            budget=Budget(until, measured.backstop),
             min_percent=min_percent,
         )
         return gpu_payload(
@@ -865,6 +937,7 @@ def main(argv: list[str] | None = None) -> int:
         config.set_override("grading.seal", False)
     # CUPTI and rocprofv3's HSA tool library need a spawned (not forked) worker, or the trace is empty.
     config.set_override("runtime.mp_context", MpContext.SPAWN)
+    print(f"\n{STARTED_LINE}", flush=True)
     request = profile_request.child_request(pathlib.Path(args.request).read_text())
     print(
         f"\n{profile_request.RESULT_PREFIX}{profile_request.WORKLOAD_ADAPTER.dump_json(profile_request.run_workload(request)).decode()}"

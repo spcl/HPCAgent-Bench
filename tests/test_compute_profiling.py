@@ -5,6 +5,7 @@ every process a stand-in, so the failure paths are provable."""
 
 import ast
 import json
+import math
 import pathlib
 import re
 import subprocess
@@ -18,6 +19,7 @@ from hpcagent_bench.harness import (
     compute_profiling,
     gpu_profiling,
     profile_request,
+    profiling,
     report_staging,
     service_requests,
     tools,
@@ -28,6 +30,9 @@ from hpcagent_bench.harness.profile_wire import DeviceCountReport, DeviceTraceRe
 from hpcagent_bench.harness.task import Task
 from tests.conftest import JudgeFactory
 from tests.test_profile_route_refusals import post_profile
+
+#: A budget no test reaches: 60 s a step and no deadline.
+NO_DEADLINE = gpu_profiling.Budget(math.inf, 60.0)
 
 Runner = Callable[..., subprocess.CompletedProcess[str]]
 
@@ -145,7 +150,8 @@ def fake_rocprof_compute(
             if records:
                 workload.mkdir(parents=True)
                 (workload / compute_profiling.PMC_CSV).write_text("Dispatch_ID,Kernel_Name\n0,k\n")
-            return completed(cmd, returncode, stdout=(RELAYED_RESULT if child_prints else "") + output)
+            started = gpu_profiling.STARTED_LINE + "\n"
+            return completed(cmd, returncode, stdout=started + (RELAYED_RESULT if child_prints else "") + output)
         name = flag_value(cmd, "--output-name")
         if flag_value(cmd, "--output-format") == "csv":
             write_tables(pathlib.Path(cwd) / name, top, sections)
@@ -353,7 +359,7 @@ def test_an_amd_counted_run_reads_the_tables_and_leaves_the_whole_report_to_stag
     monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
 ) -> None:
     monkeypatch.setattr(compute_profiling, "run_command", fake_rocprof_compute())
-    run = compute_profiling.amd_compute_once(tmp_path, tmp_path / "request.json", exe="rpc", timeout=60.0)
+    run = compute_profiling.amd_compute_once(tmp_path, tmp_path / "request.json", exe="rpc", budget=NO_DEADLINE)
     assert run.tool == "rocprof-compute"
     assert run.metrics_missing is None
     assert run.kernels is not None
@@ -391,11 +397,13 @@ def test_an_amd_counted_run_that_leaves_no_recording_is_refused_by_why(
         fake_rocprof_compute(records=records, child_prints=child_prints, returncode=returncode, output=output),
     )
     if not cause:
-        with pytest.raises(RuntimeError, match=r"run failed under rocprof-compute \(exit 139\): Segmentation fault"):
-            compute_profiling.amd_compute_once(tmp_path, tmp_path / "request.json", exe="rpc", timeout=60.0)
+        with pytest.raises(
+            profiling.ProfiledRunFailed, match=r"run failed under rocprof-compute \(exit 139\): Segmentation fault"
+        ):
+            compute_profiling.amd_compute_once(tmp_path, tmp_path / "request.json", exe="rpc", budget=NO_DEADLINE)
         return
     with pytest.raises(GpuProfilerUnavailable) as refused:
-        compute_profiling.amd_compute_once(tmp_path, tmp_path / "request.json", exe="rpc", timeout=60.0)
+        compute_profiling.amd_compute_once(tmp_path, tmp_path / "request.json", exe="rpc", budget=NO_DEADLINE)
     assert refused.value.cause == cause
     assert cause in gpu_profiling.CAUSES
     if output:
@@ -409,7 +417,7 @@ def test_an_amd_counted_run_whose_top_kernels_table_is_empty_saw_no_kernels(
     header_only = TOP_KERNELS.splitlines()[0] + "\n"
     monkeypatch.setattr(compute_profiling, "run_command", fake_rocprof_compute(top=header_only))
     with pytest.raises(GpuProfilerUnavailable) as refused:
-        compute_profiling.amd_compute_once(tmp_path, tmp_path / "request.json", exe="rpc", timeout=60.0)
+        compute_profiling.amd_compute_once(tmp_path, tmp_path / "request.json", exe="rpc", budget=NO_DEADLINE)
     assert refused.value.cause == "no_kernels"
 
 
@@ -418,7 +426,7 @@ def test_an_nvidia_counted_launch_exports_its_details_and_raw_metrics_beside_the
 ) -> None:
     monkeypatch.setattr(compute_profiling, "run_command", fake_ncu())
     run = compute_profiling.nvidia_compute_once(
-        tmp_path, tmp_path / "request.json", exe="ncu", skip=1, device_kernel=None, timeout=60.0
+        tmp_path, tmp_path / "request.json", exe="ncu", skip=1, device_kernel=None, budget=NO_DEADLINE
     )
     assert run.tool == "ncu", "ncu counts one launch; it has no per-kernel share table"
     assert run.kernels is None, "ncu counts one launch; it has no per-kernel share table"
@@ -435,7 +443,7 @@ def test_an_nvidia_report_names_each_metric_it_has_no_value_for(
     absent = "sm__memory_throughput.avg.pct_of_peak_sustained_elapsed"
     monkeypatch.setattr(compute_profiling, "run_command", fake_ncu(raw=NCU_RAW.replace(absent, "renamed")))
     run = compute_profiling.nvidia_compute_once(
-        tmp_path, tmp_path / "request.json", exe="ncu", skip=1, device_kernel=None, timeout=60.0
+        tmp_path, tmp_path / "request.json", exe="ncu", skip=1, device_kernel=None, budget=NO_DEADLINE
     )
     assert len(run.metrics) == len(compute_profiling.NCU_METRICS) - 1
     assert run.metrics_missing is not None
@@ -447,7 +455,7 @@ def test_an_nvidia_raw_export_with_no_known_metric_names_the_details_file_instea
 ) -> None:
     monkeypatch.setattr(compute_profiling, "run_command", fake_ncu(raw="Usage: ncu [options]\n"))
     run = compute_profiling.nvidia_compute_once(
-        tmp_path, tmp_path / "request.json", exe="ncu", skip=1, device_kernel=None, timeout=60.0
+        tmp_path, tmp_path / "request.json", exe="ncu", skip=1, device_kernel=None, budget=NO_DEADLINE
     )
     assert run.metrics == []
     assert run.metrics_missing is not None, run.metrics_missing
@@ -469,7 +477,7 @@ def test_an_nvidia_counted_launch_that_leaves_no_report_is_refused_by_why(
     monkeypatch.setattr(compute_profiling, "run_command", fake_ncu(records=False, returncode=returncode, output=output))
     with pytest.raises(GpuProfilerUnavailable) as refused:
         compute_profiling.nvidia_compute_once(
-            tmp_path, tmp_path / "request.json", exe="ncu", skip=1, device_kernel=None, timeout=60.0
+            tmp_path, tmp_path / "request.json", exe="ncu", skip=1, device_kernel=None, budget=NO_DEADLINE
         )
     assert refused.value.cause == cause
     assert cause in gpu_profiling.CAUSES
@@ -515,6 +523,7 @@ def test_a_counted_submission_that_wedges_is_a_timed_out_refusal(
         raise subprocess.TimeoutExpired(cmd, timeout)
 
     monkeypatch.setattr(compute_profiling, "run_command", wedge)
+    monkeypatch.setenv("JUDGE_UPSTREAM_TIMEOUT_SECONDS", "100")
     with pytest.raises(GpuProfilerUnavailable) as refused:
         compute_profiling.profile_compute_submission(
             Submission(language=Language.C, source="void gemm_fp64(void) {}"),
@@ -523,6 +532,9 @@ def test_a_counted_submission_that_wedges_is_a_timed_out_refusal(
             home=(tmp_path / "j", str(tmp_path / "j")),
         )
     assert refused.value.cause == "timed_out"
+    past = re.search(r"ran past ([0-9.]+)s", str(refused.value))
+    assert past, str(refused.value)
+    assert float(past[1]) <= 50.0, "the cap must end the profile before the router gives up on it"
 
 
 def test_a_payload_built_from_the_real_tables_stays_small_enough_to_keep_in_context(tmp_path: pathlib.Path) -> None:
@@ -729,7 +741,7 @@ def test_an_amd_counted_run_is_sealed_outside_rocprof_compute(
         return fake(cmd, env=env, cwd=cwd, timeout=timeout)
 
     monkeypatch.setattr(compute_profiling, "run_command", run)
-    compute_profiling.amd_compute_once(tmp_path, tmp_path / "request.json", exe="rpc", timeout=60.0)
+    compute_profiling.amd_compute_once(tmp_path, tmp_path / "request.json", exe="rpc", budget=NO_DEADLINE)
     profile = next(cmd for cmd in seen if "profile" in cmd)
     wrapper = pathlib.Path(seal.__file__).name
     assert pathlib.Path(profile[2]).name == wrapper, profile
