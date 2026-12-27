@@ -115,10 +115,10 @@ def run_cluster(root: pathlib.Path, env_file: pathlib.Path) -> subprocess.Comple
 
 
 def test_an_allocation_that_is_not_the_roles_node_sum_is_refused(tmp_path: pathlib.Path) -> None:
-    """A 1-node allocation for a 1+2+2 setup is refused before any step."""
+    """A 1-node allocation for a 1+2+2 setup is refused before anything is prepared."""
     env_file = cluster_tree(tmp_path, {"INFERENCE_NODES": "1", "AGENT_NODES": "2", "JUDGE_NODES": "2"})
     result = run_cluster(tmp_path, env_file)
     assert result.returncode == 2, result.stderr
     assert "allocation has 1 nodes; roles require 5" in result.stderr
-    assert (tmp_path / "prepare-called").exists()
+    assert not (tmp_path / "prepare-called").exists()
     assert not (tmp_path / "srun-called").exists()
