@@ -313,8 +313,6 @@ def from_environ(environ: Mapping[str, str]) -> Service:
             raise SystemExit(f"INFERENCE_SERVICE_KEY_ENV names {len(names)} keys; only the claude harness splits keys")
         if capped := [key for key in KEY_CAPS if config.get(key)]:
             raise SystemExit(f"{', '.join(capped)}: only the claude harness holds a cap per key, not {harness}")
-    elif config.get("agent.llm_mode") != "direct":
-        raise SystemExit("agent.llm_mode: a hosted service has its own proxy per key, so claude setups use direct")
     if config.get("inference.service.proxies"):
         raise SystemExit("inference.service.proxies: the launch computes it, one proxy per key")
     if config.get("inference.temperature") is not None:
