@@ -53,16 +53,19 @@ def held(stack: contextlib.ExitStack, slots: key_slots.KeySlots) -> key_slots.Le
 
 def test_leases_spread_over_the_keys_and_wait_at_the_cap(tmp_path: pathlib.Path, run_config: RunFileWriter) -> None:
     slots = slots_of(launched(tmp_path, run_config, inference__service__key_agents=1))
-    with contextlib.ExitStack() as stack:
-        assert [held(stack, slots).slot, held(stack, slots).slot] == [0, 1]
+    with contextlib.ExitStack() as first, contextlib.ExitStack() as second:
+        assert [held(first, slots).slot, held(second, slots).slot] == [0, 1]
         waited: list[int] = []
         waiter = threading.Thread(target=lambda: waited.append(slots.lease(never()).__enter__().slot))
         waiter.start()
-        waiter.join(timeout=0.3)
+        sign_of_life = tmp_path / "run" / "key-slots" / key_slots.WAITING_NAME
+        while waiter.is_alive() and not sign_of_life.is_file():
+            time.sleep(0.01)
+        waiter.join(timeout=0.1)
         assert waiter.is_alive() and not waited  # both keys at their cap
-        assert (tmp_path / "run" / "key-slots" / key_slots.WAITING_NAME).is_file()
-    waiter.join(timeout=5)
-    assert waited == [0]
+        second.close()  # key 1 alone frees, key 0 stays at its cap
+        waiter.join(timeout=60)
+        assert waited == [1]
 
 
 # Reproducer: an episode waiting for a key started after the job had stopped the agents, and held the step
@@ -156,6 +159,39 @@ def test_a_refused_key_serves_no_episode_of_the_run(tmp_path: pathlib.Path, run_
         assert none is None
 
 
+@pytest.mark.parametrize(
+    ("episode", "since", "answered", "out"),
+    [
+        pytest.param("b", 61.0, False, True, id="another_after_the_rest"),
+        pytest.param("a", 61.0, False, False, id="the_same_again"),
+        pytest.param("b", -5.0, True, False, id="another_in_flight"),
+        pytest.param("b", 61.0, True, False, id="answered_after_the_rest"),
+        pytest.param("b", 60.0 + key_slots.DOUBT_SECONDS + 5, False, False, id="long_after"),
+    ],
+)
+def test_a_key_is_out_once_it_refused_another_episode_after_its_rest(
+    tmp_path: pathlib.Path, run_config: RunFileWriter, episode: str, since: float, answered: bool, out: bool
+) -> None:
+    """``a`` is refused now and its key rests 60 s; the next refusal ends a leg that began ``since`` seconds from now."""
+    environ = launched(tmp_path, run_config)
+    slots, elsewhere = slots_of(environ), slots_of(environ)
+    now = time.time()
+    assert not slots.doubt(0, "a", now - 100, answered=True, seconds=60.0)
+    assert 0 < slots.resting(0) <= 60
+    assert elsewhere.doubt(0, episode, now + since, answered=answered, seconds=60.0) is out
+    assert slots.refused(0) is out
+
+
+def test_the_episodes_refused_in_one_moment_do_not_lengthen_the_rest(
+    tmp_path: pathlib.Path, run_config: RunFileWriter
+) -> None:
+    slots = slots_of(launched(tmp_path, run_config, keys=1))
+    now = time.time()
+    slots.doubt(0, "a", now - 100, answered=True, seconds=60.0)
+    slots.doubt(0, "b", now - 100, answered=True, seconds=6000.0)
+    assert slots.resting(0) <= 60
+
+
 def test_a_throttled_key_rests_while_another_serves(tmp_path: pathlib.Path, run_config: RunFileWriter) -> None:
     slots = slots_of(launched(tmp_path, run_config, inference__service__key_agents=1))
     with slots.lease(never()) as lease:
@@ -164,10 +200,10 @@ def test_a_throttled_key_rests_while_another_serves(tmp_path: pathlib.Path, run_
         slots.rest(0, 0.1)  # a shorter rest never cuts a longer one
         assert lease.move(never()) and lease.slot == 1
         # Key 0 rests, key 1 is at its cap: the episode keeps its hold and goes on once its own key has rested.
+        started = time.time()
         slots.rest(1, 0.2)
-        started = time.monotonic()
         assert lease.move(never()) and lease.slot == 1
-        assert 0.15 < time.monotonic() - started < 5
+        assert time.time() - started >= 0.19 and slots.resting(1) == 0
         assert slots.leased == [0, 1]
 
 

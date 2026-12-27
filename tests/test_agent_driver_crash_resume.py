@@ -1120,20 +1120,18 @@ def refused_leg(text: str) -> list[str]:
 # Reproducer (never remove): a 401, 402 or 403 ended the episode as the model's own failure, counted and never run again,
 # and a 5xx of the service used up its attempts. Every later episode of the key met the same end (agent_driver.run_agent)
 @pytest.mark.parametrize(
-    ("text", "refused"),
+    "text",
     [
-        ('Failed to authenticate. API Error: 401 {"error":{"message":"unknown key"}}', True),
-        ("API Error: 402 insufficient credit", True),
-        ("Failed to authenticate. API Error: 403 no access", True),
-        ("API Error: 500 upstream failed", False),
-        (CONNECTION_REFUSED, False),
-        ("Request timed out", False),
-        ("API Error: Request rejected (429) · allowance used up", False),
+        'Failed to authenticate. API Error: 401 {"error":{"message":"unknown key"}}',
+        "API Error: 402 insufficient credit",
+        "Failed to authenticate. API Error: 403 no access",
+        "API Error: 500 upstream failed",
+        CONNECTION_REFUSED,
+        "Request timed out",
+        "API Error: Request rejected (429) · allowance used up",
     ],
 )
-def test_an_episode_goes_on_with_another_key_when_its_own_is_of_no_use(
-    tmp_path: pathlib.Path, text: str, refused: bool
-) -> None:
+def test_an_episode_goes_on_with_another_key_when_its_own_is_of_no_use(tmp_path: pathlib.Path, text: str) -> None:
     slots = service_keys(tmp_path, "K0", "K1")
     launches: list[dict[str, str]] = []
     spawn = service_spawner([refused_leg(text)], launches)
@@ -1142,7 +1140,7 @@ def test_an_episode_goes_on_with_another_key_when_its_own_is_of_no_use(
     record = EpisodeRecord.model_validate_json((tmp_path / capture.WORKDIR / "tokens.json").read_bytes())
     assert (record.cause, record.returncode, record.inference_key) == ("agent", 0, "K0,K1")
     assert ledger_causes(tmp_path) == [(False, "agent")]
-    assert (slots.refused(0), slots.resting(0) > 0) == (refused, not refused)
+    assert (slots.refused(0), slots.resting(0) > 0) == (False, True)
     assert slots.leased == [0, 0]
 
 
@@ -1160,10 +1158,28 @@ def test_a_dead_server_of_the_job_is_infrastructure_which_the_attempts_bound(
     assert (record.cause, record.returncode) == ended
 
 
-def test_a_single_key_that_is_refused_ends_its_episodes_as_owed(tmp_path: pathlib.Path) -> None:
-    """Nothing is left to wait for, so the episode ends at once, and one not started yet does not start."""
-    slots = service_keys(tmp_path, "K0")
-    launches: list[dict[str, str]] = []
+# Reproducer (never remove): one HTTP 401 or 403 took a key out for the run. A minute without the service's accounts, or a
+# request whose content it refused, ended every episode of a setup with one key (key_slots.KeySlots.doubt)
+@pytest.mark.parametrize(("refusals", "launched"), [(2, 3), (3, 3)])
+def test_a_single_key_that_refuses_one_episode_stays_in_use(
+    tmp_path: pathlib.Path, refusals: int, launched: int
+) -> None:
+    """The episode asks again after each rest, and the third refusal in a row ends it alone, as owed."""
+    slots, launches = service_keys(tmp_path, "K0"), list[dict[str, str]]()
+    spawn = service_spawner([refused_leg("API Error: 401 unknown key")] * refusals, launches)
+    run_agent(tmp_path, spawn, HOSTED_ENV, slots=slots, overrides={"REFUSED_REST_S": 0.05})
+    assert len(launches) == launched
+    assert not slots.refused(0)
+    log = (tmp_path / capture.WORKDIR / "claude.log").read_text()
+    assert ("the service refused 3 requests of the episode in a row" in log) is (refusals == 3)
+    if refusals == 3:
+        assert owed_class(tmp_path) is owed_classes.OwedClass.INFRA
+
+
+def test_a_single_key_that_refuses_two_episodes_ends_them_as_owed(tmp_path: pathlib.Path) -> None:
+    """Nothing is left to wait for, so the second episode ends at once, and one not started yet does not start."""
+    slots, launches = service_keys(tmp_path, "K0"), list[dict[str, str]]()
+    assert not slots.doubt(0, "the first episode", time.time(), answered=True, seconds=0.0)
     spawn = service_spawner([refused_leg("API Error: 401 unknown key")], launches)
     run_agent(tmp_path, spawn, HOSTED_ENV, slots=slots)
     assert len(launches) == 1

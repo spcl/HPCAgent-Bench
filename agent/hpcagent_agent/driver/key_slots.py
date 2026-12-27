@@ -15,9 +15,9 @@ A cap is that many lease files per key, held under ``flock``, so a crashed episo
 shared ones lie under ``INFERENCE_SERVICE_LEASE_DIR`` in a directory named by a digest of the key, the setup's own
 in the run directory.
 
-A key the service throttled rests (:meth:`KeySlots.rest`), and one it refused is out for the run (:meth:`KeySlots.refuse`):
-every driver process of the run reads both from the run directory, and an episode moves to another key
-(:meth:`Lease.move`). Records name a key by its variable, never by its value."""
+A key the service throttled or refused rests (:meth:`KeySlots.rest`), and one that refused two episodes is out for the run
+(:meth:`KeySlots.doubt`): every driver process of the run reads both from the run directory, and an episode moves to another
+key (:meth:`Lease.move`). Records name a key by its variable, never by its value."""
 
 import contextlib
 import dataclasses
@@ -28,6 +28,7 @@ import pathlib
 import sys
 import threading
 import time
+import uuid
 from collections.abc import Iterator, Mapping, Sequence
 
 from hpcagent_agent import run_config
@@ -36,6 +37,8 @@ __all__ = ["DIGESTS_ENV", "FOLDER_NAME", "WAITING_NAME", "KeySlots", "Lease", "L
 
 #: How often a waiting episode looks again, in seconds: another job may hold the shared leases, or this one stop.
 LEASE_POLL_SECONDS = 15.0
+#: How long after its rest a key's refusal of one episode still speaks against it, in seconds.
+DOUBT_SECONDS = 1800.0
 #: Per slot the :func:`digest` of its key, comma-separated: node.py hands the driver these and never a key.
 DIGESTS_ENV = "INFERENCE_SERVICE_KEY_DIGESTS"
 #: What the drivers of a run share about its keys, in the run directory.
@@ -104,6 +107,31 @@ class KeySlots:
     def refuse(self, slot: int) -> None:
         """Take ``slot``'s key out of use for the rest of the run."""
         (self.folder / f"{self.names[slot]}.refused").touch()
+
+    def doubt(self, slot: int, episode: str, since: float, answered: bool, seconds: float) -> bool:
+        """Whether ``slot``'s key is out of use, after it refused a request of ``episode``, whose leg began at ``since``
+        (epoch seconds) and was ``answered`` before. One refusal may be an outage of the service's accounts, or its answer
+        to what that request held, so the key rests ``seconds``. It is out once it refuses the first request that another
+        episode sends after that rest."""
+        path = self.folder / f"{self.names[slot]}.doubted"
+        now = time.time()
+        try:
+            first, rested = path.read_text(encoding="utf-8"), path.stat().st_mtime
+        except FileNotFoundError:
+            first, rested = "", 0.0
+        if first not in ("", episode) and not answered and rested <= since <= rested + DOUBT_SECONDS:
+            self.refuse(slot)
+            return True
+        fresh = now > rested + DOUBT_SECONDS or (answered and since >= rested)
+        if fresh:
+            partial = path.with_name(f"{path.name}.{uuid.uuid4().hex}")
+            partial.write_text(episode, encoding="utf-8")
+            os.utime(partial, (now + seconds, now + seconds))
+            partial.replace(path)
+        if fresh or first == episode:
+            # The others whose requests were out just then ask again after this rest, and do not lengthen it.
+            self.rest(slot, seconds)
+        return False
 
     def refused(self, slot: int) -> bool:
         return (self.folder / f"{self.names[slot]}.refused").exists()

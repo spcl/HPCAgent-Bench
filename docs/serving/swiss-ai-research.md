@@ -64,8 +64,8 @@ What an episode does when its key fails:
 | Answer | The key | The episode |
 |---|---|---|
 | 429, 5xx, no connection | rests for 30 s, doubling to 10 min | goes on with another key, or with this one after the rest |
-| 401, 402, 403 | is out for the run | goes on with another key |
-| nothing for 6 h, or no key left | | ends, recorded as `infra` and owed |
+| 401, 402, 403 | rests for 5 min, and is out for the run once it then refuses another episode | goes on with another key, or with this one after the rest |
+| nothing for 6 h, three refusals in a row, or no key left | | ends, recorded as `infra` and owed |
 
 None of these costs the episode an attempt. Neither the wait nor the request that went unanswered, with all its retries,
 counts against its time limit.
@@ -82,5 +82,5 @@ waits on the other's leases.
 ## Checks before a long run
 
 1. Run `submit.sh` without `--submit` first, in the shell that holds the keys: it resolves the service and its keys.
-2. In the first minutes of the run, look at `<run dir>/key-slots`: `<variable>.refused` and `<variable>.resting` name the
-   keys the service refused or throttled. `inference.json` lists the keys the launch check accepted.
+2. In the first minutes of the run, look at `<run dir>/key-slots`: `<variable>.refused` names a key that is
+   out, `<variable>.doubted` one that refused an episode, and `<variable>.resting` one that rests. `inference.json` lists the keys the launch check accepted.
