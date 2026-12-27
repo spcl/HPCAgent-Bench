@@ -240,20 +240,26 @@ def test_the_launcher_proxy_turns_an_openai_service_into_anthropic_tool_calls(tm
     assert_no_key_in(tmp_path, upstream_key)
 
 
+# Reproducer (never remove): the proxy sent the max of Kimi K3.1 as xhigh, which its service refuses (node.service_config)
 @pytest.mark.integration
-def test_the_launcher_proxy_passes_the_xhigh_rung_through(tmp_path: pathlib.Path) -> None:
+@pytest.mark.parametrize(("rung", "received"), [("xhigh", "xhigh"), ("max", "max"), ("", "medium")])
+def test_the_launcher_proxy_passes_the_xhigh_rung_through(tmp_path: pathlib.Path, rung: str, received: str) -> None:
     """Regression: LiteLLM clamped the claude CLI's adaptive xhigh request to reasoning_effort high, which a Qwen3.8
-    service refuses. The ladder (effort.py) picks the rung, so the service receives xhigh."""
+    service refuses. The ladder (effort.py) picks the rung, so the service receives it. A request without one gets
+    LiteLLM's own medium, which the episode's record then states (``driver_launch.claude_effort``)."""
     MockService.seen, MockService.bodies = [], []
     with (
         serving(MockService) as base_url,
         slot_proxy(tmp_path, "mock-model", base_url, "sk-slot0") as (url, master_key),
     ):
         status, reply = messages(
-            url, "mock-model", master_key, {"thinking": {"type": "adaptive"}, "output_config": {"effort": "xhigh"}}
+            url,
+            "mock-model",
+            master_key,
+            {"thinking": {"type": "adaptive"}, **({"output_config": {"effort": rung}} if rung else {})},
         )
     assert status == 200, reply
-    assert [body.get("reasoning_effort") for body in MockService.bodies] == ["xhigh"]
+    assert [body.get("reasoning_effort") for body in MockService.bodies] == [received]
 
 
 class ThrottledService(MockService):
