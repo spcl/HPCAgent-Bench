@@ -97,7 +97,7 @@ _K_fc3_cpu = TvmKernel("lenet_fc3_cpu", lambda M, Kd, Nd, dt: build_dense(M, Kd,
 _K_fc3_gpu = TvmKernel("lenet_fc3_gpu", lambda M, Kd, Nd, dt: build_dense(M, Kd, Nd, dt, False), _TARGET_gpu, _DEV_gpu)
 
 
-def lenet(input, conv1, conv1bias, conv2, conv2bias, fc1w, fc1b, fc2w, fc2b, fc3w, fc3b, N, C_before_fc1):
+def lenet(input, conv1, conv1bias, conv2, conv2bias, fc1w, fc1b, fc2w, fc2b, fc3w, fc3b, N):
     _K_conv1 = active_kernel(_K_conv1_cpu, _K_conv1_gpu)
     _K_conv2 = active_kernel(_K_conv2_cpu, _K_conv2_gpu)
     _K_fc1 = active_kernel(_K_fc1_cpu, _K_fc1_gpu)
@@ -135,7 +135,7 @@ def lenet(input, conv1, conv1bias, conv2, conv2bias, fc1w, fc1b, fc2w, fc2b, fc3
     tp2 = _K_pool2.out((N, Hp2, Wp2, C2), dt)
     p2(t2, tp2)
 
-    # reshape(N, C_before_fc1) folded into fc1 (flatten + dense + relu)
+    # the flatten to (N, -1) is folded into fc1 (flatten + dense + relu)
     U1 = int(fc1w.shape[1])
     f1 = _K_fc1.get((N, Hp2, Wp2, C2, U1, str(dt)))
     tf1 = _K_fc1.out((N, U1), dt)

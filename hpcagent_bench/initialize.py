@@ -282,8 +282,10 @@ def auto_initialize(
             activation_drawn = True
             array_spec.setdefault("array", name)
             scale = 1.0
-            # A kept draw stays as declared (a mask or guard that a one-signed draw would leave one-sided).
-            if variant is not None and name not in spec.init.keep_draw:
+            # A layer weight keeps its uniform draw: the fan bound sets a uniform's variance. A normal or lognormal mapped
+            # onto the same interval has a smaller one, or a mean, and the signal died within a few layers.
+            # A kept draw stays as declared too (a mask or guard that a one-signed draw would leave one-sided).
+            if variant is not None and name not in spec.init.weight_inits and name not in spec.init.keep_draw:
                 # Structural distributions and interval domains override the rotation inside resolve().
                 arr_dist, scale = hidden.resolve(variant, arr_dist, domain_mod.of(array_spec))
             value = generate_scaled(arr_dist, shape, precision, array_spec, scale)
