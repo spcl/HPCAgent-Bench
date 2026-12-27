@@ -122,7 +122,11 @@ def test_the_template_refuses_every_empty_required_value_naming_it(tmp_path: pat
 def test_the_defaults_inventory_template_compiles_and_states_every_default(tmp_path: pathlib.Path) -> None:
     """``--with-defaults`` prints every key of every section, config.yaml's included, with its default."""
     text = run_file.template(with_defaults=True)
-    for empty, filled in (("base: ''", "base: experiment"), ("tag: ''", "tag: fx40"), ("models: []", "models: [qwen38]")):
+    for empty, filled in (
+        ("base: ''", "base: experiment"),
+        ("tag: ''", "tag: fx40"),
+        ("models: []", "models: [qwen38]"),
+    ):
         assert text.count(f" {empty}\n") == 1
         text = text.replace(f" {empty}\n", f" {filled}\n")
     path = tmp_path / "run.yaml"
