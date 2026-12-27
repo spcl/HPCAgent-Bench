@@ -33,7 +33,7 @@ import sys
 import tomllib
 import tempfile
 
-from hpcagent_bench import study_tags, tags
+from hpcagent_bench import config, study_tags, tags
 from hpcagent_bench.cluster import env_spec, serve_args
 from hpcagent_bench.cluster.experiment import compile_file
 
@@ -41,12 +41,15 @@ site = pathlib.Path(sys.argv[1])
 targets = env_spec.targets()
 served = {"qwen38": "Qwen/Qwen3.8-27B", "oss120b": "openai/gpt-oss-120b"}
 hosted = {"dsv41flash": "OPENCODE_API_KEY", "kimik31": "SWISSAI_RESEARCH_API_KEY*"}
+# What each service took on 12-27: Kimi K3.1 refuses xhigh.
+ladders = {"dsv41flash": "low,medium,high,xhigh,max", "kimik31": "low,medium,high,max"}
 names = sorted([*served, *hosted])
 assert targets == [f"{e}:{m}" for e in ("example-mi300", "example-gh200") for m in names], targets
 for target in targets:
     env, model = env_spec.render(target), target.split(":")[1]
     assert env["AGENT_TIMEOUT_SECONDS"], target
     assert env["INFERENCE_SOURCE"] == ("node" if model in served else "service"), target
+    assert model in served or env[config.env_name("agent.effort_ladder")] == ladders[model], target
     assert env["VLLM_MODEL"] == served[model] if model in served else env["INFERENCE_SERVICE_KEY_ENV"] == hosted[model]
 assert env_spec.hardware_env("gh200", "qwen38")["INFERENCE_CE_ENV"].endswith("-gh200-latest")
 registry = study_tags.registry()

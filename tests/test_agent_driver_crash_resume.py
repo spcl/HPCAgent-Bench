@@ -1171,6 +1171,37 @@ def test_requests_that_only_this_agent_loses_on_the_jobs_server_are_bounded_by_i
     assert (record.cause, record.returncode) == ended
 
 
+#: How the CLI ends on a request that the service of Kimi K3.1 refused, of the rehearsal of 12-27.
+REFUSED_EFFORT = (
+    "API Error: 400 litellm.BadRequestError: OpenAIException - This model supports thinking_effort values: low, medium, "
+    "high, max (parameter=thinking_effort, value=xhigh)"
+)
+
+
+# Reproducer (never remove): the service refused the effort of the setup, so each episode ended on its first request. All
+# counted as the agent's failure, never run again (agent_driver.run_agent)
+@pytest.mark.parametrize(
+    ("before", "turns", "ended"),
+    [
+        pytest.param([], 1, ("infra", driver_records.RC_JOB_STOPPED), id="first_request"),
+        pytest.param(turn("msg_a1", 1000, 100), 2, ("agent", 1), id="later_request"),
+    ],
+)
+def test_an_episode_whose_first_request_is_refused_as_invalid_stays_owed(
+    tmp_path: pathlib.Path, before: list[str], turns: int, ended: tuple[str, int]
+) -> None:
+    launches: list[dict[str, str]] = []
+    refusal = json.dumps(json.loads(result(REFUSED_EFFORT, is_error=True, turns=turns)) | {"api_error_status": 400})
+    run_agent(tmp_path, service_spawner([[init_line(), *before, refusal]], launches), infra_attempts=3)
+    workdir = tmp_path / capture.WORKDIR
+    record = EpisodeRecord.model_validate_json((workdir / "tokens.json").read_bytes())
+    assert (len(launches), record.cause, record.returncode) == (1, *ended)
+    cancelled = (workdir / driver_records.CANCELLED_MARKER).is_file()
+    assert cancelled is (record.cause == "infra")
+    owed = owed_classes.episode_class(record.cause, record.returncode, cancelled=cancelled)
+    assert owed is (owed_classes.OwedClass.INFRA if cancelled else None)
+
+
 #: :func:`run_agent` overrides under which the job's own server is down.
 SERVER_DOWN: dict[str, object] = {"generates": lambda server: False}
 

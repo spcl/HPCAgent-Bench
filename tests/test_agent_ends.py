@@ -27,14 +27,14 @@ PROBLEMS = [
 
 
 def run_nodes(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, nodes: int, run: Callable[..., int]
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, nodes: int, run: Callable[..., int], workers: int = 2
 ) -> pathlib.Path:
-    """The driver on each of ``nodes`` over :data:`PROBLEMS`, each episode run by ``run``."""
+    """The driver on each of ``nodes`` over :data:`PROBLEMS`, each episode run by ``run``, ``workers`` at once."""
     monkeypatch.setenv("RUN_DIR", str(tmp_path))
     monkeypatch.setenv("HPCAGENT_BENCH_JUDGE_URLS", "http://judge:8080")
     monkeypatch.setenv("VLLM_BASE_URL", "http://model:8000/v1")
     monkeypatch.setenv("AGENT_NODES", str(nodes))
-    monkeypatch.setenv("AGENTS_PER_NODE", "2")
+    monkeypatch.setenv("AGENTS_PER_NODE", str(workers))
     monkeypatch.setattr(agent_driver, "wait_for_ready_replicas", lambda replicas, timeout, headers: replicas)
     monkeypatch.setattr(agent_driver, "wait_for_json", lambda *args: None)
     monkeypatch.setattr(agent_driver, "checked_harness_version", lambda harness: "1")
@@ -186,6 +186,25 @@ def test_a_server_generates_when_it_answers_a_request_for_a_token(status: int, a
         server.shutdown()
     assert [(path, body["max_tokens"]) for path, body in asked] == [("/v1/completions", 1)]
     assert not service_wait.generates(root, 1.0), "nothing listens any more"
+
+
+# Reproducer (never remove): a service that refused the effort of the setup got the first request of every episode of the
+# line, one after another (agent_driver.main)
+def test_a_setup_whose_first_request_is_refused_stops_the_agents_of_its_node(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+) -> None:
+    started: list[int] = []
+
+    def refused(problem: dict[str, object], *unused: object) -> int:
+        started.append(int(str(problem["id"])))
+        return driver_records.RC_SETUP_REFUSED
+
+    monkeypatch.setattr(driver_records, "JOB_CANCELLED", threading.Event())
+    monkeypatch.setattr(agent_driver, "JOB_CANCELLED", driver_records.JOB_CANCELLED)
+    agents = run_nodes(monkeypatch, tmp_path, 1, refused, workers=1)
+    assert started == [0]
+    ends = agent_ends.setup_ends(agents, 1).values()
+    assert (sum(end.failed for end in ends), sum(end.cut for end in ends)) == (1, 3)
 
 
 #: The child driver of a fused job, its episode replaced by one that runs until its own process hears of the stop.
