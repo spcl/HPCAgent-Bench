@@ -366,3 +366,19 @@ def test_a_run_file_without_job_facts_is_no_agent_steps(
     monkeypatch.setenv(run_config.RUN_ENV, str(run_file.derive(None, tmp_path / "run.json", [])))
     with pytest.raises(run_config.RunFileError, match="no job block"):
         node.main([])
+
+
+# Reproducer (never remove, Beverin 826840): scancel's TERM reached the node process alone. It waited for a driver that
+# knew of nothing, and the job's end killed every agent without a record (Node.stop)
+def test_a_stop_of_the_node_process_reaches_its_driver(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    told = tmp_path / "told"
+    driver = tmp_path / "bin" / "python"
+    driver.write_text(
+        f'#!/bin/sh\ncase "$*" in *agent_driver*) ;; *) exec sleep 60 ;; esac\n'
+        f"trap 'echo >{told}; exit 7' TERM\nkill -TERM {os.getpid()}\nwhile :; do sleep 0.05; done\n"
+    )
+    run = run_file.write_agent_run(planned(tmp_path, job_env(tmp_path)), tmp_path / "launch" / "run.json")
+    monkeypatch.setenv(run_config.RUN_ENV, str(run))
+    monkeypatch.setenv("SLURM_PROCID", "0")
+    assert node.main([]) == 7
+    assert told.exists()

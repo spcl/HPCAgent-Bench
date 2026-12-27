@@ -181,13 +181,14 @@ def test_a_judge_that_dies_at_its_start_ends_the_step_before_the_router_answers(
 
 
 def test_the_judge_outlives_the_router_on_a_term(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Slurm signals the whole step: the router drains its requests against a judge that still answers."""
+    """Reproducer (Beverin 826840): scancel's TERM reaches this process alone, and the router never heard of it. It
+    drains its requests against a judge that still answers."""
     stopped = tmp_path / "judge-stopped"
     processes(
         monkeypatch,
         tmp_path,
         f"trap 'echo >{stopped}; exit 0' TERM; while :; do sleep 0.05; done",
-        f"kill -TERM {os.getpid()}; sleep 0.5; [ ! -e {stopped} ]",
+        f"trap 'sleep 0.5; [ ! -e {stopped} ]; exit' TERM; kill -TERM {os.getpid()}; while :; do sleep 0.05; done",
     )
     assert judge.serve(judge_of(tmp_path)) == 0, "the judge was stopped under the router"
     assert stopped.exists()
