@@ -401,6 +401,28 @@ def test_collect_writes_one_list_per_setup_and_removes_a_finished_one(tmp_path: 
     assert not (out / "exp.txt").exists()
 
 
+# Reproducer: a fused job whose C agents were all stopped before their first grade; `owed collect` listed the HIP setup only.
+def test_a_setup_without_a_grade_is_still_listed_as_owed(tmp_path: pathlib.Path) -> None:
+    runs, out = tmp_path / "runs", tmp_path / "out"
+    grade(make_job(runs, "100", "exp-hip"), "submissions", TAG_KERNELS[0])
+    launch(runs, "100", [], env="SETUP=exp\n")
+    setups = runs / owed_classes.LAUNCH_DIR / "100" / owed_classes.SETUPS_DIRNAME
+    setups.mkdir()
+    for setup in ("exp-hip", "exp-c"):
+        (setups / f"{setup}.env").write_text(f"SETUP={setup}\n")
+    (runs / "200").mkdir()
+    launch(runs, "200", [], env="SETUP=exp-died\n")
+    assert owed.main(["collect", "--runs", str(runs), "--tag", TAG, "--out", str(out)]) == 0
+    listed = {path.stem: path.read_text().split() for path in out.iterdir()}
+    assert listed == {"exp-hip": TAG_KERNELS[1:], "exp-c": [*TAG_KERNELS], "exp-died": [*TAG_KERNELS]}
+
+
+def test_collect_refuses_a_folder_without_jobs(tmp_path: pathlib.Path) -> None:
+    job = make_job(tmp_path, "100", "exp")
+    with pytest.raises(SystemExit, match="holds no job directory"):
+        owed.main(["collect", "--runs", str(job), "--tag", TAG])
+
+
 def launch(runs: pathlib.Path, job: str, problems: list[dict[str, object]], env: str = "SETUP=exp\n") -> None:
     """The launch env and problems file run_cluster.sh stages for ``job``."""
     staged = runs / owed_classes.LAUNCH_DIR / job
