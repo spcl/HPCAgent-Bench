@@ -148,7 +148,6 @@ def launcher(
         def kill(self) -> None:
             self.returncode = -9
 
-    driver_env.tool_registry()  # asked of the real server before Popen stands in for the harness
     monkeypatch.setattr(driver.subprocess, "Popen", FakeHarness)
     # The CLI feature probe shells out to `claude --help`, which would land in FakeHarness through subprocess.run.
     stub_claude_supports_flag = lambda binary, flag: True
@@ -996,7 +995,7 @@ def test_the_cli_prompt_names_every_tool_bullet_as_its_shell_command(driver: typ
     assert "{{TOOLS_CLI}}" in text
     assert "{{TOOLS}}" not in text
     assert not re.findall(r"^- `[a-z_]+` --", text, re.MULTILINE)
-    bullets = driver_env.tool_registry()["prompt_cli"]
+    bullets = driver_env.tool_registry({"language": "c"})["prompt_cli"]
     assert not re.findall(r"^- `[a-z_]+` --", bullets, re.MULTILINE)
     assert "- `hpcagent-bench-tool score '<json>'` --" in bullets
 
