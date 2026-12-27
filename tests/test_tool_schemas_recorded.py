@@ -13,6 +13,8 @@ from hpcagent_agent.tools import registry
 
 from tests.fresh_module import fresh
 
+pytestmark = pytest.mark.usefixtures("c_task")
+
 #: The ``run_config`` fixture: set config keys for this test and its children.
 RunConfig = Callable[[Mapping[str, object]], pathlib.Path]
 
