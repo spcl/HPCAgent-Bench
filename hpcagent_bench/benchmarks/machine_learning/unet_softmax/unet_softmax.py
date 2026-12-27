@@ -65,7 +65,9 @@ def initialize(
         vector(c_out, -spread, spread)
         conv_norm(2 * c_out, c_out, spread)
         conv_norm(c_out, c_out, spread)
+    # Four times the bound: the last softmax is ~1 / width, and the bias would outweigh it.
     weight((out_channels, features, 1, 1))
+    arrays[-1] = 4.0 * arrays[-1]
     vector(out_channels, -0.1, 0.1)
     arrays.append(xp.zeros((batch_size, out_channels, height, width)))
     return tuple(array.astype(datatype) for array in arrays)
