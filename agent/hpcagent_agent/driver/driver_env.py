@@ -72,6 +72,7 @@ __all__ = [
     "mcp_attempt_limit",
     "mcp_ready_s",
     "mode_sections",
+    "node_folder",
     "node_rank",
     "offered_requests",
     "plugin_mcp_names",
@@ -495,6 +496,11 @@ def resolve_shared_file(path: str) -> pathlib.Path:
 def node_rank() -> int:
     """This agent node's index in the run: what node.py exported, else the Slurm rank."""
     return int(os.environ.get("AGENT_NODE_RANK", os.environ.get("SLURM_PROCID", "0")))
+
+
+def node_folder() -> pathlib.Path:
+    """This agent node's folder of the run."""
+    return pathlib.Path(os.environ["RUN_DIR"]) / "agents" / f"node-{node_rank()}"
 
 
 def experiment_setup() -> str:
