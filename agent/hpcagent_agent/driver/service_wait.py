@@ -28,6 +28,7 @@ from hpcagent_agent.driver.driver_records import (
     cancelled_by_the_job,
 )
 from hpcagent_agent.driver.harnesses import Closing, served_model
+from hpcagent_agent.user_agent import USER_AGENT
 
 __all__ = [
     "REFUSALS_LIMIT",
@@ -65,7 +66,7 @@ def generates(server: str, seconds: float = GENERATE_S) -> bool:
     """Whether the model server at ``server`` answers a request for one token within ``seconds``. The ``/health`` of an
     engine that hangs answers too. A refused request is an answer."""
     body = {"model": served_model(), "prompt": "1", "max_tokens": 1}
-    headers = {"Content-Type": "application/json"}
+    headers = {**USER_AGENT, "Content-Type": "application/json"}
     if (key := os.environ.get("VLLM_API_KEY", "").strip()) not in ("", "EMPTY"):
         headers["Authorization"] = f"Bearer {key}"
     request = urllib.request.Request(f"{server_root(server)}/v1/completions", json.dumps(body).encode(), headers)

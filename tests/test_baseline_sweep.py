@@ -391,13 +391,17 @@ def test_the_per_rank_db_lands_under_the_work_dir_not_the_cwd(
     assert not (tmp_path / "hpcagent_bench0.db").exists()
 
 
-def test_an_unmanaged_out_root_keeps_its_default_db_and_is_never_finished(tmp_path: pathlib.Path) -> None:
-    """Any directory outside the runs root accumulates: no DB redirection, its rows recorded, nothing deleted."""
+def test_an_unmanaged_out_root_keeps_its_default_db_and_is_never_finished(
+    tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Any directory outside the runs root accumulates: no DB redirection, its rows recorded, nothing deleted. The rows
+    are not in that directory, so the job says where they are."""
     opt = stub_checkout(tmp_path, WRITING_CLI)
     sweep = sweep_of(tmp_path, opt, ("fakekernel",), managed=False)
     assert baseline.run(sweep, jobs.Rank(0, 1)) == 0
     assert not (sweep.out_root / "db").exists()
     assert baseline.finish(sweep) == 0
+    assert f"1 row(s) of run {sweep.run_label} in {sweep.canon()}" in capsys.readouterr().out
     assert (sweep.out_root / "dacecache-fakecol").is_dir()
     assert set(canon_rows(sweep)) == {"fakekernel"}
 
@@ -410,7 +414,7 @@ def test_finish_clears_the_build_tree_and_shard_db_and_keeps_the_rows(
     sweep = sweep_of(tmp_path, opt, ("fakekernel",))
     baseline.run(sweep, jobs.Rank(0, 1))
     assert baseline.finish(sweep) == 0
-    assert f"1 row(s) in {sweep.canon()}" in capsys.readouterr().out
+    assert f"1 row(s) of run {sweep.run_label} in {sweep.canon()}" in capsys.readouterr().out
     assert not (sweep.out_root / "dacecache-fakecol").exists()
     assert not (sweep.out_root / "db" / "fakecol").exists()
     assert {name: row["validated"] for name, row in canon_rows(sweep).items()} == {"fakekernel": 1}
