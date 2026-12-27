@@ -58,7 +58,15 @@ def test_a_row_is_marked_by_its_task_and_the_audit_of_that_very_task(
     old = now.model_copy(update={"task": "a" * 64}) if moved else now
     row = archived_tasks.Row(kernel=KERNEL, datatype="float64", task_hash=old.task[:12], sizes_hash=old.sizes[:12])
     then = old if audited else now.model_copy(update={"task": "b" * 64})
-    assert archived_tasks.mark_of(row, now, then, records)["mark"] == mark.value
+    added = archived_tasks.mark_of(row, now, then, records)
+    assert (added["mark"], added["arguments"]) == (mark.value, "same" if audited else "unknown")
+
+
+def test_a_changed_signature_is_named(now: archived_tasks.Task) -> None:
+    """An old program cannot be called with an argument less."""
+    old = now.model_copy(update={"task": "a" * 64, "arguments": ("unread", *now.arguments)})
+    row = archived_tasks.Row(kernel=KERNEL, datatype="float64", task_hash=old.task[:12], sizes_hash=old.sizes[:12])
+    assert archived_tasks.mark_of(row, now, old, [record("public")])["arguments"] == "changed"
 
 
 def test_the_table_keeps_its_columns_and_names_what_changed(
