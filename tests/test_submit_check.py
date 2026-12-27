@@ -153,7 +153,7 @@ def test_an_exported_address_does_not_stand_in_for_the_model_blocks(tmp_path: pa
 # waited for the other (submit_common.sh report_key_demand)
 def test_a_launch_says_when_its_setups_start_more_agents_than_their_keys_serve(tmp_path: pathlib.Path) -> None:
     pool = {"INFERENCE_SERVICE_BASE_URL": "https://pool.example.org/v1", "AGENT_NODES": "2", "AGENTS_PER_NODE": "8"}
-    capped = pool | {"HPCAGENT_BENCH_INFERENCE_SERVICE_KEY_PARALLEL": "10"}
+    capped = pool | {config.env_name("inference.service.key_parallel"): "10"}
     setups = {
         "a": capped,
         # Another variable, the same key.

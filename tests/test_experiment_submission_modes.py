@@ -23,8 +23,8 @@ def test_blind_is_the_no_score_tool_packet() -> None:
     assert submission_mode.current(env) is submission_mode.SubmissionMode.BLIND
 
 
-# Reproducer (never remove): a staged env held HPCAGENT_BENCH_AGENT_SUBMISSION_MODE=single beside
-# AGENT_SUBMISSION_MODE=icml-preview-on: the packet set the script's name and the base kept the config key's (packet_lines)
+# Reproducer (never remove): a staged env held the base's "single" under the config key's name beside
+# AGENT_SUBMISSION_MODE=icml-preview-on, since the packet set the script's name alone (packet_lines)
 @pytest.mark.parametrize("packet", ["no-score-tool", "icml-preview-off", "icml-preview-on", "icml-preview-profile"])
 def test_a_packets_mode_replaces_the_bases_under_both_names(packet: str) -> None:
     lines = packets.packet_lines(packets.resolve(packet, "c"), None, None)
