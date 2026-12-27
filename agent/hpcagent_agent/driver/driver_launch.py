@@ -3,7 +3,6 @@
 """Starting an agent and watching it: the claude command line and environment, transcript closing events, dead streams, and the submission and token-budget watchers."""
 
 import contextlib
-import datetime
 import math
 import os
 import pathlib
@@ -19,6 +18,7 @@ from hpcagent_agent.driver import (
     harnesses,
     promote_unsubmitted,
     stream_idle_timeout,
+    token_cost,
     token_fold,
 )
 from hpcagent_agent.driver.driver_env import (
@@ -231,7 +231,8 @@ def asked_at(events: Sequence[ClaudeEvent], begun: bool, turns: int | None) -> f
     on included; None without one."""
     for event in events:
         if event.type == "user":
-            return datetime.datetime.fromisoformat(event.timestamp).timestamp() if event.timestamp else None
+            sent = token_cost.iso_ms(event.timestamp)
+            return None if sent is None else sent / 1000
         if event.type == "assistant" and event.message is not None and event.message.calls_a_tool():
             return None  # the tool was running
     replied = any(event.subtype != RETRY_SUBTYPE for event in events) if turns is None else turns > 1

@@ -15,7 +15,15 @@ from hpcagent_agent.driver.driver_launch import throttle_wait
 from hpcagent_agent.driver.driver_records import JOB_CANCELLED, RC_API_TIMEOUT, RC_TIMEOUT, SpanMark
 from hpcagent_agent.driver.harnesses import Closing
 
-__all__ = ["SERVICE_WAIT_LIMIT_S", "ServiceWait", "answered", "held_back_by", "unanswered_seconds"]
+__all__ = [
+    "REFUSALS_LIMIT",
+    "REFUSED_REST_S",
+    "SERVICE_WAIT_LIMIT_S",
+    "ServiceWait",
+    "answered",
+    "held_back_by",
+    "unanswered_seconds",
+]
 
 #: How long an episode waits in all for a service that answers none of its requests: longer than the five hours some
 #: allowances take to refill. Then it ends as lost to infrastructure and stays owed.
@@ -60,6 +68,7 @@ def unanswered_seconds(closing: Closing, leg: SpanMark) -> float:
 class ServiceWait:
     """The waits of one episode on its service."""
 
+    #: The episode's id, which a key's first refusal is noted under.
     episode: str
     #: Its hold on a key of the service, None without per-key proxies.
     lease: key_slots.Lease | None
