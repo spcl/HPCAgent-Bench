@@ -36,6 +36,7 @@ __all__ = [
     "PER_THREAD_METRICS",
     "PINNED_ENV",
     "SIBLINGS_SYSFS",
+    "THREAD_COUNT_ENV",
     "Aggregate",
     "Imbalance",
     "MissingThreadReport",
@@ -65,6 +66,10 @@ __all__ = [
 #: OpenMP placement forced on a counted run: one place per physical core, so no two counted threads share SMT
 #: siblings (another process's sibling cannot be fenced out, so ``smt`` is reported).
 PINNED_ENV: dict[str, str] = {"OMP_PLACES": "cores", "OMP_PROC_BIND": "close"}
+
+#: What a per-thread count adds to it: a thread that waits by spinning burns as many cycles as the one it waits for, so
+#: the imbalance would read 1.0. Its counts are therefore not those of a summed run, whose threads spin as in a grade.
+THREAD_COUNT_ENV: dict[str, str] = {**PINNED_ENV, "OMP_WAIT_POLICY": "passive"}
 
 #: The metrics a CPI/IPC report is made of (resolved through :data:`METRICS` like any other).
 PER_THREAD_METRICS: tuple[str, str] = ("cycles", "instructions")
@@ -492,7 +497,7 @@ def per_thread_report(
         "events": len(terms),
         "multiplexed": multiplex,
         "smt": features["smt"],
-        "pinned_env": dict(PINNED_ENV),
+        "pinned_env": dict(THREAD_COUNT_ENV),
         "governor": governor(),
         "caveats": measurement_caveats(working, idle, multiplexed=multiplex, budget=budget, events=len(terms)),
     }
@@ -616,6 +621,10 @@ def render_thread_report(report: PerThreadReport) -> str:
         (
             f"  CPI = {PER_THREAD_FORMULAS['cpi']}, IPC = {PER_THREAD_FORMULAS['ipc']} -- reciprocals; both columns "
             "are labelled so neither is inferred"
+        ),
+        (
+            "  counted with OMP_WAIT_POLICY=passive: a waiting thread sleeps, so its cycles are its work. A grade and a "
+            "summed count let it spin"
         ),
     ]
     return "\n".join(lines + [f"  {note}" for note in report["caveats"]])
