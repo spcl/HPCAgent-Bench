@@ -37,7 +37,7 @@ ROW_START = tl.constexpr(
 )
 
 
-_AHEAD = 2  # rows of hab in flight per task
+AHEAD = tl.constexpr(2)  # rows of hab in flight per task
 
 
 def _triangle(size, rank):  # numbers the cells with index sum < size, the last index fastest
@@ -377,7 +377,7 @@ def _hab_row(out, old, m, r, live, lam, lbm, zero, ib: tl.constexpr, NA: tl.cons
 
 
 @triton.jit
-def _accumulate(out, m, r, live, lam, lbm, zero, LA: tl.constexpr, LB: tl.constexpr, AHEAD: tl.constexpr,
+def _accumulate(out, m, r, live, lam, lbm, zero, LA: tl.constexpr, LB: tl.constexpr,
                 BLOCK: tl.constexpr):  # fmt: skip
     """One row of hab per coset b. A row is loaded AHEAD rows before it is stored, so that a block does not wait for
     memory once per row."""
@@ -394,17 +394,16 @@ def _accumulate(out, m, r, live, lam, lbm, zero, LA: tl.constexpr, LB: tl.conste
             old = old + (_hab_load(out, live, B_ORDER[LB][n + AHEAD], NA, S),)
 
 
-# Best-first: the harness tries only the first four.
 @triton.autotune(
     configs=[triton.Config({"BLOCK": b}, num_warps=w) for b, w in [(32, 1), (64, 2)]],
-    key=["num_tasks", "GX", "GY", "LA", "LB", "RQ", "AHEAD"],
+    key=["num_tasks", "GX", "GY", "LA", "LB", "RQ"],
     cache_results=True,
     restore_value=["hab"],
 )
 @triton.jit
 def _integrate(grid, zeta, zetb, ra, rab, radius, la_min, lb_min, dh, dh_inv, scale, npts_global, npts_local,
                shift_local, border_width, hab, order, num_tasks, GX: tl.constexpr, GY: tl.constexpr, LA: tl.constexpr,
-               LB: tl.constexpr, RQ: tl.constexpr, ISO: tl.constexpr, AHEAD: tl.constexpr, BLOCK: tl.constexpr):  # fmt: skip
+               LB: tl.constexpr, RQ: tl.constexpr, ISO: tl.constexpr, BLOCK: tl.constexpr):  # fmt: skip
     lane = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
     live = lane < num_tasks
     t = tl.load(order + lane, mask=live, other=0)
@@ -473,7 +472,7 @@ def _integrate(grid, zeta, zetb, ra, rab, radius, la_min, lb_min, dh, dh_inv, sc
         m = _shift(m, (dz + (rp2 - a2.to(tl.float64))).to(dt), 2, LP)
     lam, lbm = tl.load(la_min + t)[:, None], tl.load(lb_min + t)
     out = hab + t.to(tl.int64)[:, None] * 100
-    _accumulate(out, m, (b0, b1, b2), live, lam, lbm, zero, LA, LB, AHEAD, BLOCK)
+    _accumulate(out, m, (b0, b1, b2), live, lam, lbm, zero, LA, LB, BLOCK)
 
 
 def cp2k_grid_integrate(grid, zeta, zetb, ra, rab, radius, la_min, la_max, lb_min, lb_max, dh, dh_inv, npts_global,
@@ -501,4 +500,4 @@ def cp2k_grid_integrate(grid, zeta, zetb, ra, rab, radius, la_min, la_max, lb_mi
         blocks = lambda META, count=count: (triton.cdiv(count, META["BLOCK"]),)  # noqa: E731
         _integrate[blocks](grid, zeta, zetb, ra, rab, radius, la_min, lb_min, dh, dh_inv, scale, npts_global,
                            npts_local, shift_local, border_width, hab, tasks, count, grid.shape[2], grid.shape[1],
-                           la, lb, rq, hx == hy == hz, _AHEAD)  # fmt: skip
+                           la, lb, rq, hx == hy == hz)  # fmt: skip

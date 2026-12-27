@@ -4,22 +4,21 @@ Merged path (large inputs). States are left-equivalent when they accept the same
 start, and their predecessors fall into the same classes; such states are active in exactly the same cycles, so the
 merged automaton's activation counts are theirs (prefix merging, as in VASim's left-minimisation). Components that begin
 alike collapse into one trie, and the matched set per cycle shrinks from about a thousand states to a few dozen classes
-(XL: 84546 states, 67842 classes, 51 matched per cycle against 1090). The classes come from hashes (each state's own key
+(XL: 84546 states, 67785 classes, 51 matched per cycle against 1090). The classes come from hashes (each state's own key
 and its predecessors' hashes, in one pass, as edges point forward), and are then proved: every state shares its class's
 symbols and start flags, and has as many distinct predecessor classes as its class has in the quotient graph, so the
-same ones. A partition passing that test is exact whatever the hashes did; one failing it is rebuilt with another hash,
-and at worst every state is its own class, which always passes. The merged automaton runs as a sparse frontier: per
-symbol, the classes matched one cycle earlier enable their successors that accept the symbol (lists precomputed per class
-and symbol), a bit per class keeps one copy, and each match adds one to its class's count. Its set-up costs about 2 ms,
-and its cost per symbol hardly grows with the number of components.
+same ones. A partition passing that test is exact whatever the hashes did; one failing it goes to the component path.
+The merged automaton runs as a sparse frontier: per symbol, the classes matched one cycle earlier enable their
+successors that accept the symbol (lists precomputed per class and symbol), a bit per class keeps one copy, and each
+match adds one to its class's count. Its set-up costs about 2 ms, and its cost per symbol hardly grows with the number
+of components.
 
 Component path (small inputs, and any automaton the merged path does not take). Independent components map to lanes.
 Components of at most 64 states run as bit sets: a cycle is ``matched = enabled & accept[c, sym]``, then the union of
-the matched states' successors, then the start sets. Edges are grouped by their offset (target - source), so when an
-automaton has few distinct offsets the union is one mask-and-shift per offset (the LimEx NFA of Hyperscan, Wang et al.,
-NSDI 2019); otherwise it comes from a nibble-indexed OR table. Activations are counted in bit-sliced registers, eight
-cycles per carry-save step, and stored once per chunk. Wider components fall back to a per-component worklist program.
-Its cost grows with components times symbols.
+the matched states' successors, then the start sets. Edges are grouped by their offset (target - source), so the union
+is one mask-and-shift per distinct offset (the LimEx NFA of Hyperscan, Wang et al., NSDI 2019). Activations are counted
+in bit-sliced registers, eight cycles per carry-save step, and stored once per chunk. Its cost grows with components
+times symbols. Wider components, or more than a few offsets, fall back to a per-component worklist program.
 
 Both paths cut the stream into time chunks run at once. A chunk's entry set is guessed by simulating the symbols just
 before it (a frontier forgets old input); comparing the guesses with the preceding chunks' last sets then proves the
@@ -32,8 +31,7 @@ import triton
 import triton.language as tl
 
 # Component path: bit planes of the activation counters (a chunk holds at most 2^13 - 1 symbols), symbols per time chunk
-# (a multiple of 16) and simulated before it to find its entry set, and distinct edge offsets up to which shifts replace
-# the successor table.
+# (a multiple of 16) and simulated before it to find its entry set, and most distinct edge offsets.
 _PLANES = 13
 _SETS_CHUNK, _SETS_WARM = 8176, 256
 _MAX_OFFSETS = 8
@@ -91,24 +89,16 @@ def _simulate(comp_ptr, row_ptr, col_idx, symbol_cols, is_report, start_ptr, sta
 
 
 @triton.jit
-def _cycle(enabled, acc, masks, sall, ssod, eod, nib, live, WIDEST: tl.constexpr, NIB: tl.constexpr,
-           OFFSETS: tl.constexpr):  # fmt: skip
+def _cycle(enabled, acc, masks, sall, ssod, eod, OFFSETS: tl.constexpr):
     """One symbol: the matched set, and the set enabled for the next symbol."""
     m = enabled & acc
     nxt = sall | tl.where(eod, ssod, 0)
-    if NIB == 0:
-        for j in tl.static_range(len(OFFSETS)):  # edges source -> source + offset
-            e = m & masks[j]
-            if OFFSETS[j] >= 0:
-                nxt |= e << OFFSETS[j]
-            elif WIDEST < 64:  # bit 63 is never set, so the shift brings in no sign bits
-                nxt |= e >> -OFFSETS[j]
-            else:
-                nxt |= (e >> -OFFSETS[j]) & ((1 << (64 + OFFSETS[j])) - 1)
-    else:
-        for q in tl.static_range(NIB):
-            v = (m >> (4 * q)) & 15
-            nxt |= tl.load(nib + q * 16 + v, mask=live & (v != 0), other=0)
+    for j in tl.static_range(len(OFFSETS)):  # edges source -> source + offset
+        e = m & masks[j]
+        if OFFSETS[j] >= 0:
+            nxt |= e << OFFSETS[j]
+        else:  # without the sign bits the shift brings in
+            nxt |= (e >> -OFFSETS[j]) & ((1 << (64 + OFFSETS[j])) - 1)
     return m, nxt
 
 
@@ -122,16 +112,16 @@ def _csa(a, b, c):  # carry-save adder: per bit, a + b + c = 2 * high + low
 @triton.autotune(
     configs=[
         triton.Config({"BLOCK": b, "CHUNKS": u}, num_warps=w)
-        for b, u, w in [(16, 16, 4), (32, 8, 4), (64, 16, 16), (32, 16, 16), (32, 8, 8), (32, 4, 4)]
+        for b, u, w in [(16, 16, 4), (32, 8, 4), (64, 16, 16), (32, 16, 16)]
     ],
-    key=["C", "T", "NIB", "TL"],
+    key=["C", "T", "TL"],
     restore_value=["acts", "reports"],
     cache_results=True,
 )
 @triton.jit
-def _simulate_sets(accept, nib, shift_masks, s_all, s_sod, rep, comp_ptr, stream, acts, reports, entry, last, C, S, T,
-                   TL, W, N, WIDEST: tl.constexpr, NIB: tl.constexpr, OFFSETS: tl.constexpr, PLANES: tl.constexpr,
-                   BLOCK: tl.constexpr, CHUNKS: tl.constexpr):  # fmt: skip
+def _simulate_sets(accept, shift_masks, s_all, s_sod, rep, comp_ptr, stream, acts, reports, entry, last, C, S, T,
+                   TL, W, N, WIDEST: tl.constexpr, OFFSETS: tl.constexpr, PLANES: tl.constexpr, BLOCK: tl.constexpr,
+                   CHUNKS: tl.constexpr):  # fmt: skip
     """CHUNKS time chunks of TL symbols (rows) by BLOCK components (columns), so the rows share the components' accept
     rows in L1. A chunk's entry set is the one reached from the all-input starts W symbols earlier (exact from symbol
     0); entry and last let the caller prove every guess right. accept has S >= C columns, a multiple of BLOCK, and an
@@ -151,7 +141,6 @@ def _simulate_sets(accept, nib, shift_masks, s_all, s_sod, rep, comp_ptr, stream
     t_lo = u * TL
     # Every start state is enabled before the first symbol; cycles before it leave the set alone.
     enabled = tl.where(t_lo <= W, sall | ssod, sall) | zero
-    nib_c = nib + c * NIB * 16
     # A symbol's accept row depends only on the input: loaded a cycle ahead, off the state's dependent chain.
     sym = tl.load(stream + tl.minimum(tl.maximum(t_lo - W, 0), T - 1)).to(tl.int32)
     acc = tl.load(accept + (sym * S + c))
@@ -159,7 +148,7 @@ def _simulate_sets(accept, nib, shift_masks, s_all, s_sod, rep, comp_ptr, stream
         t = t_lo - W + w
         sym_n = tl.load(stream + tl.minimum(tl.maximum(t + 1, 0), T - 1)).to(tl.int32)
         acc_n = tl.load(accept + (sym_n * S + c))
-        _, nxt = _cycle(enabled, acc, masks, sall, ssod, sym == 10, nib_c, live, WIDEST, NIB, OFFSETS)
+        _, nxt = _cycle(enabled, acc, masks, sall, ssod, sym == 10, OFFSETS)
         enabled = tl.where(t >= 0, nxt, enabled)
         sym, acc = sym_n, acc_n
     tl.store(entry + u * C + c, enabled, mask=both)
@@ -174,7 +163,7 @@ def _simulate_sets(accept, nib, shift_masks, s_all, s_sod, rep, comp_ptr, stream
             for i in tl.static_range(8):
                 sym_n = tl.load(ahead + 8 * h + i, mask=t0 + 8 * h + i + 1 < T, other=256).to(tl.int32)
                 acc_n = tl.load(accept + (sym_n * S + c))
-                m, enabled = _cycle(enabled, acc, masks, sall, ssod, sym == 10, nib_c, live, WIDEST, NIB, OFFSETS)
+                m, enabled = _cycle(enabled, acc, masks, sall, ssod, sym == 10, OFFSETS)
                 ms = ms + (m,)
                 sym, acc = sym_n, acc_n
             # Harley-Seal: eight matched sets into the 1, 2 and 4 planes and one carry of weight 8.
@@ -252,40 +241,6 @@ def _sets(comp_ptr, row_ptr, col_idx, symbol_cols, is_report, start_ptr, start_i
         tl.store(masks + c * len(OFFSETS) + j, edges[j])
 
 
-def _bit_sets(comp_ptr, row_ptr, col_idx, symbol_cols, is_report, start_idx, start_sod, C, NS, nib_count):
-    """For automata with many distinct edge offsets: accept[c, sym], the successors as an OR table by nibble, the start
-    sets and the reporting set, as bit masks over local state indices."""
-    dev, i64 = comp_ptr.device, torch.int64
-    widths = comp_ptr[1:] - comp_ptr[:-1]
-    comp = torch.repeat_interleave(torch.arange(C, device=dev), widths, output_size=NS)
-    local = torch.arange(NS, device=dev) - comp_ptr[comp]
-    bit = torch.bitwise_left_shift(torch.ones((NS,), dtype=i64, device=dev), local)
-
-    def per_comp(flags):  # distinct states, so the sum is the OR
-        return torch.zeros((C,), dtype=i64, device=dev).index_add_(0, comp, bit * flags.to(i64))
-
-    accept = torch.zeros((C, 256), dtype=i64, device=dev).index_add_(0, comp, (symbol_cols != 0).to(i64) * bit[:, None])
-    NE = col_idx.numel()
-    src = torch.repeat_interleave(torch.arange(NS, device=dev), row_ptr[1:] - row_ptr[:-1], output_size=NE)
-    edge = torch.unique(src * NS + col_idx)  # duplicate edges would double-count in a sum
-    tail, head = edge // NS, edge % NS
-    masks = accept  # no shifts: an unused placeholder
-    succ = torch.zeros((NS,), dtype=i64, device=dev).index_add_(0, tail, bit[head])
-    slots = torch.zeros((C, 4 * nib_count), dtype=i64, device=dev)
-    slots[comp, local] = succ
-    slots = slots.view(C, nib_count, 4, 1)
-    v = torch.arange(16, device=dev)
-    nib = torch.zeros((C, nib_count, 16), dtype=i64, device=dev)
-    for j in range(4):
-        nib |= torch.where(((v >> j) & 1).bool(), slots[:, :, j], 0)
-    nib = nib.contiguous()
-    sod = start_sod != 0
-    all_f, sod_f = torch.zeros((NS,), dtype=torch.bool, device=dev), torch.zeros((NS,), dtype=torch.bool, device=dev)
-    all_f[start_idx[~sod]] = True
-    sod_f[start_idx[sod]] = True
-    return accept, nib, masks, per_comp(all_f), per_comp(sod_f), per_comp(is_report != 0)
-
-
 @triton.jit
 def _mix(x):  # splitmix64's finalizer on the bits of an int64
     z = x.to(tl.uint64, bitcast=True)
@@ -313,12 +268,12 @@ def _start_flags(start_idx, start_sod, flags, NSTART, BLOCK: tl.constexpr):
     cache_results=True,
 )
 @triton.jit
-def _left_hash(comp_ptr, row_ptr, col_idx, own, pacc, hkey, C, SALT, BLOCK: tl.constexpr):
+def _left_hash(comp_ptr, row_ptr, col_idx, own, pacc, hkey, C, BLOCK: tl.constexpr):
     """Per state, a hash of what it must share with its class (own, and whether it loops to itself) and of the set of
     its predecessors' hashes, one lane per component walking its states in order; hkey puts the state's place in its
     component above 44 bits of it, so sorting hkey groups the classes by depth. Edges point forward (or to the state
     itself) in the automata this is meant for, so a state's predecessors are done before it; any other edge only
-    makes the hashes useless, which the caller's proof detects. SALT picks another hash after a failed proof."""
+    makes the hashes useless, which the caller's proof detects."""
     c = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
     live = c < C
     base = tl.load(comp_ptr + c, mask=live, other=0)
@@ -332,7 +287,7 @@ def _left_hash(comp_ptr, row_ptr, col_idx, own, pacc, hkey, C, SALT, BLOCK: tl.c
         for e in range(tl.max(e1 - e0, axis=0)):
             loop |= (tl.load(col_idx + e0 + e, mask=a & (e0 + e < e1), other=-1) == s).to(s.dtype)
         key = tl.load(own + s, mask=a, other=0) | (loop << 62)
-        hs = _mix(key ^ _mix(tl.load(pacc + s, mask=a, other=0) ^ SALT))
+        hs = _mix(key ^ _mix(tl.load(pacc + s, mask=a, other=0)))
         tl.store(hkey + s, (tl.minimum(i, (1 << 19) - 1).to(tl.int64) << 44) | (hs & ((1 << 44) - 1)), mask=a)
         contrib = _mix(hs ^ 0x5851F42D4C957F2D).to(tl.uint64, bitcast=True)
         for e in range(tl.max(e1 - e0, axis=0)):
@@ -411,19 +366,10 @@ def _merged_list(lists, ch, buf, n, CAP, BLK: tl.constexpr):  # a matched set as
 # restore_value: counts are added into, so the autotuner restores them (and the lists and flags, compared afterwards). The
 # bit maps are left all clear by every launch that does not overflow.
 @triton.autotune(
-    # Best-first (full sweep: XL 8.06 / 8.07 / 8.90 ms, S 0.90 ms for (64, 2, 2)); the harness tries only the first four.
+    # Best-first (full sweep: XL 8.06 / 8.07 / 8.90 ms, S 0.90 ms for (64, 2, 2)).
     configs=[
         triton.Config({"BLK": b, "UNROLL": u}, num_warps=w, maxnreg=r)
-        for b, u, w, r in [
-            (32, 4, 1, None),
-            (64, 2, 2, None),
-            (32, 4, 1, 40),
-            (64, 2, 2, 40),
-            (64, 4, 2, None),
-            (64, 4, 2, 40),
-            (64, 4, 2, 48),
-            (128, 4, 4, 40),
-        ]
+        for b, u, w, r in [(32, 4, 1, None), (64, 2, 2, None), (32, 4, 1, 40), (64, 2, 2, 40)]
     ],
     key=["T", "NC", "K", "CH"],
     restore_value=["acts", "entry", "last", "flags"],
@@ -472,7 +418,6 @@ def _merged(stream, lut, succ, lst, acts, bits, buf, entry, last, flags, T, NC, 
 _CAP, _REPLICAS, _PER_SM, _WARM = 1024, 8, 24, 128
 _MIN_CHUNK = 256  # symbols per chunk at least (short streams: more chunks run at once beat a shorter run-in share)
 _SYMBOLS = 60  # distinct stream symbols up to which a state's accepted ones fit an int64 key, beside the start flags
-_SALTS = (0, 0x2545F4914F6CDD1D)  # hashes tried before falling back to one class per state
 _BITS: dict[str, torch.Tensor] = {}  # per device, all clear between launches; grows to the largest size asked for
 
 
@@ -605,12 +550,12 @@ def _finish(comp_ptr, cls, acts, is_report, activation_counts, report_counts, C,
     tl.store(report_counts + c, reports, mask=live)
 
 
-def _classes(comp_ptr, row_ptr, col_idx, own, C, NS, salt):
+def _classes(comp_ptr, row_ptr, col_idx, own, C, NS):
     """A state's class (numbered by depth: classes of shallow states first, so busy ones share bit-map words) and one
     state of each class (any one: the proof covers them all); the class count stays on the device."""
     dev, i64 = own.device, torch.int64
     pacc, hkey = torch.zeros((NS,), dtype=i64, device=dev), torch.empty((NS,), dtype=i64, device=dev)
-    _left_hash[lambda META: (triton.cdiv(C, META["BLOCK"]),)](comp_ptr, row_ptr, col_idx, own, pacc, hkey, C, salt)
+    _left_hash[lambda META: (triton.cdiv(C, META["BLOCK"]),)](comp_ptr, row_ptr, col_idx, own, pacc, hkey, C)
     hs, perm = torch.sort(hkey)
     first = torch.ones_like(hs)
     first[1:] = hs[1:] != hs[:-1]
@@ -695,22 +640,13 @@ def _component_path(comp_ptr, row_ptr, col_idx, symbol_cols, is_report, start_pt
     _shape[(C,)](comp_ptr, row_ptr, col_idx, seen, C)
     *seen, widest = seen.tolist()
     offsets = tuple(j - 64 for j in range(128) if seen[j])
-    if 0 < widest <= 64:
-        nib_count = triton.cdiv(widest, 4)
+    if widest <= 64 and len(offsets) <= _MAX_OFFSETS:
         stride = triton.cdiv(C, 64) * 64  # whole blocks of components
         accept = torch.zeros((257, stride), dtype=torch.int64, device=stream.device)
-        if len(offsets) <= _MAX_OFFSETS:
-            masks = torch.empty(max(len(offsets), 1) * C, dtype=torch.int64, device=stream.device)
-            s_all, s_sod, rep = torch.empty((3, C), dtype=torch.int64, device=stream.device).unbind()
-            _sets[(C,)](comp_ptr, row_ptr, col_idx, symbol_cols, is_report, start_ptr, start_idx, start_sod, accept,
-                        masks, s_all, s_sod, rep, stride, offsets)  # fmt: skip
-            nib, nib_count = accept, 0  # no table: an unused placeholder
-        else:
-            offsets = ()
-            by_comp, nib, masks, s_all, s_sod, rep = _bit_sets(
-                comp_ptr, row_ptr, col_idx, symbol_cols, is_report, start_idx, start_sod, C, NS, nib_count
-            )
-            accept[:256, :C] = by_comp.t()  # by symbol, so the components of a block read one contiguous row
+        masks = torch.empty(max(len(offsets), 1) * C, dtype=torch.int64, device=stream.device)
+        s_all, s_sod, rep = torch.empty((3, C), dtype=torch.int64, device=stream.device).unbind()
+        _sets[(C,)](comp_ptr, row_ptr, col_idx, symbol_cols, is_report, start_ptr, start_idx, start_sod, accept, masks,
+                    s_all, s_sod, rep, stride, offsets)  # fmt: skip
         chunks, warm = triton.cdiv(T, _SETS_CHUNK), _SETS_WARM
         if chunks >= 16:
             chunks = triton.cdiv(chunks, 16) * 16  # whole blocks of chunks
@@ -722,8 +658,8 @@ def _component_path(comp_ptr, row_ptr, col_idx, symbol_cols, is_report, start_pt
         while True:
             acts, reps = torch.zeros_like(activation_counts), torch.zeros_like(report_counts)
             _simulate_sets[lambda META: (triton.cdiv(C, META["BLOCK"]), triton.cdiv(chunks, META["CHUNKS"]))](
-                accept, nib, masks, s_all, s_sod, rep, comp_ptr, stream, acts, reps, entry, last, C, stride, T, length,
-                warm, chunks, widest, nib_count, offsets, _PLANES,
+                accept, masks, s_all, s_sod, rep, comp_ptr, stream, acts, reps, entry, last, C, stride, T, length,
+                warm, chunks, widest, offsets, _PLANES,
             )  # fmt: skip
             used = triton.cdiv(T, length)  # rounding can leave chunks past the stream's end
             if used == 1 or warm >= T or torch.equal(entry[1:used], last[: used - 1]):
@@ -740,8 +676,8 @@ def _component_path(comp_ptr, row_ptr, col_idx, symbol_cols, is_report, start_pt
 
 def _merged_path(comp_ptr, row_ptr, col_idx, symbol_cols, is_report, start_idx, start_sod, stream, activation_counts,
                  report_counts, C, NS, T):  # fmt: skip
-    """The merged automaton; False (and nothing written) when the stream has more distinct symbols than a state's key
-    holds, or the automaton is too large for the packed edge keys or successor words."""
+    """The merged automaton; False (and nothing added) when the classes are not proved, the stream has more distinct
+    symbols than a state's key holds, or the automaton is too large for the packed edge keys or successor words."""
     if 3 * max(1, (NS + 1).bit_length()) > 62:
         return False
     dev, i64, i32 = stream.device, torch.int64, torch.int32
@@ -753,35 +689,18 @@ def _merged_path(comp_ptr, row_ptr, col_idx, symbol_cols, is_report, start_idx, 
                                                                                    start_idx.numel())  # fmt: skip
     own = torch.empty((NS,), dtype=i64, device=dev)  # what a state's class must share (acc has at most 60 bits)
     _accept_bits[lambda META: (triton.cdiv(NS, META["ROWS"]),)](symbol_cols, present, lut, flags, own, NS)
-    done, K = False, None
+    cls, rep, nc = _classes(comp_ptr, row_ptr, col_idx, own, C, NS)
+    NC, K = torch.stack([nc, present.sum(dtype=i64)]).tolist()  # one wait for both sizes
+    if K > _SYMBOLS or (col_idx.numel() + 2 * NC) * K >= 1 << 23:
+        return False
 
-    def finish(cls, NC):
-        def queue(acts):
-            before = activation_counts.clone()
-            _finish[lambda META: (triton.cdiv(C, META["BLOCK"]),)](comp_ptr, cls, acts, is_report, activation_counts,
-                                                                   report_counts, C, NC, _REPLICAS)  # fmt: skip
-            return lambda: activation_counts.copy_(before)  # report_counts is overwritten by whatever runs next
+    def finish(acts):
+        before = activation_counts.clone()
+        _finish[lambda META: (triton.cdiv(C, META["BLOCK"]),)](comp_ptr, cls, acts, is_report, activation_counts,
+                                                               report_counts, C, NC, _REPLICAS)  # fmt: skip
+        return lambda: activation_counts.copy_(before)  # report_counts is overwritten by whatever runs next
 
-        return queue
-
-    for salt in _SALTS:
-        cls, rep, nc = _classes(comp_ptr, row_ptr, col_idx, own, C, NS, salt)
-        NC, K = torch.stack([nc, present.sum(dtype=i64)]).tolist()  # one wait for both sizes
-        if K > _SYMBOLS or (col_idx.numel() + 2 * NC) * K >= 1 << 23:
-            return False
-        done = _run(stream, lut, *_successors(row_ptr, col_idx, own, cls, rep, NS, NC, K), NC, K, T, finish(cls, NC))
-        if done:
-            break
-    if not done:  # every state its own class: a partition that is always stable
-        if K is None:
-            K = int(present.sum())
-            if K > _SYMBOLS:
-                return False
-        if (col_idx.numel() + 2 * NS) * K >= 1 << 23:
-            return False
-        NC, cls = NS, torch.arange(NS, device=dev)
-        done = _run(stream, lut, *_successors(row_ptr, col_idx, own, cls, cls, NS, NC, K), NC, K, T, finish(cls, NC))
-    return done
+    return _run(stream, lut, *_successors(row_ptr, col_idx, own, cls, rep, NS, NC, K), NC, K, T, finish)
 
 
 # Path choice from times fitted on the target (RTX 5060 Ti; G in 427..854, T in 267k..1.45M, both within 0.4 ms of all
@@ -789,7 +708,6 @@ def _merged_path(comp_ptr, row_ptr, col_idx, symbol_cols, is_report, start_idx, 
 # 2.48 + 1.98e-6 T + 1.23e-9 C T ms (its set-up, then a frontier that grows slowly with C).
 _COMP_MS = (0.80, 4.28e-9)
 _MERGED_MS = (2.48, 1.98e-6, 1.23e-9)
-_FORCE = None  # "merged" or "components" picks the path regardless of size (tests and timing)
 
 
 def nfa_frontier(comp_ptr, row_ptr, col_idx, symbol_cols, is_report, start_ptr, start_idx, start_sod, stream,
@@ -802,10 +720,10 @@ def nfa_frontier(comp_ptr, row_ptr, col_idx, symbol_cols, is_report, start_ptr, 
         report_counts.zero_()
         return
     merged_ms = _MERGED_MS[0] + _MERGED_MS[1] * T + _MERGED_MS[2] * C * T
-    merged = _FORCE == "merged" or (_FORCE is None and merged_ms < _COMP_MS[0] + _COMP_MS[1] * C * T)
-    args = (comp_ptr, row_ptr, col_idx, symbol_cols, is_report, start_idx, start_sod, stream, activation_counts,
-            report_counts, C, NS, T)  # fmt: skip
-    if merged and _merged_path(*args):
+    if merged_ms < _COMP_MS[0] + _COMP_MS[1] * C * T and _merged_path(
+        comp_ptr, row_ptr, col_idx, symbol_cols, is_report, start_idx, start_sod, stream, activation_counts,
+        report_counts, C, NS, T,
+    ):  # fmt: skip
         return
     _component_path(comp_ptr, row_ptr, col_idx, symbol_cols, is_report, start_ptr, start_idx, start_sod, stream,
                     activation_counts, report_counts, C, NS, T)  # fmt: skip
