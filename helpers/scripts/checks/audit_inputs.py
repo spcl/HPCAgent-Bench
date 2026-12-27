@@ -14,7 +14,8 @@ judge's compiled references refuse a process without that OpenMP environment.
 
 A case ends as ``clean``, ``review`` (something to look at), ``failed``, ``not_checked`` (a check hit the time or
 memory bound, crashed or raised) or ``not_applicable``. ``summary`` prints the table of a result folder. ``check``
-audits the changed kernels at size S in fp64 and fp32 and fails on a failure ``audit_inputs.json`` does not record. Exit status 0
+audits the changed kernels at size S in fp64 and fp32 and fails on a failure ``audit_inputs.json`` does not record.
+``record`` writes that table from the result folder of a job over every kernel. Exit status 0
 when no case failed or stayed unchecked, 1 otherwise, 2 on a usage error."""
 
 import argparse
@@ -44,7 +45,7 @@ from helpers.scripts.checks.check_degenerate_outputs import (
     slice_copies,
 )
 from helpers.scripts.checks.check_noise_outputs import stored_values, widened
-from helpers.scripts.checks.output_sweep import Flags, sweep
+from helpers.scripts.checks.output_sweep import Flags, KnownCases, KnownTable, sweep
 from hpcagent_bench import autogen, config, tags
 from hpcagent_bench import dtypes as dtype_registry
 from hpcagent_bench.categories import Oracle, Preset, Track
@@ -235,7 +236,8 @@ def graded_rung(distribution: str) -> Preset:
 
 
 class Record(Model):
-    """The audit of one case. ``declared`` is the manifest's ``degenerate`` fact, ``unchecked`` names the checks that did
+    """The audit of one case. ``declared`` is the manifest's ``degenerate`` fact, ``ended`` is the time it was
+    written, ``unchecked`` names the checks that did
     not finish and ``reason`` says why."""
 
     case: Case
@@ -249,6 +251,7 @@ class Record(Model):
     declared: Degenerate | None = None
     sizes: dict[str, int | float | str | bool] = Field(default_factory=dict)
     seconds: float = 0.0
+    ended: float = 0.0
     runs: int = 0
     inputs: dict[str, InputReport] = Field(default_factory=dict)
     outputs: dict[str, OutputReport] = Field(default_factory=dict)
@@ -628,7 +631,8 @@ class Audit:
         if not any(isinstance(self.data.get(name), np.ndarray) for name in self.spec.output_args):
             return
         masks = grading_extents.probe_write_mask(self.spec, self.data, self.base, probe)
-        self.written = masks or {}
+        # A returned output may have another shape than the buffer of its name: that buffer's mask says nothing about it.
+        self.written = {name: mask for name, mask in (masks or {}).items() if mask.shape == self.raw[name].shape}
         self.base = self.masked_all(self.raw)
         if second and same_outputs(self.base, self.masked_all(second[-1]))[1]:
             self.pure_buffers = tuple(self.spec.output_args)
@@ -922,6 +926,7 @@ def audit_applicable(
 
 
 def append(path: pathlib.Path, record: Record) -> None:
+    record.ended = time.time()
     with path.open("a", encoding="utf-8") as file:
         file.write(record.model_dump_json() + "\n")
 
@@ -986,13 +991,14 @@ def result_files(out: pathlib.Path) -> list[pathlib.Path]:
 
 
 def load_records(out: pathlib.Path) -> dict[Case, Record]:
-    """The last record of every case in ``out``. A line cut off by a kill is the last of its file and is skipped."""
+    """The record of every case in ``out`` that ``ended`` last, whatever shard wrote it. A line cut off by a kill is the last of its file and is skipped."""
     found: dict[Case, Record] = {}
     for path in result_files(out):
         for line in path.read_text(encoding="utf-8").splitlines(keepends=True):
             if line.endswith("\n") and line.strip():
                 record = Record.model_validate_json(line)
-                found[record.case] = record
+                if record.case not in found or record.ended >= found[record.case].ended:
+                    found[record.case] = record
     return found
 
 
@@ -1034,26 +1040,58 @@ def run_audit(args: argparse.Namespace) -> int:
     return print_summary(mine.values())
 
 
-def flagged(name: str) -> tuple[str, str, Flags | str]:
-    """``(kernel, fingerprint, flags)`` of the size S audit in fp64 and fp32: the broken rules per subject and precision.
-    A case that hits :data:`CHECK_LIMIT_S` is named on stderr; one that raises gives its error in place of the flags."""
-    kernel = load_spec(name).short_name
-    cases = [
+def checked_cases(kernel: str) -> list[Case]:
+    """The cases ``check`` holds ``kernel`` to."""
+    return [
         Case(kernel=kernel, datatype=datatype, preset=Preset.S, distribution=distribution)
         for datatype in CHECKED_DATATYPES
         for distribution in CHECKED_DISTRIBUTIONS
     ]
+
+
+def broken_rules(records: Iterable[Record]) -> Flags:
+    """The failures of ``records``: ``{subject: {precision: [kind, ...]}}``."""
     flags: Flags = {}
-    for record in measure(cases, pathlib.Path(os.devnull), CHECK_LIMIT_S, CHECK_MEMORY_GB):
+    for record in records:
         precision = precision_from_datatype(record.case.datatype).value
         for finding in filter(record.fails, record.findings):
             kinds = flags.setdefault(finding.subject, {}).setdefault(precision, [])
             kinds.extend([finding.kind.value] if finding.kind.value not in kinds else [])
+    return flags
+
+
+def flagged(name: str) -> tuple[str, str, Flags | str]:
+    """``(kernel, fingerprint, flags)`` of the audit of :func:`checked_cases`. A case that hits :data:`CHECK_LIMIT_S` is
+    named on stderr; one that raises gives its error in place of the flags."""
+    kernel = load_spec(name).short_name
+    records = list(measure(checked_cases(kernel), pathlib.Path(os.devnull), CHECK_LIMIT_S, CHECK_MEMORY_GB))
+    for record in records:
         if set(record.unchecked) - {Check.FORMAT}:
             if OutOfTime.__name__ not in record.reason:
                 return name, "", record.reason
             print(f"{kernel}: not checked in {CHECK_LIMIT_S:g} s: {record.case}", file=sys.stderr)
-    return name, measured_fingerprint(name), flags
+    return name, measured_fingerprint(name), broken_rules(records)
+
+
+def run_record(args: argparse.Namespace) -> int:
+    """Write ``audit_inputs.json`` from a result folder that holds every checked case of every kernel as it is now; 1
+    without writing when one is missing or did not finish."""
+    done = load_records(args.out)
+    table: dict[str, KnownCases] = {}
+    absent: list[str] = []
+    for key in sorted(KERNELS):
+        fingerprint = measured_fingerprint(key)
+        records = [done.get(case) for case in checked_cases(load_spec(key).short_name)]
+        found = [record for record in records if record is not None and record.fingerprint == fingerprint]
+        if len(found) < len(records) or any(set(record.unchecked) - {Check.FORMAT} for record in found):
+            absent.append(key)
+        table[key] = KnownCases(fingerprint=fingerprint, outputs=dict(sorted(broken_rules(found).items())))
+    for key in absent:
+        print(f"{key}: a checked case is missing or not finished", file=sys.stderr)
+    if absent:
+        return 1
+    KNOWN_PATH.write_text(KnownTable(table).model_dump_json(indent=1) + "\n", encoding="utf-8")
+    return 0
 
 
 def run_check(args: argparse.Namespace) -> int:
@@ -1093,8 +1131,23 @@ def print_summary(records: Iterable[Record]) -> int:
         graded = [hit for hit in hits if hit[0].is_graded]
         case, detail = (graded or hits)[0]
         where = f"{case.datatype} {case.preset.text} {case.distribution}"
-        print(f"{kernel:32} {kind:26} {subject:20} {len(hits):3} cases, {len(graded):3} graded, {where}: {detail}")
+        live = live_cases(records, [hit[0] for hit in hits], subject) if kind.endswith(Kind.DEAD_INPUT.value) else 0
+        note = f" (it matters in {live} other distributions there)" if live else ""
+        print(
+            f"{kernel:32} {kind:26} {subject:20} {len(hits):3} cases, {len(graded):3} graded, {where}: {detail}{note}"
+        )
     return int(bool(counts[Status.FAILED] or counts[Status.NOT_CHECKED]))
+
+
+def live_cases(records: Iterable[Record], hits: Iterable[Case], name: str) -> int:
+    """In how many distributions at the kernel, precision and size of ``hits`` the input ``name`` alone moves an output."""
+    places = {(case.kernel, case.datatype, case.preset) for case in hits}
+    reports = [
+        record.inputs[name]
+        for record in records
+        if (record.case.kernel, record.case.datatype, record.case.preset) in places and name in record.inputs
+    ]
+    return sum(any(change.outside for change in (report.moves or {}).values()) for report in reports)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1118,6 +1171,9 @@ def main(argv: list[str] | None = None) -> int:
     check.add_argument("--write", action="store_true", help="record what was measured in audit_inputs.json")
     check.add_argument("--jobs", type=int, default=4, help="worker processes")
     check.set_defaults(run=run_check)
+    record = sub.add_parser("record", help="write audit_inputs.json from a result folder of every kernel")
+    record.add_argument("out", type=pathlib.Path)
+    record.set_defaults(run=run_record)
     summary = sub.add_parser("summary", help="print the table of a result folder")
     summary.add_argument("out", type=pathlib.Path)
     summary.set_defaults(run=run_summary)
