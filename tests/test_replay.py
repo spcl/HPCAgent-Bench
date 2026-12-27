@@ -479,6 +479,16 @@ def test_captured_candidates_are_graded_beside_the_untouched_old_grades(
     ] * 2
 
 
+def test_a_worker_draws_the_inputs_of_a_task_once(study: Study, monkeypatch: pytest.MonkeyPatch) -> None:
+    drawn: list[str] = []
+    draw = input_sets.draw_inputs
+    monkeypatch.setattr(input_sets, "draw_inputs", lambda *args: drawn.append(args[0]) or draw(*args))
+    replay.drawn_once.cache_clear()
+    works = [study.work(timing_block=name) for name in ("first", "second")]
+    assert {study.replay(work).decision for work in works} == {"validated"}
+    assert drawn == [KERNEL]
+
+
 def test_a_job_that_stamps_the_full_commit_grades_items_listed_with_the_short_one(
     study: Study, monkeypatch: pytest.MonkeyPatch
 ) -> None:
