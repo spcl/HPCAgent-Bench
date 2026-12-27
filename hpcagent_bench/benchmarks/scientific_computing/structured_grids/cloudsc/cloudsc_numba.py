@@ -90,10 +90,6 @@ yrecldp_rsnowlin2 = 0.03
 yrecldp_rccn = 125.0
 yrecldp_nssopt = 1
 yrecldp_ncldtop = 15
-yrecldp_laericesed = 0
-yrecldp_laerliqautolsp = 0
-yrecldp_laerliqcoll = 0
-yrecldp_laericeauto = 0
 yrecldp_rcl_kkaau = 1350.0
 yrecldp_rcl_kkbauq = 2.47
 yrecldp_rcl_kkbaun = -1.79
@@ -137,7 +133,6 @@ ztw3 = 85000.0
 ztw4 = 40.637
 ztw5 = 275.0
 zepsilon = 1e-14
-iwarmrain = 2
 ievaprain = 2
 ievapsnow = 1
 idepice = 1
@@ -898,7 +893,7 @@ def _level_5(pap, paph, nlev, jl, jk, wa, wb, wc, wd, we):
 
 
 @nb.njit(cache=True)
-def _level_6(pap, pre_ice, ptsphy, jl, jk, wa, wb, wc, wd, we, llfall, zvqx):
+def level_6(pap, pre_ice, laerosol, ptsphy, jl, jk, wa, wb, wc, wd, we, llfall, zvqx):
     """One slice of the cloud-level body at level jk."""
     if idepice == 1:
         if wb[I_ZA, jk - 1 - 1] < yrecldp_rcldtopcf and wb[I_ZA, jk - 1] >= yrecldp_rcldtopcf:
@@ -991,15 +986,16 @@ def _level_6(pap, pre_ice, ptsphy, jl, jk, wa, wb, wc, wd, we, llfall, zvqx):
                 wd[I_ZSOLQA, jm - 1, jm - 1] = wd[I_ZSOLQA, jm - 1, jm - 1] + wc[I_ZFALLSRCE, jm - 1]
                 wc[I_ZQXFG, jm - 1] = wc[I_ZQXFG, jm - 1] + wc[I_ZFALLSRCE, jm - 1]
                 wa[I_ZQPRETOT] = wa[I_ZQPRETOT] + wc[I_ZQXFG, jm - 1]
-            if yrecldp_laericesed and jm == ncldqi:
-                zre_ice = pre_ice[jk - 1, jl - 1]
-                zvqx[ncldqi - 1] = 0.002 * zre_ice**1.0
-            zfall = zvqx[jm - 1] * wa[I_ZRHO]
+            # The fall speed of ice follows its radius in each column under the aerosol switch.
+            if laerosol and jm == ncldqi:
+                zfall = 0.002 * pre_ice[jk - 1, jl - 1] * wa[I_ZRHO]
+            else:
+                zfall = zvqx[jm - 1] * wa[I_ZRHO]
             wc[I_ZFALLSINK, jm - 1] = wa[I_ZDTGDP] * zfall
 
 
 @nb.njit(cache=True)
-def _level_7(pccn, picrit_aer, plcrit_aer, plsm, pnice, ptsphy, jl, jk, wa, wb, wc, wd, we):
+def level_7(pccn, picrit_aer, plcrit_aer, plsm, pnice, iwarmrain, laerosol, ptsphy, jl, jk, wa, wb, wc, wd, we):
     """One slice of the cloud-level body at level jk."""
     if wa[I_ZQPRETOT] > zepsec:
         wa[I_ZCOVPTOT] = 1.0 - (1.0 - wa[I_ZCOVPTOT]) * (1.0 - max(wb[I_ZA, jk - 1], wb[I_ZA, jk - 1 - 1])) / (
@@ -1018,7 +1014,7 @@ def _level_7(pccn, picrit_aer, plcrit_aer, plsm, pnice, ptsphy, jl, jk, wa, wb, 
         wa[I_ZCOVPMAX] = 0.0
     if wb[I_ZTP1, jk - 1] <= ydcst_rtt and wa[I_ZICECLD] > zepsec:
         zzco = ptsphy * yrecldp_rsnowlin1 * np.exp(yrecldp_rsnowlin2 * (wb[I_ZTP1, jk - 1] - ydcst_rtt))
-        if yrecldp_laericeauto:
+        if laerosol:
             zlcrit = picrit_aer[jk - 1, jl - 1]
             zzco = zzco * (yrecldp_rnice / pnice[jk - 1, jl - 1]) ** 0.333
         else:
@@ -1029,7 +1025,7 @@ def _level_7(pccn, picrit_aer, plcrit_aer, plsm, pnice, ptsphy, jl, jk, wa, wb, 
     if wa[I_ZLIQCLD] > zepsec:
         if iwarmrain == 1:
             zzco = yrecldp_rkconv * ptsphy
-            if yrecldp_laerliqautolsp:
+            if laerosol:
                 zlcrit = plcrit_aer[jk - 1, jl - 1]
                 zzco = zzco * (yrecldp_rccn / pccn[jk - 1, jl - 1]) ** 0.333
             elif plsm[jl - 1] > 0.5:
@@ -1040,7 +1036,7 @@ def _level_7(pccn, picrit_aer, plcrit_aer, plsm, pnice, ptsphy, jl, jk, wa, wb, 
                 zepsec, wa[I_ZCOVPTOT]
             )
             zcfpr = 1.0 + yrecldp_rprc1 * np.sqrt(max(zprecip, 0.0))
-            if yrecldp_laerliqcoll:
+            if laerosol:
                 zcfpr = zcfpr * (yrecldp_rccn / pccn[jk - 1, jl - 1]) ** 0.333
             zzco = zzco * zcfpr
             zlcrit = zlcrit / max(zcfpr, zepsec)
@@ -1098,7 +1094,7 @@ def _level_7(pccn, picrit_aer, plcrit_aer, plsm, pnice, ptsphy, jl, jk, wa, wb, 
 
 
 @nb.njit(cache=True)
-def _level_8(pap, prainfrac_toprfz, ptsphy, jl, jk, wa, wb, wc, wd, we, ia, imelt, iphase):
+def level_8(pap, prainfrac_toprfz, iwarmrain, ptsphy, jl, jk, wa, wb, wc, wd, we, ia, imelt, iphase):
     """One slice of the cloud-level body at level jk."""
     if iwarmrain > 1 and wb[I_ZTP1, jk - 1] <= ydcst_rtt and wa[I_ZLIQCLD] > zepsec:
         zfallcorr = (yrecldp_rdensref / wa[I_ZRHO]) ** 0.4
@@ -1556,7 +1552,7 @@ def _as_list(arrays):
 
 
 @nb.njit(cache=True)
-def column_chunk(vec_f, zvqx, vec_i, fld2, fld3, kfdia, kidia, klon, nlev, ptsphy, lo, hi):
+def column_chunk(vec_f, zvqx, vec_i, fld2, fld3, kfdia, kidia, klon, nlev, ptsphy, iwarmrain, laerosol, lo, hi):
     """Run columns [lo, hi) (1-based jl) sequentially on one private workspace. ``zvqx`` (fall speeds, float64 as
     the reference keeps them) travels apart from ``vec_f``, whose arrays share the input precision."""
     plsm = vec_f[0]
@@ -1672,9 +1668,9 @@ def column_chunk(vec_f, zvqx, vec_i, fld2, fld3, kfdia, kidia, klon, nlev, ptsph
             _level_3(pap, jl, jk, wb)
             _level_4(jk, wa, wb, wc, wd, we)
             _level_5(pap, paph, nlev, jl, jk, wa, wb, wc, wd, we)
-            _level_6(pap, pre_ice, ptsphy, jl, jk, wa, wb, wc, wd, we, llfall, zvqx)
-            _level_7(pccn, picrit_aer, plcrit_aer, plsm, pnice, ptsphy, jl, jk, wa, wb, wc, wd, we)
-            _level_8(pap, prainfrac_toprfz, ptsphy, jl, jk, wa, wb, wc, wd, we, ia, imelt, iphase)
+            level_6(pap, pre_ice, laerosol, ptsphy, jl, jk, wa, wb, wc, wd, we, llfall, zvqx)
+            level_7(pccn, picrit_aer, plcrit_aer, plsm, pnice, iwarmrain, laerosol, ptsphy, jl, jk, wa, wb, wc, wd, we)
+            level_8(pap, prainfrac_toprfz, iwarmrain, ptsphy, jl, jk, wa, wb, wc, wd, we, ia, imelt, iphase)
             _level_9(pap, paph, nlev, ptsphy, jl, jk, wa, wb, wc, wd, we)
             _level_10(pap, paph, nlev, ptsphy, jl, jk, wa, wb, wc, wd, we, llfall)
             _level_11(jk, wa, wb, wc, wd, we, ic)
@@ -1720,7 +1716,7 @@ def column_chunk(vec_f, zvqx, vec_i, fld2, fld3, kfdia, kidia, klon, nlev, ptsph
 
 
 @nb.njit(parallel=True, cache=True)
-def run_chunks(vec_f, zvqx, vec_i, fld2, fld3, kfdia, kidia, klon, nlev, ptsphy, nchunk):
+def run_chunks(vec_f, zvqx, vec_i, fld2, fld3, kfdia, kidia, klon, nlev, ptsphy, iwarmrain, laerosol, nchunk):
     """prange over contiguous column chunks; columns are independent, each writes only its own."""
     vec_f_list = _as_list(vec_f)
     vec_i_list = _as_list(vec_i)
@@ -1730,7 +1726,22 @@ def run_chunks(vec_f, zvqx, vec_i, fld2, fld3, kfdia, kidia, klon, nlev, ptsphy,
     for ichunk in nb.prange(nchunk):
         lo = kidia + ichunk * ncol // nchunk
         hi = kidia + (ichunk + 1) * ncol // nchunk
-        column_chunk(vec_f_list, zvqx, vec_i_list, fld2_list, fld3_list, kfdia, kidia, klon, nlev, ptsphy, lo, hi)
+        column_chunk(
+            vec_f_list,
+            zvqx,
+            vec_i_list,
+            fld2_list,
+            fld3_list,
+            kfdia,
+            kidia,
+            klon,
+            nlev,
+            ptsphy,
+            iwarmrain,
+            laerosol,
+            lo,
+            hi,
+        )
 
 
 def cloudsc(
@@ -1742,9 +1753,6 @@ def cloudsc(
     pccn,
     pclv,
     pcovptot,
-    pdyna,
-    pdyni,
-    pdynl,
     pfcqlng,
     pfcqnng,
     pfcqrng,
@@ -1776,7 +1784,6 @@ def cloudsc(
     psupsat,
     pt,
     pvervel,
-    pvfa,
     pvfi,
     pvfl,
     tendency_loc_a,
@@ -1792,6 +1799,8 @@ def cloudsc(
     klon,
     nlev,
     ptsphy,
+    iwarmrain,
+    laerosol,
 ):
     """Manifest entry point: same arguments and in-place outputs as cloudsc_numpy.cloudsc."""
     iphase = np.zeros(nclv, dtype=np.int32)
@@ -1887,5 +1896,7 @@ def cloudsc(
         int(klon),
         int(nlev),
         float(ptsphy),
+        int(iwarmrain),
+        int(laerosol),
         nchunk,
     )
