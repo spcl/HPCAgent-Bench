@@ -6,6 +6,7 @@ kernel compiled, timed and gated by the live ``/submit`` path."""
 
 import contextlib
 import dataclasses
+import itertools
 import pathlib
 import shutil
 import sqlite3
@@ -497,13 +498,82 @@ def test_a_captured_candidate_that_writes_its_scratch_is_given_some(study: Study
 
 
 def test_a_worker_draws_the_inputs_of_a_task_once(study: Study, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The programs of a task come from the setups of several models, whose settings differ in the search alone."""
     drawn: list[str] = []
     draw = input_sets.draw_inputs
     monkeypatch.setattr(input_sets, "draw_inputs", lambda *args: drawn.append(args[0]) or draw(*args))
     replay.drawn_once.cache_clear()
-    works = [study.work(timing_block=name) for name in ("first", "second")]
+    works = [
+        study.work(
+            timing_block=name,
+            item=dataclasses.replace(
+                study.item, settings={"agent.optimizer": name}, env={"HPCAGENT_BENCH_OPTIMIZER": name}
+            ),
+        )
+        for name in ("first", "second")
+    ]
     assert {study.replay(work).decision for work in works} == {"validated"}
     assert drawn == [KERNEL]
+    assert replay.scope_of(works[0]) != replay.scope_of(
+        works[0].model_copy(update={"item": dataclasses.replace(study.item, settings={"inputs.noise": True})})
+    )
+
+
+def test_the_items_of_one_input_set_follow_one_another(tmp_path: pathlib.Path) -> None:
+    """A worker keeps the inputs of few tasks, and assignment ids are hashes: listed by them, every program of a study
+    drew its inputs again."""
+    names = ("scaled_add", "jacobi_2d", "argmax_value")
+    plan = assignments.AssignmentPlan.model_validate(
+        {
+            "study_revision": "r1",
+            "panel": "pilot",
+            "policies": [input_sets.DELIVERY_POLICY],
+            "budget_id": "b",
+            "frozen_ms": 1,
+            "repeats": 2,
+            "conditions": [arm("on", SETUP), arm("off", "pilot-off")],
+            "tasks": [task(name) for name in names],
+        }
+    )
+    with contextlib.closing(results_schema.open_db(tmp_path / "study.db")) as conn, conn:
+        block_of: dict[str, str] = {}
+        for seq, row in enumerate(assignments.expand(plan)):
+            record(conn, row)
+            block_of[row.assignment_id] = row.block_id
+            record(
+                conn,
+                study_rows.Capture(
+                    assignment_id=row.assignment_id,
+                    event_id=f"{seq}/turn/1",
+                    seq=1,
+                    job=1,
+                    label="l",
+                    attempt=1,
+                    turn=1,
+                    boundary="turn",
+                    status="captured",
+                    bundle_id=BUNDLE,
+                ),
+            )
+        listed = conn.execute(replay_items.WANTED[replay_items.Bundles.CAPTURED]).fetchall()
+    blocks = [block_of[assignment] for assignment, unused in listed]
+    assert len(blocks) == 12
+    assert len([block for block, unused in itertools.groupby(blocks)]) == len(set(blocks)) == 6
+
+
+def test_workers_start_on_input_sets_of_their_own(study: Study) -> None:
+    """Four workers that began with the first kernel each computed its reference outputs, for minutes."""
+    works = [
+        study.work(timing_block=block, draw_set_id=draw_set) for draw_set in ("a", "b", "c", "d", "e") for block in "12"
+    ]
+    lists = [replay.starting_apart(works, index, 4) for index in range(4)]
+    assert [(one[0].draw_set_id, one[0].timing_block) for one in lists] == [
+        ("a", "1"),
+        ("b", "1"),
+        ("c", "1"),
+        ("d", "1"),
+    ]
+    assert all(sorted(one, key=works.index) == works for one in lists)
 
 
 def test_a_job_that_stamps_the_full_commit_grades_items_listed_with_the_short_one(
