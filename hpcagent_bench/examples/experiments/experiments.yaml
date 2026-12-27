@@ -68,6 +68,8 @@ model:
       inference.service.auth: bearer
       inference.service.key_env: OPENCODE_API_KEY
       inference.service.key_parallel: 40
+      # The efforts the service takes for this model, lowest first. It refuses any other with HTTP 400.
+      agent.effort_ladder: [low, medium, high, xhigh, max]
       inference.context_length: 131072
       agent.optimizer: deepseek-ai/DeepSeek-V4.1-Flash
 
@@ -83,6 +85,7 @@ model:
       inference.service.api: openai
       inference.service.key_env: "SWISSAI_RESEARCH_API_KEY*"
       inference.service.key_parallel: 20
+      agent.effort_ladder: [low, medium, high, max]
       inference.context_length: 262144
       agent.optimizer: moonshotai/Kimi-K3.1-Pro
 

@@ -175,6 +175,7 @@ served setup uses.
 | `INFERENCE_SERVICE_API` | `anthropic` (messages) or `openai` (chat completions). Claude Code takes both, a runner the one it speaks. |
 | `INFERENCE_SERVICE_AUTH` | `bearer` or `x-api-key`. |
 | `INFERENCE_SERVICE_KEY_ENV` | NAME of the variable holding the key, never the key. `NAME*` or a comma list gives Claude Code a pool of keys. |
+| `agent.effort_ladder` or `agent.effort` | The efforts the service takes for this model, lowest first, or the one to send (`""` for none). A hosted model that states neither is refused at submission. |
 | `inference.service.key_parallel`, `inference.service.key_agents` | Episodes one key serves at once: over all your jobs, and of this setup. Claude Code only ([keys and limits](serving/swiss-ai-research.md#keys-and-limits)). |
 
 Claude Code reaches the service through one LiteLLM proxy per key on each agent node, so its network stays isolated and

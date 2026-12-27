@@ -117,6 +117,7 @@ layer:
         SGLANG_SET_CPU_AFFINITY: "0"
 
   # A model behind a hosted provider API (hpcagent_bench/cluster/inference_service.py): no engine on our nodes.
+  # The model block states agent.effort_ladder or agent.effort: each model takes other efforts (env_spec.effort_refusal).
   # A claude setup reaches it through one proxy per key on each agent node, isolated or not. A runner calls it itself,
   # and its endpoint is https, which only agent.network: open reaches (docs/anti_cheat.md).
   service:
@@ -126,7 +127,6 @@ layer:
       inference.service.base_url: ""
       inference.service.key_env: ""
       inference.nodes: 0
-      agent.effort_ladder: [low, medium, high, xhigh, max]
       agent.harness: claude
       # rate limited per account, not per node: the worker count keeps a setup under its ceiling
       agent.workers: 8
