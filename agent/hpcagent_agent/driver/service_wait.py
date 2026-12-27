@@ -69,7 +69,7 @@ class ServiceWait:
     refusals: int = 0
     #: Seconds the service kept the episode, its unanswered requests included: the wall clock moves by them.
     seconds: float = 0.0
-    #: The part since the service last answered.
+    #: The part since the service last answered, without the time for which every other key was busy.
     unanswered: float = 0.0
 
     def ended_by(self, returncode: int, closing: Closing) -> int:
@@ -82,9 +82,7 @@ class ServiceWait:
         """Count the request that ended the leg started at ``leg`` as the service's time."""
         if answered(closing):
             self.streak, self.refusals, self.unanswered = 0, 0, 0.0
-        self.add(unanswered_seconds(closing, leg))
-
-    def add(self, seconds: float) -> None:
+        seconds = unanswered_seconds(closing, leg)
         self.seconds += seconds
         self.unanswered += seconds
 
@@ -96,21 +94,21 @@ class ServiceWait:
             self.note_refusal(closing, leg)
             if self.refusals >= REFUSALS_LIMIT:
                 return f"the service refused {self.refusals} requests of the episode in a row"
+        if self.unanswered >= SERVICE_WAIT_LIMIT_S:
+            if self.lease is not None and closing.throttled:
+                self.lease.slots.refuse(self.lease.slot)  # a used-up allowance: no other episode waits for it
+            return f"no answer from the service in {self.unanswered:.0f} s ({held_back})"
         log.write(f"\nagent_driver: {held_back}; waiting up to {seconds:.0f} s, then going on\n")
         log.flush()
         started = time.monotonic()
-        served_by = self.lease.slot if self.lease is not None else 0
         goes_on = self.moved(closing, seconds)
-        self.add(time.monotonic() - started)
+        waited = time.monotonic() - started
+        self.seconds += waited
+        self.unanswered += min(waited, seconds)
         self.streak += 1
-        if not goes_on:
-            stopped = JOB_CANCELLED.is_set()
-            return "the job stopped the agents" if stopped else "the service serves no key of the setup"
-        if self.unanswered < SERVICE_WAIT_LIMIT_S:
+        if goes_on:
             return ""
-        if self.lease is not None and closing.throttled:
-            self.lease.slots.refuse(served_by)  # a used-up allowance: no other episode waits for it
-        return f"no answer from the service in {self.unanswered:.0f} s ({held_back})"
+        return "the job stopped the agents" if JOB_CANCELLED.is_set() else "the service serves no key of the setup"
 
     def note_refusal(self, closing: Closing, leg: SpanMark) -> None:
         """Count a refusal against the episode, or against its key once that refused another episode too."""
