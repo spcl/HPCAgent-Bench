@@ -98,8 +98,6 @@ class Selection:
     study: str
     #: Every experiment prefix that feeds this study, longest first.
     prefixes: tuple[str, ...]
-    #: The devices those experiments ran on, in registry order.
-    devices: tuple[str, ...]
     #: The tag the experiments served, and the kernel names it resolves to.
     tag: str
     tag_kernels: tuple[str, ...]
@@ -117,10 +115,6 @@ class Selection:
         experiment_roots = (str(self.root / f"{prefix}-*") for prefix in self.prefixes)
         owed = (str(self.root / f"{prefix}-[0-9]*") for prefix in self.owed_prefixes)
         return (*experiment_roots, *owed)
-
-    def owns(self, setup: str) -> bool:
-        """Whether ``setup`` is one of this study's, and not retired."""
-        return prefix_of(setup) in self.prefixes and not dropped(setup)
 
     def canon_columns(self) -> tuple[str, ...]:
         """The denominator and every comparator, denominator first."""
@@ -143,21 +137,19 @@ def baseline_for(study: str) -> BaselineSpec:
     return registry().study_baselines.get(study, BaselineSpec(denominator="", comparators=()))
 
 
-def resolve(study: str, root: pathlib.Path | None = None, tag: str = "") -> Selection:
+def resolve(study: str, root: pathlib.Path | None = None) -> Selection:
     """Where to read ``study`` from, what to keep, and what to score it against.
 
-    ``tag`` overrides the tag the experiments recorded, for a figure drawn over a subset.
     Raises on an unknown study rather than returning an empty selection: a typo would
     otherwise read as an experiment that produced no rows, which is what a real gap looks like."""
     matched = prefixes_for(study)
     if not matched:
         known = ", ".join(studies_available())
         raise KeyError(f"no experiment feeds study {study!r}; known: {known}")
-    tag_name = tag or next((entry.tag for entry in matched.values() if entry.tag), "")
+    tag_name = next((entry.tag for entry in matched.values() if entry.tag), "")
     return Selection(
         study=study,
         prefixes=tuple(sorted(matched, key=len, reverse=True)),
-        devices=tuple(dict.fromkeys(entry.device for entry in matched.values())),
         tag=tag_name,
         tag_kernels=tags.kernels_of(tag_name) if tag_name else (),
         baseline=baseline_for(study),
