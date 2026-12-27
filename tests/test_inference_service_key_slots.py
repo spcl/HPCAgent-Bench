@@ -4,11 +4,15 @@
 several keys split the agents into equal shares, one proxy per key."""
 
 import collections
+import http.server
+import json
 import os
 import pathlib
-import re
 import subprocess
+import threading
 import types
+from collections.abc import Callable, Iterator
+from typing import ClassVar
 
 import pytest
 import yaml
@@ -22,6 +26,7 @@ from tests.fresh_module import fresh
 #: Key values no other string in these cases spells, so a leak search cannot match by accident.
 KEYS = ("sk-slot0-c4n4ry-7d1e", "sk-slot1-c4n4ry-91af", "sk-slot2-c4n4ry-03bc")
 RUN_CLUSTER = paths.ROOT / "hpcagent_bench" / "cluster" / "run_cluster.sh"
+ENV_LAYERS = RUN_CLUSTER.with_name("env_layers.sh")
 
 
 @pytest.fixture(name="service")
@@ -79,12 +84,119 @@ def test_a_runner_harness_cannot_split_keys(service: types.ModuleType, run_confi
         service.from_environ(keyed_setup())
 
 
-def test_a_single_key_anthropic_service_stays_direct(service: types.ModuleType) -> None:
-    """The proxies are only for what the CLI cannot reach itself: one Anthropic-shaped key keeps the direct path."""
-    resolved = service.from_environ(keyed_setup(keys=1, INFERENCE_SERVICE_API="anthropic"))
-    exported = service.launcher_env(resolved)
-    assert exported["INFERENCE_SERVICE_PROXIES"] == "0"
-    assert exported["VLLM_REPLICA_URLS"] == "https://inference.example.org/v1"
+# Reproducer (never remove): one Anthropic-shaped key took a direct path: the agents held the real key, an isolated agent
+# was refused at launch, and the caps per key did nothing (inference_service.proxied)
+def test_a_single_key_anthropic_service_goes_through_the_proxy(service: types.ModuleType) -> None:
+    exported = service.launcher_env(service.from_environ(keyed_setup(keys=1, INFERENCE_SERVICE_API="anthropic")))
+    assert exported["INFERENCE_SERVICE_PROXIES"] == "1"
+    assert exported["VLLM_REPLICA_URLS"] == "http://127.0.0.1:4000/v1"
+
+
+@pytest.mark.parametrize("cap", ["inference.service.key_parallel", "inference.service.key_agents"])
+def test_a_runner_harness_is_refused_a_cap_it_does_not_hold(
+    service: types.ModuleType, run_config: RunFileWriter, cap: str
+) -> None:
+    run_config({"agent.harness": "miniswe", cap: 2})
+    with pytest.raises(SystemExit, match=f"{cap}: only the claude harness holds a cap per key, not miniswe"):
+        service.from_environ(keyed_setup(keys=1))
+
+
+@pytest.mark.parametrize(
+    ("keys", "environ", "reason"),
+    [
+        # A second proxy layer in front of the proxies, which would know neither the keys nor the leases.
+        ({"agent.llm_mode": "litellm"}, {}, "agent.llm_mode"),
+        # Recorded as the run's temperature, and sent by nobody.
+        ({"inference.temperature": 0.5}, {}, "inference.temperature"),
+        # The router would search with the key of the loopback proxies, on a node that runs none.
+        ({}, {"HPCAGENT_BENCH_PACKET_TOOLS": "search"}, "websearch.llm.base_url"),
+        ({}, {"INFERENCE_SERVICE_AUTH": "x-api-key"}, "INFERENCE_SERVICE_AUTH"),
+    ],
+)
+def test_a_setting_a_hosted_setup_does_not_honour_is_refused(
+    service: types.ModuleType, run_config: RunFileWriter, keys: dict[str, object], environ: dict[str, str], reason: str
+) -> None:
+    run_config(keys)
+    with pytest.raises(SystemExit, match=reason):
+        service.from_environ(keyed_setup(**environ))
+
+
+def test_no_step_inherits_a_credential_of_the_submitting_shell(service: types.ModuleType) -> None:
+    """What the roles read themselves stays exported, a service's key goes whatever its name."""
+    environ = {
+        "INFERENCE_SERVICE_KEY_ENV": "SWISSAI_KEY*,PLAIN",
+        **dict.fromkeys(("SWISSAI_KEY", "SWISSAI_KEY_1", "PLAIN", "OPENCODE_API_KEY", "GH_TOKEN"), "x"),
+        **dict.fromkeys(("SERPAPI_API_KEY", "HF_TOKEN", "SLURM_JWT_TOKEN", "HPCAGENT_BENCH_SECRETS_DIR", "PATH"), "x"),
+        **dict.fromkeys(("AGENT_MAX_TOKENS", "INFERENCE_SERVICE_AUTH", "INFERENCE_SERVICE_KEY_PARALLEL"), "1"),
+        "HPCAGENT_BENCH_ATTEMPTS_TOKEN_BUDGET": "1",
+    }
+    assert service.credentials(environ) == ["GH_TOKEN", "OPENCODE_API_KEY", "PLAIN", "SWISSAI_KEY", "SWISSAI_KEY_1"]
+
+
+class ModelListHandler(http.server.BaseHTTPRequestHandler):
+    """``GET /v1/models`` of a service that answers each key with the codes :attr:`answers` queues for it, then 200."""
+
+    answers: ClassVar[dict[str, list[int]]] = {}
+
+    def do_GET(self) -> None:
+        queued = self.answers.get(self.headers["Authorization"].removeprefix("Bearer "), [])
+        body = json.dumps({"data": [{"id": "swiss-model-1"}]}).encode()
+        self.send_response(queued.pop(0) if queued else 200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, format: str, *args: object) -> None:  # noqa: A002  # the overridden method's own signature
+        return
+
+
+@pytest.fixture(name="model_list")
+def model_list_fixture() -> Iterator[Callable[[dict[str, list[int]]], str]]:
+    """Queue answers by key and return the service's base URL."""
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), ModelListHandler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+    def answering(answers: dict[str, list[int]]) -> str:
+        ModelListHandler.answers = answers
+        return f"http://127.0.0.1:{server.server_port}/v1"
+
+    yield answering
+    server.shutdown()
+    server.server_close()
+
+
+# Reproducer (never remove): one revoked key of a pool ended the launch of its setup, and one throttled key held it for as
+# long as it stayed throttled (inference_service.check_model)
+def test_one_refused_or_throttled_key_of_a_pool_does_not_stop_the_launch(
+    service: types.ModuleType,
+    model_list: Callable[[dict[str, list[int]]], str],
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: pathlib.Path,
+) -> None:
+    setup = keyed_setup(INFERENCE_SERVICE_BASE_URL=model_list({KEYS[0]: [401], KEYS[1]: [429] * 99}))
+    waits: list[float] = []
+    checked = service.check_model(service.from_environ(setup), setup, sleep=waits.append)
+    assert checked.key_env == "SWISSAI_KEY_1,SWISSAI_KEY_2"
+    assert not waits
+    assert service.launcher_env(checked)["INFERENCE_SERVICE_PROXIES"] == "2"
+    service.record(tmp_path, setup, checked)
+    assert json.loads((tmp_path / service.RECORD_NAME).read_text())["key_env"] == checked.key_env
+    said = capsys.readouterr().err
+    assert "the key in SWISSAI_KEY_0 is left out" in said
+    assert not any(key in said for key in KEYS)
+
+
+def test_a_pool_without_an_accepted_key_waits_for_a_throttled_one_and_is_refused_without_any(
+    service: types.ModuleType, model_list: Callable[[dict[str, list[int]]], str]
+) -> None:
+    setup = keyed_setup(keys=2, INFERENCE_SERVICE_BASE_URL=model_list({KEYS[0]: [401], KEYS[1]: [429, 503]}))
+    waits: list[float] = []
+    assert service.check_model(service.from_environ(setup), setup, sleep=waits.append).key_env == "SWISSAI_KEY_1"
+    assert waits == [30.0, 60.0]
+    model_list({KEYS[0]: [401], KEYS[1]: [403]})
+    with pytest.raises(SystemExit, match="no key opens swiss-model-1 .*SWISSAI_KEY_0: .*SWISSAI_KEY_1: ") as refusal:
+        service.check_model(service.from_environ(setup), setup, sleep=waits.append)
+    assert not any(key in str(refusal.value) for key in KEYS)
 
 
 def test_the_proxied_service_passes_an_isolated_network_policy(service: types.ModuleType) -> None:
@@ -123,8 +235,8 @@ def test_an_anthropic_service_gets_its_session_header_and_the_path_litellm_compl
 
 def test_no_worker_inherits_a_proxy_key() -> None:
     fresh("agent_driver")
-    assert not driver_env.agent_env_allowed("LITELLM_UPSTREAM_KEY_0")
-    assert not driver_env.agent_env_allowed("LITELLM_UPSTREAM_KEY_12")
+    for name in ("LITELLM_UPSTREAM_KEY_0", "LITELLM_UPSTREAM_KEY_12", "LITELLM_UPSTREAM_AUTHORIZATION_0"):
+        assert not driver_env.agent_env_allowed(name), name
 
 
 def swissai_setup(**keys: str) -> dict[str, str]:
@@ -165,10 +277,8 @@ def test_a_starred_key_variable_with_no_key_set_fails_before_any_agent_starts(se
 
 
 def load_keys(keys_file: pathlib.Path, key_env: str, **environ: str) -> subprocess.CompletedProcess[str]:
-    """run_cluster.sh's load_service_keys on ``keys_file``; prints which key variables it set, never a value."""
-    function = re.search(r"^load_service_keys\(\) \{$.*?^\}$", RUN_CLUSTER.read_text(), re.MULTILINE | re.DOTALL)
-    assert function, "load_service_keys() not found in run_cluster.sh"
-    script = f"set -euo pipefail\n{function.group(0)}\nload_service_keys\ncompgen -v | grep '^SWISSAI_' | sort || true"
+    """The launcher's load_service_keys on ``keys_file``; prints which key variables it exports, never a value."""
+    script = f"set -euo pipefail\n. {ENV_LAYERS}\nload_service_keys\ncompgen -e | grep '^SWISSAI_' | sort || true"
     env = {
         "PATH": os.environ["PATH"],
         "INFERENCE_SERVICE_KEYS_FILE": str(keys_file),
@@ -204,6 +314,38 @@ def test_a_keys_file_others_can_read_stops_the_launch(tmp_path: pathlib.Path, mo
     assert "SWISSAI_KEY_0" not in done.stdout
 
 
+# Reproducer (never remove): a trailing blank, a carriage return, a comment after a quoted key and one final "=" were kept
+# or cut by the shell and not by the Python check, so the check passed and every request answered 401 (load_service_keys)
+@pytest.mark.parametrize("where", ["file", "shell"])
+@pytest.mark.parametrize(
+    ("text", "key"),
+    [
+        ("abc \r", "abc"),
+        ('"def" # second', "def"),
+        ("'ghi'", "ghi"),
+        ("pad=", "pad="),
+        ("a#b", "a#b"),
+        ("two words", None),
+        ('in"side', None),
+        ('"open', None),
+    ],
+)
+def test_a_key_has_one_reading(tmp_path: pathlib.Path, text: str, key: str | None, where: str) -> None:
+    keys = owner_only(tmp_path / "keys.env", f"SWISSAI_KEY={text}\n" if where == "file" else "")
+    script = f"set -euo pipefail\n. {ENV_LAYERS}\nload_service_keys\nprintenv SWISSAI_KEY"
+    env = {
+        "PATH": os.environ["PATH"],
+        "INFERENCE_SERVICE_KEYS_FILE": str(keys),
+        "INFERENCE_SERVICE_KEY_ENV": "SWISSAI_KEY*",
+        **({"SWISSAI_KEY": text} if where == "shell" else {}),
+    }
+    done = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, check=False)
+    if key is None:
+        assert done.returncode != 0 and done.stderr == "SWISSAI_KEY holds a blank or a quote inside its key\n"
+        return
+    assert (done.returncode, done.stdout) == (0, f"{key}\n"), done.stderr
+
+
 def test_the_service_launch_loads_the_keys_file_before_checking_the_model() -> None:
     text = RUN_CLUSTER.read_text()
-    assert text.index("    load_service_keys || exit 1") < text.index('inference_service.py" --check-model')
+    assert text.index("    load_service_keys || exit 1") < text.index("--check-model")

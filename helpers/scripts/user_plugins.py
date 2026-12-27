@@ -177,9 +177,10 @@ def checked_out(repo: pathlib.Path, pin: Pin) -> pathlib.Path:
 
 def checkout(pins_file: pathlib.Path, dest: pathlib.Path, names: list[str]) -> str:
     folders: list[str] = []
+    home = pins_file if pins_file.is_dir() else pins_file.parent
     for name, pin in pins(pins_file, names).items():
         if pin.path is not None:
-            folder = (pins_file.parent / pin.path).resolve()
+            folder = (home / pin.path).resolve()
             if not (folder / "plugin.yaml").is_file():
                 raise SystemExit(f"{folder}: path pin {name!r} has no plugin.yaml")
             folders.append(str(folder))

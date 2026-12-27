@@ -273,6 +273,8 @@ class Outside:
         self.directory = directory
         self.endpoints = tuple(endpoints)
         self.listeners: list[socket.socket] = []
+        #: Where each endpoint is reached: itself, until :meth:`redirect`.
+        self.dials = {endpoint: Dial(endpoint=endpoint) for endpoint in self.endpoints}
         directory.mkdir(parents=True, exist_ok=True)
         handle = os.open(directory, os.O_PATH | os.O_DIRECTORY)
         try:
@@ -287,10 +289,14 @@ class Outside:
                 prefix = (prefixes or {}).get(endpoint, "")
                 forward = functools.partial(pump_requests, prefix=prefix, handoff=handoff) if prefix else pump
                 threading.Thread(
-                    target=accept_forever, args=(listener, Dial(endpoint=endpoint), forward), daemon=True
+                    target=accept_forever, args=(listener, self.dials[endpoint], forward), daemon=True
                 ).start()
         finally:
             os.close(handle)
+
+    def redirect(self, endpoint: Endpoint, target: Endpoint) -> None:
+        """Forward the next connections to ``endpoint`` to ``target``: the worker dials the same address."""
+        self.dials[endpoint].endpoint = target
 
     def close(self) -> None:
         """Stop accepting; a connection in flight ends with its peers."""

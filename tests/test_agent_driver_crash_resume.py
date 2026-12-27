@@ -21,6 +21,7 @@ from hpcagent_agent.driver import (
     driver_launch,
     driver_records,
     driver_sandbox,
+    key_slots,
     promote_unsubmitted,
     token_cost,
     token_fold,
@@ -129,11 +130,12 @@ def run_agent(
     throttle_waits: tuple[float, float] | None = None,
     config: Mapping[str, object] | None = None,
     overrides: Mapping[str, object] | None = None,
+    slots: key_slots.KeySlots | None = None,
 ) -> ModuleType:
     """One run_agent with ``spawn`` in place of the agent process (and ``start_watchers`` in place of the watchers,
     when given), ``crash_relaunch`` as ``agent.crash_relaunch``, ``infra_attempts`` as the attempts earlier launches
-    lost (an ``owed run`` stamp, when nonzero), ``stamps`` on the problem, ``throttle_waits`` as THROTTLE_WAITS and ``config`` over the run file; returns
-    the driver it ran."""
+    lost (an ``owed run`` stamp, when nonzero), ``stamps`` on the problem, ``throttle_waits`` as THROTTLE_WAITS, ``config`` over the run file and ``slots`` as
+    the keys of its service; returns the driver it ran."""
     shutil.copytree(FIXTURES / "templates", root / "shared")
     with capture.isolated(root, env, {"agent.crash_relaunch": crash_relaunch, **(config or {})}):
         driver = capture.load_driver(DRIVER)
@@ -160,7 +162,7 @@ def run_agent(
         if infra_attempts:
             problem["infra_attempts"] = infra_attempts
         problem.update(stamps or {})
-        agent_driver.run_agent(problem, 2, capture.NODE_DIR, list(capture.JUDGES), 7, 3)
+        agent_driver.run_agent(problem, 2, capture.NODE_DIR, list(capture.JUDGES), 7, 3, slots=slots)
     return driver
 
 
@@ -528,6 +530,28 @@ def test_a_throttled_runner_waits_resumes_and_costs_no_attempt(tmp_path: pathlib
     assert len(launches) == 2
     record = runner_record(tmp_path)
     assert (record["cause"], record["throttled_seconds"], record["resumes"]) == ("agent", 0.2, 0)
+
+
+# Reproducer (never remove): a runner whose very first request was throttled has no checkpoint to resume, and it was
+# started again at once, without a wait and without end (agent_driver.run_agent)
+def test_a_runner_throttled_before_its_first_checkpoint_waits_and_starts_over(tmp_path: pathlib.Path) -> None:
+    launches: list[list[str]] = []
+    recorded = runner_spawner(launches, (([], "api_timeout", 1), ([], "api_timeout", 1), *RUNNER_LEGS))
+
+    def spawn(command: list[str], cwd: pathlib.Path, env: dict[str, str], stdout: TextIO, stderr: int) -> object:
+        process = recorded(command, cwd, env, stdout, stderr)
+        if len(launches) <= 2:
+            folder = pathlib.Path(env["HPCAGENT_BENCH_USAGE_PATH"]).parent
+            (folder / "harness-checkpoint.json").unlink()
+            end = json.dumps({"reason": "api_timeout", "turns": 0, "throttled": True})
+            (folder / "harness-end.json").write_text(end)
+        return process
+
+    # Two attempts are left: the two refusals spend none, the lost request of the third launch spends one.
+    run_agent(tmp_path, spawn, infra_attempts=2, throttle_waits=(0.2, 1.0), config=RUNNER_CONFIG)
+    record = runner_record(tmp_path)
+    assert len(launches) == 4
+    assert (record["cause"], record["throttled_seconds"]) == ("agent", pytest.approx(0.2 + 0.4))
 
 
 def unresumable_init() -> str:
@@ -1012,27 +1036,124 @@ def test_a_throttled_end_waits_resumes_and_costs_no_attempt(tmp_path: pathlib.Pa
     assert "throttled (HTTP 429)" in (workdir / "claude.log").read_text(encoding="utf-8")
 
 
-def test_the_throttle_wait_doubles_over_refusals_in_a_row_and_restarts_after_progress(tmp_path: pathlib.Path) -> None:
-    """Two legs refused before any turn wait 0.1 s then 0.2 s; a third leg that took turns before its refusal waits
+# Reproducer (never remove): the CLI counts the request it gave up on as a turn, so every refusal looked like progress and
+# the wait never grew past its first 30 s (agent_driver.answered)
+@pytest.mark.parametrize("turns", [0, 1])
+def test_the_throttle_wait_doubles_over_refusals_in_a_row_and_restarts_after_progress(
+    tmp_path: pathlib.Path, turns: int
+) -> None:
+    """Two legs refused before any answer wait 0.1 s then 0.2 s; a third leg that took turns before its refusal waits
     0.1 s again: the service admitted requests in between."""
+    refusal = "API Error: 429 rate limit exceeded"
     legs = [
-        [init_line(), result("API Error: 429 rate limit exceeded", is_error=True, turns=0)],
-        [init_line(), result("API Error: 429 rate limit exceeded", is_error=True, turns=0)],
-        [*CRASHED_LEG[:-1], result("API Error: 429 rate limit exceeded", is_error=True, turns=3)],
+        [init_line(), result(refusal, is_error=True, turns=turns)],
+        [init_line(), result(refusal, is_error=True, turns=turns)],
+        [*CRASHED_LEG[:-1], result(refusal, is_error=True, turns=3)],
     ]
-    launches: list[list[str]] = []
+    launches: list[dict[str, str]] = []
+    run_agent(tmp_path, service_spawner(legs, launches), infra_attempts=3, throttle_waits=(0.1, 10.0))
+    assert len(launches) == 4
+    record = json.loads((tmp_path / capture.WORKDIR / "tokens.json").read_text(encoding="utf-8"))
+    assert record["throttled_seconds"] == pytest.approx(0.1 + 0.2 + 0.1)
+
+
+def service_spawner(legs: list[list[str]], launches: list[dict[str, str]]) -> Callable[..., object]:
+    """An agent whose n-th leg ends as ``legs[n]`` says, and whose next one is the resumed leg that finishes; the
+    environment of each goes to ``launches``."""
 
     def spawn(command: list[str], cwd: pathlib.Path, env: dict[str, str], stdout: TextIO, stderr: int) -> object:
+        del command, cwd, stderr
         leg = len(launches)
-        launches.append(list(command))
+        launches.append(dict(env))
         stdout.write("\n".join(legs[leg] if leg < len(legs) else RESUMED_LEG) + "\n")
         stdout.flush()
         return capture.RecordedProcess(1 if leg < len(legs) else 0)
 
-    run_agent(tmp_path, spawn, infra_attempts=3, throttle_waits=(0.1, 10.0))
-    assert len(launches) == 4
-    record = json.loads((tmp_path / capture.WORKDIR / "tokens.json").read_text(encoding="utf-8"))
-    assert record["throttled_seconds"] == pytest.approx(0.1 + 0.2 + 0.1)
+    return spawn
+
+
+#: An episode on a hosted service with one proxy per key.
+HOSTED_ENV = (
+    *capture.BASE_ENV,
+    ("INFERENCE_SOURCE", "service"),
+    ("VLLM_REPLICA_URLS", "http://127.0.0.1:4000/v1,http://127.0.0.1:4001/v1"),
+)
+
+
+def service_keys(tmp_path: pathlib.Path, *names: str) -> key_slots.KeySlots:
+    return key_slots.KeySlots(names, tmp_path / "key-slots")
+
+
+def refused_leg(text: str) -> list[str]:
+    """A session whose first request the service refused, as the CLI ends it."""
+    return [init_line(), result(text, is_error=True, turns=1)]
+
+
+# Reproducer (never remove): a 401, 402 or 403 ended the episode as the model's own failure, counted and never run again,
+# and a 5xx of the service used up its attempts. Every later episode of the key met the same end (agent_driver.run_agent)
+@pytest.mark.parametrize(
+    ("text", "refused"),
+    [
+        ('Failed to authenticate. API Error: 401 {"error":{"message":"unknown key"}}', True),
+        ("API Error: 402 insufficient credit", True),
+        ("Failed to authenticate. API Error: 403 no access", True),
+        ("API Error: 500 upstream failed", False),
+        ("API Error: Request rejected (429) · allowance used up", False),
+    ],
+)
+def test_an_episode_goes_on_with_another_key_when_its_own_is_of_no_use(
+    tmp_path: pathlib.Path, text: str, refused: bool
+) -> None:
+    slots = service_keys(tmp_path, "K0", "K1")
+    launches: list[dict[str, str]] = []
+    spawn = service_spawner([refused_leg(text)], launches)
+    run_agent(tmp_path, spawn, HOSTED_ENV, infra_attempts=3, throttle_waits=(60.0, 60.0), slots=slots)
+    assert [env["ANTHROPIC_BASE_URL"] for env in launches] == ["http://127.0.0.1:4000", "http://127.0.0.1:4001"]
+    record = EpisodeRecord.model_validate_json((tmp_path / capture.WORKDIR / "tokens.json").read_bytes())
+    assert (record.cause, record.returncode, record.inference_key) == ("agent", 0, "K0,K1")
+    assert ledger_causes(tmp_path) == [(False, "agent")]
+    assert (slots.refused(0), slots.resting(0) > 0) == (refused, not refused)
+    assert slots.leased == [0, 0]
+
+
+def test_a_single_key_that_is_refused_ends_its_episodes_as_owed(tmp_path: pathlib.Path) -> None:
+    """Nothing is left to wait for, so the episode ends at once, and one not started yet does not start."""
+    slots = service_keys(tmp_path, "K0")
+    launches: list[dict[str, str]] = []
+    spawn = service_spawner([refused_leg("API Error: 401 unknown key")], launches)
+    run_agent(tmp_path, spawn, HOSTED_ENV, slots=slots)
+    assert len(launches) == 1
+    assert owed_class(tmp_path) is owed_classes.OwedClass.INFRA
+    assert "the service serves no key of the setup" in (tmp_path / capture.WORKDIR / "claude.log").read_text()
+    with slots.lease(threading.Event()) as lease:
+        assert lease is None
+
+
+# Reproducer (never remove): an allowance that was used up held every agent of the job until its last minute, each asking
+# again every 10 minutes (agent_driver.SERVICE_WAIT_LIMIT_S)
+def test_a_service_that_answers_nothing_for_the_limit_ends_the_episode_as_owed(tmp_path: pathlib.Path) -> None:
+    slots = service_keys(tmp_path, "K0")
+    legs = [refused_leg("API Error: Request rejected (429) · allowance used up")] * 9
+    launches: list[dict[str, str]] = []
+    run_agent(
+        tmp_path,
+        service_spawner(legs, launches),
+        HOSTED_ENV,
+        throttle_waits=(0.1, 0.1),
+        overrides={"SERVICE_WAIT_LIMIT_S": 0.25},
+        slots=slots,
+    )
+    assert len(launches) == 3
+    assert owed_class(tmp_path) is owed_classes.OwedClass.INFRA
+    assert "no answer from the service in" in (tmp_path / capture.WORKDIR / "claude.log").read_text()
+    assert slots.spent(), "the next episode of the key would wait as long"
+
+
+def owed_class(tmp_path: pathlib.Path) -> owed_classes.OwedClass | None:
+    """What ``owed`` makes of the episode when the job itself was not stopped."""
+    record = EpisodeRecord.model_validate_json((tmp_path / capture.WORKDIR / "tokens.json").read_bytes())
+    assert record.returncode == driver_records.RC_JOB_STOPPED
+    return owed_classes.episode_class(record.cause, record.returncode, cancelled=False)
 
 
 def test_a_throttled_first_request_waits_and_resumes_on_the_last_attempt(tmp_path: pathlib.Path) -> None:

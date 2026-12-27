@@ -9,13 +9,13 @@ import pathlib
 import re
 
 import pydantic
+from hpcagent_agent.driver.driver_problems import SETUP_ID
 
 from hpcagent_bench.problem_file import ProblemLine
 
 __all__ = [
     "ENV_LINE",
     "JOB_FILE_KEYS",
-    "SETUP_ID",
     "SetupSpec",
     "SetupsFile",
     "line_key",
@@ -24,7 +24,6 @@ __all__ = [
 
 #: Keys the job owns whatever a setup says: they name this job's own files.
 JOB_FILE_KEYS = ("PROBLEMS_FILE", "SETUPS_FILE")
-SETUP_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 ENV_LINE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=")
 
 
@@ -68,7 +67,7 @@ def split(env_path: pathlib.Path, problems_path: pathlib.Path, setups_path: path
         by_setup[env_file].append(line)
     # Every setup is checked before any is written: a refused wave leaves nothing for a later attempt's `*.env` glob.
     for name, spec in setups.items():
-        if not SETUP_ID.match(name):
+        if not SETUP_ID.fullmatch(name):
             raise SystemExit(f"fused_split: {name!r} is not a setup name")
         if not by_setup[name]:
             raise SystemExit(f"fused_split: setup {name} has no problem in {problems_path}")

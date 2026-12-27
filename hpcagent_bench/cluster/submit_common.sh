@@ -39,11 +39,52 @@ submit_options() {
     mapfile -t SUBMIT_OPTIONS <<<"${resolved}"
 }
 
+# ask_service <env> <inference_service.py option...> -- resolve the hosted service of <env> as its job does
+# (run_cluster.sh): endpoint, keys, agent network. Does nothing for a setup without one. A failure's reason names
+# variables and never a value.
+ask_service() (
+    env="$1"
+    shift
+    set -a
+    . "${env}" || exit 1
+    set +a
+    [[ "${INFERENCE_SOURCE:-node}" == service ]] || exit 0
+    run="$(mktemp -u)" || exit 1
+    load_service_keys && freeze_job_run "${env}" "${run}" >/dev/null \
+        && HPCAGENT_BENCH_RUN="${run}" "${HPCAGENT_BENCH_HOST_PYTHON}" -m hpcagent_bench.cluster.inference_service "$@"
+    status=$?
+    rm -f -- "${run}"
+    exit "${status}"
+)
+
+# refuse_unserved <env>... -- 2 with a line for each setup whose hosted service does not resolve (ask_service).
+refuse_unserved() {
+    local env reason status=0
+    for env in "$@"; do
+        reason="$(ask_service "${env}" --check-network 2>&1)" && continue
+        echo "refusing to submit: $(env_value "${env}" SETUP): ${reason}" >&2
+        status=2
+    done
+    return "${status}"
+}
+
 # refuse_unready_submit [submit_check option...] -- 2 with every reason known now why a submission of the staged setups
 # (WAVE_ENVS) is refused.
 refuse_unready_submit() {
+    local status=0
     "${HPCAGENT_BENCH_HOST_PYTHON}" -m hpcagent_bench.cluster.submit_check \
-        --checkout "${HPCAGENT_BENCH_REPO:?the checkout to submit from}" "$@" "${WAVE_ENVS[@]}"
+        --checkout "${HPCAGENT_BENCH_REPO:?the checkout to submit from}" "$@" "${WAVE_ENVS[@]}" || status=2
+    refuse_unserved "${WAVE_ENVS[@]}" || status=2
+    return "${status}"
+}
+
+# report_key_demand -- say which of the setups to launch start more agents at once than the keys they share serve
+# (inference.service.key_parallel): the others hold their nodes and wait. A service that does not resolve is
+# refuse_unready_submit's to name.
+report_key_demand() {
+    local env
+    for env in "${WAVE_ENVS[@]}"; do ask_service "${env}" --key-demand 2>/dev/null || true; done \
+        | "${HPCAGENT_BENCH_HOST_PYTHON}" -m hpcagent_bench.cluster.inference_service --report-key-demand
 }
 
 # report_dry_run -- the end of a dry run: what a submission would refuse, on stderr. The staging itself succeeded.
@@ -129,6 +170,40 @@ job_walltime() {
     fi
     printf '%s\n' "${walltime}"
 }
+
+# fuse_by_model -- fuse the staged setups of each model into one setup (fuse_setups), since one job serves one model:
+# WAVE_ENVS, WAVE_SETUPS and WAVE_WALLTIMES hold one entry per model afterwards. The setups share the agent nodes, so
+# the time limit is that of all their problems.
+fuse_by_model() {
+    local index model name out walltime
+    local -a of=() models=() envs setups fused_envs=() fused_setups=() fused_walltimes=()
+    for index in "${!WAVE_ENVS[@]}"; do
+        of[index]="$(env_value "${WAVE_ENVS[index]}" HPCAGENT_BENCH_RECORD_MODEL)"
+        [[ " ${models[*]} " == *" ${of[index]} "* ]] || models+=("${of[index]}")
+    done
+    for model in "${models[@]}"; do
+        envs=() setups=()
+        for index in "${!WAVE_ENVS[@]}"; do
+            [[ "${of[index]}" == "${model}" ]] || continue
+            envs+=("${WAVE_ENVS[index]}") setups+=("${WAVE_SETUPS[index]}") walltime="${WAVE_WALLTIMES[index]}"
+        done
+        if (( ${#envs[@]} == 1 )); then
+            fused_envs+=("${envs[0]}") fused_setups+=("${setups[0]}") fused_walltimes+=("${walltime}")
+            continue
+        fi
+        name="${JOINT_NAME:-joint-${setups[0]}}"
+        [[ -z "${JOINT_NAME}" ]] || (( ${#models[@]} == 1 )) || name+="-${model}"
+        out="${PWD}/.rendered/${name}"
+        "${HPCAGENT_BENCH_HOST_PYTHON}" -m hpcagent_bench.cluster.fuse_setups --name "${name}" --experiments "${PWD}" \
+            "${out}" "${envs[@]}" || return 2
+        walltime="${DEADLINE_WALLTIME:-${TIME_LIMIT}}"
+        [[ -n "${walltime}" ]] || walltime=$(job_walltime "${out}/job.env" "$(grep -c . "${out}/problems.jsonl")") || return 2
+        echo "joint: ${#envs[@]} setups (${setups[*]}) as ${name}, ${walltime}"
+        fused_envs+=("${out}/job.env") fused_setups+=("${name}") fused_walltimes+=("${walltime}")
+    done
+    WAVE_ENVS=("${fused_envs[@]}") WAVE_SETUPS=("${fused_setups[@]}") WAVE_WALLTIMES=("${fused_walltimes[@]}")
+}
+
 # base_limit <base> <KEY> -> <KEY>'s value in <base>; refuse a base that sets none.
 base_limit() {
     local configured rc

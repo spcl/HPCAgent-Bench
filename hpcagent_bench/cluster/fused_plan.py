@@ -17,18 +17,16 @@ lack of a start floor (``--min-left`` plus the line's own walltime).
 import argparse
 import heapq
 import pathlib
-import re
 import sys
 from collections.abc import Sequence
 
+from hpcagent_agent.driver.driver_problems import SETUP_ID
 from pydantic import BaseModel, ConfigDict, PositiveInt, ValidationInfo, field_validator
 
 from hpcagent_bench import cache_files
 from hpcagent_bench.cluster.fused_schema import LineKind
 from hpcagent_bench.cluster.reservations import clock_of, seconds_of
 from hpcagent_bench.launch import fused, model
-
-SETUP_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
 
 def clean(text: str, what: str) -> str:
@@ -53,7 +51,7 @@ class Line(BaseModel):
     @field_validator("name")
     @classmethod
     def setup_name(cls, value: str) -> str:
-        if not SETUP_NAME.match(value) or ".." in value:
+        if not SETUP_ID.fullmatch(value) or ".." in value:
             raise ValueError(f"must be a setup name without separators or '..', got {value!r}")
         return value
 

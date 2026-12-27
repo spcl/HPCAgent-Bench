@@ -26,7 +26,9 @@ from typing import Annotated, Any, ClassVar, Literal, Union, get_args, get_origi
 
 import pydantic
 import yaml
+from hpcagent_agent import plugins as agent_plugins
 from hpcagent_agent import run_config, submission_mode, yaml_file
+from hpcagent_agent.driver.driver_problems import SETUP_ID
 from hpcagent_agent.job_facts import JobFacts
 from pydantic import (
     BaseModel,
@@ -171,7 +173,7 @@ class Scheduler(Strict):
     @field_validator("joint_name")
     @classmethod
     def setup_name(cls, value: str) -> str:
-        if value and (not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", value) or ".." in value):
+        if value and (not SETUP_ID.fullmatch(value) or ".." in value):
             raise ValueError(f"must be a setup name (no separators or '..'), got {value!r}")
         return value
 
@@ -972,7 +974,11 @@ def main(argv: list[str] | None = None) -> int:
         else:
             args.out.write_text(text, encoding="utf-8")
         return 0
+    from hpcagent_bench.cluster import experiment  # imports this module
+
     try:
+        # As submit.sh: the file's own plugins and never the shell's, so both accept the same packets.
+        os.environ[agent_plugins.USER_PLUGIN_DIRS_ENV] = experiment.checked_out_plugins(args.file)
         load(args.file)
     except ExperimentFileError as exc:
         print(f"experiment: {exc}", file=sys.stderr)

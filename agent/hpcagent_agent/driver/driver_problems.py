@@ -6,6 +6,7 @@ import concurrent.futures
 import json
 import os
 import pathlib
+import re
 import time
 import urllib.error
 import urllib.request
@@ -15,6 +16,7 @@ import pydantic
 
 __all__ = [
     "PROBLEM_LINE",
+    "SETUP_ID",
     "PoolServer",
     "Problem",
     "ProblemValue",
@@ -35,6 +37,10 @@ __all__ = [
     "wait_for_ready_replicas",
     "write_pool_demand",
 ]
+
+#: A setup name, which names files, lines and jobs: ``+`` joins its packets, a budget suffix may end it
+#: (``.tok4x-time4x``).
+SETUP_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]*")
 
 #: One value a problem record carries: whatever ``json.loads`` produced (the record is an OPEN object).
 ProblemValue = str | int | float | bool | list[object] | dict[str, object] | None
