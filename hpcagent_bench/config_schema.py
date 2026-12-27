@@ -1006,8 +1006,6 @@ class Inference(Section):
 class Cluster(Section):
     """How a job is placed and run on the cluster."""
 
-    #: A 1-node smoke: every role shares the node.
-    colocate: bool
     #: Episodes per kernel when the run file names none (``run.repeat``).
     repeat: PositiveInt
     monitor_interval_s: PositiveFloat

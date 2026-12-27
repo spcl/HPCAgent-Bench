@@ -93,8 +93,6 @@ def test_a_setup_without_a_server_of_its_own_plans_no_engine(tmp_path: pathlib.P
     [
         pytest.param({}, 4, None, id="one-per-slot"),
         pytest.param({"GPUS_PER_NODE": "0"}, 0, 4, id="node-without-gpus"),
-        # The node's GPUs are the engine's, and one CPU slot gives a grade every core of the step's mask.
-        pytest.param({"COLOCATE": "1", "JUDGE_SLOTS": "1"}, 0, 1, id="colocated"),
         pytest.param(
             {"JUDGE_GANGS": "n2,n3;n4,n5", "JUDGE_NODELIST": "n2,n4", "JUDGE_SLOTS": "1"}, 1, None, id="gangs"
         ),

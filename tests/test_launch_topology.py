@@ -12,7 +12,6 @@ import pytest
 from hpcagent_bench import paths
 from hpcagent_bench.launch import topology
 from hpcagent_bench.launch.__main__ import main as launch_main
-from hpcagent_bench.launch.model import Role
 from tests.bash_stub import bash_stub, lscpu_text
 
 CLUSTER = paths.ROOT / "hpcagent_bench" / "cluster"
@@ -64,16 +63,6 @@ def test_a_node_without_numa_is_one_domain_and_slots_never_exceed_gpus() -> None
     four_domains = topology.parse(lscpu_text(1, 8, 1, 4))
     assert topology.judge_slots(four_domains, 0) == 4
     assert topology.judge_slots(four_domains, 2) == 2
-
-
-def test_colocate_masks_split_a_small_node() -> None:
-    # Two sockets of four cores, SMT2: the judge takes socket 1's first two cores, the agent all of socket 0.
-    cpus = topology.parse(lscpu_text(2, 4, 2, 1))
-    assert topology.colocate_mask(cpus, Role.JUDGE, 2) == "0x30"
-    assert topology.colocate_mask(cpus, Role.AGENT, 2) == "0xf"
-    assert topology.colocate_mask(cpus, Role.INFERENCE, 2) == "0xc0"
-    with pytest.raises(ValueError, match="no CPUs left for the inference step"):
-        topology.colocate_mask(topology.parse(lscpu_text(1, 4, 1, 1)), Role.INFERENCE, 2)
 
 
 def test_a_shard_mask_keys_a_core_by_socket_too() -> None:

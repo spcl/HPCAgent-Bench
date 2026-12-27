@@ -51,17 +51,15 @@ def test_a_gang_judge_starts_its_ranks_through_the_gang_launcher_on_its_own_node
 
 
 @pytest.mark.parametrize("nvidia", [False, True])
-@pytest.mark.parametrize(("colocate", "devices"), [("0", "0,1,2,3"), ("1", "")])
 def test_the_judge_narrows_the_variable_its_vendor_runtime_reads(
-    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, nvidia: bool, colocate: str, devices: str
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, nvidia: bool
 ) -> None:
-    """ROCR_VISIBLE_DEVICES alone left every GPU of an NVIDIA node visible to the judge's children. Colocated, the
-    node's GPUs are the engine's."""
+    """ROCR_VISIBLE_DEVICES alone left every GPU of an NVIDIA node visible to the judge's children."""
     monkeypatch.setattr(jobs, "node_is_nvidia", lambda: nvidia)
     monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
-    env = judge_of(tmp_path, COLOCATE=colocate).env()
-    assert env["ROCR_VISIBLE_DEVICES"] == devices
-    assert env.get("CUDA_VISIBLE_DEVICES") == (devices if nvidia else None)
+    env = judge_of(tmp_path).env()
+    assert env["ROCR_VISIBLE_DEVICES"] == "0,1,2,3"
+    assert env.get("CUDA_VISIBLE_DEVICES") == ("0,1,2,3" if nvidia else None)
 
 
 def test_the_judge_runs_one_slot_wide_and_binds_nothing(
