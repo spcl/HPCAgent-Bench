@@ -513,9 +513,14 @@ other service bound to the host's loopback is reached only through its relay
 judge's host address directly and is refused). Under `open` every host loopback port is reachable, which is why only
 a setup whose model is a hosted `https://` endpoint names it.
 
-A hosted model (`INFERENCE_SOURCE=service`) is an `https://` endpoint, so it cannot be reached under `none` or
-`allowlist`. Such a setup does not start: `run_cluster.sh` refuses it on the batch host before any node is used
-(`inference_service.py --check-network`), and the driver refuses it before it waits on any service, both with the
+A hosted model (`INFERENCE_SOURCE=service`) needs no override under the claude harness. Each agent node runs one LiteLLM
+proxy per service key. The agents reach the proxies as plain `http://` loopback endpoints, and the proxies call the
+service on the node's own network. No agent holds a service key: each proxy has its own, and an agent gets a random key
+of the job that opens the proxies alone.
+
+A runner harness calls the service itself. An `https://` endpoint cannot be reached under `none` or `allowlist`, so such a
+setup does not start: `submit.sh` and `run_cluster.sh` refuse it before any node is used
+(`inference_service.py --check-network`), and the driver refuses it before it waits on any service, each with the
 endpoint, the policy and the override in the message. The override is one line in the setup (its `experiments.yaml`
 entry or its env file):
 
@@ -526,12 +531,6 @@ HPCAGENT_BENCH_AGENT_NETWORK=open     # an env file
 
 The setup then runs on the host's network as every earlier run did, and each of its episode records says
 `policy: open, enforcement: off`, so its rows can be told from isolated ones.
-
-A service the claude harness reaches through the per-node LiteLLM proxies needs no override. This covers an
-OpenAI-format service, and a setup that names several keys in `INFERENCE_SERVICE_KEY_ENV`. The agents reach only the
-proxies, as plain `http://` loopback endpoints, and the proxies call the service on the node's own network. The
-proxies hold the keys (`LITELLM_UPSTREAM_KEY_<k>`), and no worker inherits a key. Each key slot serves every n-th
-agent, so 60 agents on 3 keys give each key 20.
 
 Every episode's `tokens.json`, and from it the episode's row (`episodes.network_policy`, `network_enforcement`),
 carries the policy and how far it went: `agent_network: {policy, enforcement,

@@ -925,7 +925,15 @@ def test_an_oversized_detail_is_truncated_in_the_end_record(
 
 @pytest.mark.parametrize(
     ("raised", "throttled"),
-    [("RateLimitError", True), ("LLMRateLimitError", True), ("InternalServerError", False)],
+    [
+        ("RateLimitError", True),
+        ("LLMRateLimitError", True),
+        ("InternalServerError", False),
+        # Reproducer (never remove): a key refused during the run was recorded as the model's own error, never run again
+        # (runner_common.end_reason)
+        ("AuthenticationError", False),
+        ("PermissionDeniedError", False),
+    ],
 )
 def test_a_run_a_throttled_request_stopped_says_so_in_its_end_record(
     harness: types.SimpleNamespace, tmp_path: pathlib.Path, raised: str, throttled: bool

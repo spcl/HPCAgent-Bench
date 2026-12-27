@@ -84,8 +84,7 @@ model:
       inference.context_length: 131072
       agent.optimizer: openai/gpt-oss-120b
 
-  # gpt-oss-120b behind an Anthropic-shaped gateway on the host's network: one key runs the claude CLI against it
-  # directly, several run one proxy per key.
+  # gpt-oss-120b behind an Anthropic-shaped gateway that takes one bearer key.
   oss120bgateway:
     extends: [service]
     config:
@@ -98,7 +97,6 @@ model:
       inference.service.key_env: GATEWAY_API_KEY
       inference.context_length: 131072
       agent.optimizer: openai/gpt-oss-120b
-      agent.network: open
 
 bench:
   qwen-base:
