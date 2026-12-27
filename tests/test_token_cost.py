@@ -4,6 +4,7 @@
 untouched directory is not 0), and the output rule (streamed thinking is never added)."""
 
 import ast
+import csv
 import json
 import os
 import pathlib
@@ -14,6 +15,7 @@ import pytest
 from hpcagent_agent.driver import token_fold
 
 from hpcagent_bench import paths
+from hpcagent_bench.results import transcripts
 from tests.fresh_module import fresh, module_at
 
 REPO = paths.ROOT
@@ -860,3 +862,36 @@ def test_a_subagents_calls_reuse_their_own_prefix_and_leave_the_episodes(
             (100, 200),
             (500, 1000),
         ]
+
+
+def test_the_command_counts_every_attempt_of_an_episode_once(
+    token_cost: ModuleType, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """# Reproducer: the attempts before a fresh relaunch were in no total and no row, and an episode that left nothing
+    else was missing."""
+    for worker, logs in (("a", ("claude.attempt1.log", "claude.log")), ("b", ("claude.attempt1.log",))):
+        folder = tmp_path / "agents" / "node-0" / worker
+        folder.mkdir(parents=True)
+        for log in logs:
+            write_claude_log(folder / log, input_tokens=1000, output_tokens=100)
+    table = tmp_path / "cost.csv"
+    monkeypatch.setattr(sys, "argv", ["token_cost.py", str(tmp_path), "--csv", str(table)])
+    assert token_cost.main() == 0
+    assert "2 episodes, 3 attempts" in capsys.readouterr().out
+    with table.open(newline="") as handle:
+        rows = [(row["episode"], row["attempts"], row["fresh_input"], row["output"]) for row in csv.DictReader(handle)]
+    assert rows == [("a", "2", "2000", "200"), ("b", "1", "1000", "100")]
+
+
+def test_the_command_refuses_a_copy_that_holds_extracts_for_transcripts(
+    token_cost: ModuleType, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """# Reproducer: the totals of a copy left its Claude Code episodes out without a word."""
+    for worker, name in (("a", token_cost.EXTRACT_NAME), ("b", "usage.jsonl")):
+        (tmp_path / "agents" / "node-0" / worker).mkdir(parents=True)
+        (tmp_path / "agents" / "node-0" / worker / name).write_text(usage_line(1000, 10) + "\n")
+    monkeypatch.setattr(sys, "argv", ["token_cost.py", str(tmp_path)])
+    assert token_cost.main() == 2
+    out, err = capsys.readouterr()
+    assert out == "" and "extracts of 1 episodes, first a" in err
+    assert token_cost.EXTRACT_NAME == transcripts.EXTRACT_NAME

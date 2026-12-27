@@ -5,8 +5,6 @@ billed fold, compaction recovery, requests lost in flight at a resume, and the r
 the driver's budget watcher reads. The events are :class:`hpcagent_agent.stream_models.ClaudeEvent`."""
 
 import itertools
-import pathlib
-from collections.abc import Iterator
 
 from hpcagent_agent.stream_models import INPUT_FIELDS, ClaudeEvent, Usage, claude_event
 
@@ -40,7 +38,6 @@ __all__ = [
     "request_completed",
     "stream_message_id",
     "track_open_message",
-    "transcripts",
     "usage_event",
 ]
 
@@ -48,10 +45,6 @@ __all__ = [
 #: What a runner harness records instead of a claude transcript: one JSON line per model call,
 #: ``{"input", "cached_input", "output", "reasoning"}``.
 USAGE_NAME = "usage.jsonl"
-
-
-def transcripts(run_dir: pathlib.Path) -> Iterator[pathlib.Path]:
-    yield from sorted([*run_dir.glob("agents/*/*/claude.log"), *run_dir.glob(f"agents/*/*/{USAGE_NAME}")])
 
 
 def delta_block(event: ClaudeEvent) -> Usage | None:
