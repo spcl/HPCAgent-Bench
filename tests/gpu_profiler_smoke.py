@@ -172,11 +172,15 @@ class Smoke:
         report = self.counted(named)
         assert report.metrics_missing is None, report.metrics_missing
         if self.vendor is NVIDIA:
-            assert report.counted_kernel == named, (report.counted_kernel, named)
+            assert report.counted_kernels == [named], (report.counted_kernels, named)
             assert [row["metric"] for row in report.metrics] == list(compute_profiling.NCU_METRICS), report.metrics
         else:
             assert report.kernels, report
-            assert any("gemm_k" in row["name"] for row in report.kernels), report.kernels
+            (own,) = [row for row in report.kernels if "gemm_k" in row["name"]]
+            assert report.counted_kernels == [own["name"]], (report.counted_kernels, own)
+            (time_ns,) = [row["value"] for row in report.metrics if row["metric"] == "Kernel Time"]
+            assert time_ns is not None, report.metrics
+            assert abs(time_ns / own["mean_ns"] - 1.0) < 0.01, f"Kernel Time {time_ns} is no mean of {own} alone"
             sections = {row["section"] for row in report.metrics}
             assert sections == set(compute_profiling.ROCPROF_COMPUTE_SECTIONS), sections
         folder = pathlib.Path(report.report_dir)

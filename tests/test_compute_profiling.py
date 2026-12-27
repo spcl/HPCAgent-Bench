@@ -44,6 +44,9 @@ TOP_KERNELS = (
     "__amd_rocclr_fillBufferAligned,2.0,14550.75,7275.38,7275.38,4.36\n"
 )
 
+#: The same recording's kernels as ``pmc_kernel_top.csv`` holds them: the names whole.
+KERNEL_TOP = TOP_KERNELS.replace("*, \nint)", "*, int)")
+
 #: The headline tables as written, rows in the tool's order.
 SECTIONS = {
     "2.1_System_Speed-of-Light": (
@@ -118,9 +121,9 @@ def flag_value(cmd: list[str], flag: str) -> str:
     return cmd[cmd.index(flag) + 1]
 
 
-def write_tables(tables: pathlib.Path, top: str = TOP_KERNELS, sections: dict[str, str] | None = None) -> None:
+def write_tables(tables: pathlib.Path, sections: dict[str, str] | None = None) -> None:
     tables.mkdir(parents=True)
-    (tables / compute_profiling.TOP_KERNELS_CSV).write_text(top)
+    (tables / "0.1_Top_Kernels.csv").write_text(TOP_KERNELS)
     for section, text in (SECTIONS if sections is None else sections).items():
         (tables / f"{section}.csv").write_text(text)
 
@@ -138,10 +141,17 @@ def fake_rocprof_compute(
     child_prints: bool = True,
     returncode: int = 0,
     output: str = "",
-    top: str = TOP_KERNELS,
-    sections: dict[str, str] | None = None,
+    top: str = KERNEL_TOP,
 ) -> Runner:
-    """A rocprof-compute that writes what the real one writes, where the real one writes it."""
+    """A rocprof-compute that writes what the real one writes, where the real one writes it. Its ``Kernel Time`` is the
+    mean over the launches of the kernels ``-k`` names, of all without it: 15164.76 in the recorded table."""
+
+    def averaged(cmd: list[str]) -> dict[str, str]:
+        rows = compute_profiling.read_table(top)
+        chosen = [rows[int(row)] for row in cmd[cmd.index("-k") + 1 :]] if "-k" in cmd else rows
+        mean = sum(float(row["Sum(ns)"]) for row in chosen) / sum(float(row["Count"]) for row in chosen)
+        name = "7.2_Wavefront_Runtime_Stats"
+        return {**SECTIONS, name: SECTIONS[name].replace("Kernel Time,15164.76", f"Kernel Time,{mean:.2f}")}
 
     def run(
         cmd: list[str], *, env: dict[str, str], cwd: str, timeout: float, stdin: str | None = None
@@ -155,9 +165,12 @@ def fake_rocprof_compute(
                 (workload / compute_profiling.PMC_CSV).write_text("Dispatch_ID,Kernel_Name\n0,k\n")
             started = gpu_profiling.STARTED_LINE + "\n"
             return completed(cmd, returncode, stdout=started + (RELAYED_RESULT if child_prints else "") + output)
+        if "--list-stats" in cmd:
+            (pathlib.Path(flag_value(cmd, "-p")) / compute_profiling.KERNEL_TOP_CSV).write_text(top)
+            return completed(cmd)
         name = flag_value(cmd, "--output-name")
         if flag_value(cmd, "--output-format") == "csv":
-            write_tables(pathlib.Path(cwd) / name, top, sections)
+            write_tables(pathlib.Path(cwd) / name, averaged(cmd))
         else:
             (pathlib.Path(cwd) / f"{name}.txt").write_text("0. Top Stats\n")
         return completed(cmd)
@@ -234,14 +247,13 @@ def test_an_analysis_table_the_tool_did_not_write_is_named_as_missing(tmp_path: 
     """A dropped table must not read as a kernel with no stalls."""
     sections = {name: text for name, text in SECTIONS.items() if name != "15.1_Busy_and_stall_metrics"}
     write_tables(tmp_path / "tables", sections=sections)
-    kernels, metrics, missing = compute_profiling.rocprof_compute_tables(tmp_path / "tables", "")
-    assert len(kernels) == 2
+    metrics, missing = compute_profiling.rocprof_compute_tables(tmp_path / "tables", "")
     assert metrics
     assert missing == "rocprof-compute wrote no table for: 15.1_Busy_and_stall_metrics", missing
     assert {row["section"] for row in metrics} == set(sections)
 
 
-def test_an_analysis_without_its_top_kernels_table_is_a_report_missing_refusal(tmp_path: pathlib.Path) -> None:
+def test_an_analysis_without_its_tables_is_a_report_missing_refusal(tmp_path: pathlib.Path) -> None:
     (tmp_path / "tables").mkdir()
     with pytest.raises(GpuProfilerUnavailable) as refused:
         compute_profiling.rocprof_compute_tables(tmp_path / "tables", "analysis crashed: KeyError")
@@ -367,7 +379,7 @@ def test_an_amd_counted_run_reads_the_tables_and_leaves_the_whole_report_to_stag
     monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
 ) -> None:
     monkeypatch.setattr(gpu_profiling, "run_command", fake_rocprof_compute())
-    run = compute_profiling.amd_compute_once(tmp_path, REQUEST, exe="rpc", budget=NO_DEADLINE)
+    run = compute_profiling.amd_compute_once(tmp_path, REQUEST, exe="rpc", device_kernel=None, budget=NO_DEADLINE)
     assert run.tool == "rocprof-compute"
     assert run.metrics_missing is None
     assert run.kernels is not None
@@ -408,14 +420,64 @@ def test_an_amd_counted_run_that_leaves_no_recording_is_refused_by_why(
         with pytest.raises(
             profiling.ProfiledRunFailed, match=r"run failed under rocprof-compute \(exit 139\): Segmentation fault"
         ):
-            compute_profiling.amd_compute_once(tmp_path, REQUEST, exe="rpc", budget=NO_DEADLINE)
+            compute_profiling.amd_compute_once(tmp_path, REQUEST, exe="rpc", device_kernel=None, budget=NO_DEADLINE)
         return
     with pytest.raises(GpuProfilerUnavailable) as refused:
-        compute_profiling.amd_compute_once(tmp_path, REQUEST, exe="rpc", budget=NO_DEADLINE)
+        compute_profiling.amd_compute_once(tmp_path, REQUEST, exe="rpc", device_kernel=None, budget=NO_DEADLINE)
     assert refused.value.cause == cause
     assert cause in gpu_profiling.CAUSES
     if output:
         assert output[-40:] in str(refused.value), "the refusal must quote what the tool said"
+
+
+#: Two kernels of a submission beside the judge's and the runtime's, hottest first as the tool writes them.
+MIXED_TOP = (
+    "Kernel_Name,Count,Sum(ns),Mean(ns),Median(ns),Pct\n"
+    "__amd_rocclr_copyBuffer,6,6000,1000,1000,46.15\n"
+    '"gemm_k(double const*, long)",2,4000,2000,2000,30.77\n'
+    "cupy_fill,2,2000,1000,1000,15.38\n"
+    "scale_k(double*),2,1000,500,500,7.69\n"
+)
+
+
+# Reproducer (never remove): the analysis averaged over every launch in the process, so the judge's copies and fills moved
+# the metrics of a submission, and `ncu` answered another question than `rocprof-compute` (profiler review, round 2,
+# finding 2). 15164.76 is the mean of the recorded MI300A table over both of its kernels.
+@pytest.mark.parametrize(
+    ("top", "device_kernel", "counted", "kernel_time"),
+    [
+        (KERNEL_TOP, None, ["smoke_axpy(float, float const*, float*, int)"], 15953.7),
+        (MIXED_TOP, None, ["gemm_k(double const*, long)", "scale_k(double*)"], 1250.0),
+        (MIXED_TOP, "scale_k(double*)", ["scale_k(double*)"], 500.0),
+    ],
+    ids=["recorded", "own-kernels", "named-kernel"],
+)
+def test_an_amd_counted_run_analyzes_the_submissions_kernels_alone(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: pathlib.Path,
+    top: str,
+    device_kernel: str | None,
+    counted: list[str],
+    kernel_time: float,
+) -> None:
+    monkeypatch.setattr(gpu_profiling, "run_command", fake_rocprof_compute(top=top))
+    run = compute_profiling.amd_compute_once(
+        tmp_path, REQUEST, exe="rpc", device_kernel=device_kernel, budget=NO_DEADLINE
+    )
+    assert [row["value"] for row in run.metrics if row["metric"] == "Kernel Time"] == [kernel_time]
+    assert run.counted_kernels == counted
+    assert run.kernels is not None
+    assert len(run.kernels) == top.count("\n") - 1, "the table still shows every kernel, each with its origin"
+
+
+def test_a_device_kernel_the_submission_did_not_launch_is_refused_with_those_it_did(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+) -> None:
+    monkeypatch.setattr(gpu_profiling, "run_command", fake_rocprof_compute(top=MIXED_TOP))
+    with pytest.raises(GpuProfilerUnavailable) as refused:
+        compute_profiling.amd_compute_once(tmp_path, REQUEST, exe="rpc", device_kernel="cupy_fill", budget=NO_DEADLINE)
+    assert refused.value.cause == "no_kernels"
+    assert "scale_k(double*)" in str(refused.value), "the refusal names what can be asked for"
 
 
 def test_an_amd_counted_run_whose_top_kernels_table_is_empty_saw_no_kernels(
@@ -425,7 +487,7 @@ def test_an_amd_counted_run_whose_top_kernels_table_is_empty_saw_no_kernels(
     header_only = TOP_KERNELS.splitlines()[0] + "\n"
     monkeypatch.setattr(gpu_profiling, "run_command", fake_rocprof_compute(top=header_only))
     with pytest.raises(GpuProfilerUnavailable) as refused:
-        compute_profiling.amd_compute_once(tmp_path, REQUEST, exe="rpc", budget=NO_DEADLINE)
+        compute_profiling.amd_compute_once(tmp_path, REQUEST, exe="rpc", device_kernel=None, budget=NO_DEADLINE)
     assert refused.value.cause == "no_kernels"
 
 
@@ -440,7 +502,7 @@ def test_an_nvidia_counted_launch_exports_its_details_and_raw_metrics_beside_the
     assert run.kernels is None, "ncu counts one launch; it has no per-kernel share table"
     assert len(run.metrics) == len(compute_profiling.NCU_METRICS)
     assert run.metrics_missing is None
-    assert run.counted_kernel == "transposeCoalesced(float *, float *, int, int)"
+    assert run.counted_kernels == ["transposeCoalesced(float *, float *, int, int)"]
     assert sorted(path.name for path in run.produced.iterdir()) == ["details.txt", "raw.csv", "report.ncu-rep"]
     assert "Memory Throughput" in (run.produced / "details.txt").read_text()
 
@@ -586,8 +648,9 @@ def test_a_counted_submission_that_wedges_is_a_timed_out_refusal(
 def test_a_payload_built_from_the_real_tables_stays_small_enough_to_keep_in_context(tmp_path: pathlib.Path) -> None:
     """The answer stays in the agent's context for the rest of the episode; the tables it leaves out are staged."""
     write_tables(tmp_path / "tables")
-    kernels, metrics, missing = compute_profiling.rocprof_compute_tables(tmp_path / "tables", "")
-    run = compute_profiling.ComputeRun("rocprof-compute", tmp_path, kernels, None, metrics, missing)
+    metrics, missing = compute_profiling.rocprof_compute_tables(tmp_path / "tables", "")
+    kernels = compute_profiling.top_kernels(compute_profiling.read_table(KERNEL_TOP))
+    run = compute_profiling.ComputeRun("rocprof-compute", tmp_path, kernels, ["k"], metrics, missing)
     staged = report_staging.StagedReport("/shared/r", ("a.csv",) * 60, (("big.bin", "over the cap"),))
     payload = compute_profiling.compute_payload(
         Task("gemm", SourceMode.RESTRICTED, Language.HIP),
@@ -736,6 +799,8 @@ def test_rocprof_compute_counts_a_hip_kernel_and_stages_its_whole_report_on_an_a
     assert isinstance(body, DeviceCountReport), body
     assert body.build_ok is True, body
     assert any("gemm_k" in str(kernel["name"]) for kernel in body.kernels), body.kernels
+    assert len(body.counted_kernels) == 1, body.counted_kernels
+    assert "gemm_k" in body.counted_kernels[0], body.counted_kernels
     sections = {row["section"] for row in body.metrics}
     assert sections == set(compute_profiling.ROCPROF_COMPUTE_SECTIONS), body.metrics_missing
     report = pathlib.Path(str(body.report_dir))
@@ -766,7 +831,7 @@ def test_ncu_counts_one_cuda_launch_and_stages_its_whole_report_on_an_nvidia_gpu
     assert body.build_ok is True, body
     assert body.kernels is None
     assert body.metrics_missing is None, body.metrics_missing
-    assert body.counted_kernel == name
+    assert body.counted_kernels == [name]
     report = pathlib.Path(str(body.report_dir))
     for name in ("details.txt", "raw.csv"):
         assert name in body.report_files, body.report_files
@@ -789,7 +854,7 @@ def test_an_amd_counted_run_is_sealed_outside_rocprof_compute(
         return fake(cmd, env=env, cwd=cwd, timeout=timeout, stdin=stdin)
 
     monkeypatch.setattr(gpu_profiling, "run_command", run)
-    compute_profiling.amd_compute_once(tmp_path, REQUEST, exe="rpc", budget=NO_DEADLINE)
+    compute_profiling.amd_compute_once(tmp_path, REQUEST, exe="rpc", device_kernel=None, budget=NO_DEADLINE)
     profile = next(cmd for cmd in seen if "profile" in cmd)
     wrapper = pathlib.Path(seal.__file__).name
     assert pathlib.Path(profile[2]).name == wrapper, profile
