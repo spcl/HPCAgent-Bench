@@ -5,8 +5,8 @@
     fused_plan.py <instances> --min-left S --start-margin S --poll S --release-grace S --reassign 0|1
         --inbox DIR [--max-nodes N] [--max-hours H] < lines
 
-Each tab-separated stdin line is ``<name> <nodes> <walltime> <checkout> <env file>``: a setup. Writes one launcher line per setup with ``FUSED_LINE_MIN_LEFT`` set to its walltime; computes nodes
-(all lines side by side, at most ``--max-nodes``) and greedy makespan, printing ``nodes=<N>`` and
+Each tab-separated stdin line is ``<name> <nodes> <walltime> <checkout> <env file>``: a setup. Writes one
+launcher line per setup with ``FUSED_LINE_MIN_LEFT`` set to its walltime; computes nodes (all lines side by side, at most ``--max-nodes``) and greedy makespan, printing ``nodes=<N>`` and
 ``time=<HH:MM:SS>``. The time is the makespan plus ``--start-margin``: the launcher measures each start floor against the time left, which its own
 startup and polls have already eaten into. Writes the launcher's settings as ``fused.json`` beside ``<instances>``.
 Refuses a setup wider than the allocation, a time past ``--max-hours``, or a line that the launcher would drop for

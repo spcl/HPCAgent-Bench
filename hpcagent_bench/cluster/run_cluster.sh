@@ -98,10 +98,8 @@ LITELLM_PORT="${LITELLM_PORT:-4000}"
 # The model name the inference server registers and the proxy and agents request.
 VLLM_SERVED_MODEL="${VLLM_SERVED_MODEL:-hpcagent-bench-vllm}"
 VLLM_MASTER_PORT="${VLLM_MASTER_PORT:-29500}"
+# The router's port. The benchmark judge it forwards grading to listens on the next one.
 JUDGE_PORT="${JUDGE_PORT:-8800}"
-# The judge's port pair: JUDGE_PORT (router) and JUDGE_PORT + 1 (the benchmark judge it forwards grading to).
-judge_router_port() { printf '%s\n' "$((JUDGE_PORT + 2 * ${1:-0}))"; }
-judge_upstream_port() { printf '%s\n' "$((JUDGE_PORT + 2 * ${1:-0} + 1))"; }
 # The Container Engine EDF of each role carries the hardware in its name, so the env file (or the shell)
 # names them; other runtimes name an image instead (INFERENCE_IMAGE, BENCH_IMAGE).
 INFERENCE_CE_ENV="${INFERENCE_CE_ENV:-}"
@@ -340,8 +338,6 @@ fi
 # Grading slots of the node's one judge.
 JUDGE_SLOTS="${JUDGE_SLOTS_PER_NODE}"
 export JUDGE_GANG_NODES JUDGE_SLOTS JUDGE_SLOTS_PER_NODE
-JUDGE_MASTER_HOST="${judge_nodes[0]}"
-JUDGE_BASE_URL="http://${JUDGE_MASTER_HOST}:${JUDGE_PORT}"
 # Every judge router agents route to, in rank order: entry j is the judge started with ``serve --rank j``.
 HPCAGENT_BENCH_JUDGE_URLS=""
 IFS=, read -r -a judge_url_nodes <<<"${JUDGE_NODELIST}"
@@ -430,13 +426,13 @@ else
 fi
 
 export INFERENCE_SOURCE INFERENCE_NODELIST AGENT_NODELIST JUDGE_NODELIST
-export VLLM_MASTER_HOST JUDGE_MASTER_HOST VLLM_BASE_URL JUDGE_BASE_URL VLLM_REPLICA_URLS HPCAGENT_BENCH_JUDGE_URLS
+export VLLM_MASTER_HOST VLLM_BASE_URL VLLM_REPLICA_URLS HPCAGENT_BENCH_JUDGE_URLS
 
 cat <<EOF
 allocation: ${allocated_nodes[*]}
 inference:  ${INFERENCE_SOURCE} ${INFERENCE_NODELIST} (${INFERENCE_MODE}: ${VLLM_REPLICA_URLS})
 agents:     ${AGENT_NODELIST}
-judges:     ${JUDGE_NODELIST} (${JUDGE_BASE_URL})
+judges:     ${JUDGE_NODELIST} (${HPCAGENT_BENCH_JUDGE_URLS})
 run dir:    ${RUN_DIR}
 shared:     ${SHARED_HOST_DIR} -> ${SHARED_MOUNT}
 EOF
@@ -808,7 +804,7 @@ if [[ "${deferred_budget}" != failed ]] \
     for ((deferred_index = 0; deferred_index < ${#deferred_nodes[@]}; deferred_index++)); do
         CONTAINER_NODE="${deferred_nodes[deferred_index]}" run_in_judge_container merge-node bash -c \
             'timeout "$5" "${HPCAGENT_BENCH_IMAGE_PYTHON}" -m hpcagent_bench grade-deferred "$1"/'"${LAYOUT_RANK_DIR_PREFIX}"'*/*.deferred.jsonl --judge-url "$2" --workers "$3" --claims "$4"' \
-            _ "${deferred_root}" "http://127.0.0.1:$(judge_upstream_port 0)" "${JUDGE_SLOTS:-1}" \
+            _ "${deferred_root}" "http://127.0.0.1:$((JUDGE_PORT + 1))" "${JUDGE_SLOTS:-1}" \
             "${deferred_root}/claims-deferred" "${deferred_budget}" 2>&1 &
         deferred_pids+=("$!")
     done
@@ -828,7 +824,7 @@ if (( job_end_known )); then
     drain_args=(--drain-deadline "$(( job_end_epoch - ${JUDGE_DRAIN_RESERVE_SECONDS:-900} ))")
     IFS=, read -r -a drain_nodes <<<"${JUDGE_NODELIST}"
     for drain_node in "${drain_nodes[@]}"; do
-        drain_args+=(--drain-url "http://${drain_node}:$(judge_router_port 0)/in-flight")
+        drain_args+=(--drain-url "http://${drain_node}:${JUDGE_PORT}/in-flight")
     done
 else
     merge_refusal="squeue cannot report this job's end, so the fold has no drain deadline: in-flight /submit grades would be lost. ${job_end_epoch}"
