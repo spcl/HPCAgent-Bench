@@ -5,8 +5,6 @@
 import json
 import os
 import pathlib
-import re
-import shlex
 import stat
 import subprocess
 import sys
@@ -14,43 +12,23 @@ from types import ModuleType
 
 import pytest
 
-from hpcagent_bench import config, paths
+from hpcagent_bench import config, paths, run_file
+from hpcagent_bench.launch import stage as launch_stage
 from tests.conftest import RunFileWriter
 from tests.fresh_module import fresh
+from tests.test_launch_stage import job_env
 
 REPO = paths.ROOT
-CLUSTER_DIR = REPO / "hpcagent_bench" / "cluster"
-RUN_CLUSTER = CLUSTER_DIR / "run_cluster.sh"
 PROBLEMS = "problems-setup-c.jsonl"
 
 
-def shell_function(name: str) -> str:
-    match = re.search(rf"^{name}\(\) \{{$.*?^\}}$", RUN_CLUSTER.read_text(), re.MULTILINE | re.DOTALL)
-    assert match, f"{name}() not found in {RUN_CLUSTER}"
-    return match.group(0)
-
-
-def stager(launch: pathlib.Path) -> list[str]:
-    """The batch shell's lines stage_agent_launch runs with: its launch directory, run file and host interpreter."""
-    return [
-        "set -euo pipefail",
-        f"ROLE_RUN_FILE={shlex.quote(os.environ[config.RUN_ENV])}",
-        f"AGENT_LAUNCH_DIR={shlex.quote(str(launch))}",
-        f"HPCAGENT_BENCH_HOST_PYTHON={shlex.quote(sys.executable)}",
-        shell_function("host_python"),
-        shell_function("stage_agent_launch"),
-    ]
-
-
-def stage(launch: pathlib.Path, env_file: pathlib.Path, problems: str) -> None:
-    script = "\n".join(
-        [
-            *stager(launch),
-            f"stage_agent_launch {shlex.quote(str(env_file))} {shlex.quote(problems)}",
-        ]
-    )
-    done = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=False)
-    assert done.returncode == 0, done.stderr
+def stage(launch: pathlib.Path, env_file: pathlib.Path, problems: str, setups: pathlib.Path | None = None) -> None:
+    """Stage ``launch`` from the role run file of a job whose configuration is the test's run file."""
+    env = job_env(launch.parent, AGENT_LAUNCH_DIR=str(launch))
+    if setups is not None:
+        env["HPCAGENT_BENCH_FUSED_SETUPS_DIR"] = str(setups)
+    run = run_file.derive_values(config.run_path(), launch.parent / "role.json", {}, launch_stage.job_facts(env))
+    launch_stage.stage_agent_launch(run, env_file, pathlib.Path(problems) if problems else None)
 
 
 def staged_checkout(tmp_path: pathlib.Path) -> tuple[pathlib.Path, pathlib.Path]:
@@ -92,16 +70,8 @@ def test_restaging_the_same_job_replaces_the_launch_directory(tmp_path: pathlib.
         (run_dir / "setups" / name).write_text(f"{name}\n")
     (run_dir / "setups" / "a.config.json").write_text("{}\n")
     launch = tmp_path / "runs" / ".agent-launch" / "7"
-    script = "\n".join(
-        [
-            *stager(launch),
-            f"RUN_DIR={shlex.quote(str(run_dir))}",
-            f"stage_agent_launch {shlex.quote(str(env_file))} {shlex.quote(str(scripts / PROBLEMS))}",
-        ]
-    )
-    for attempt in range(2):
-        done = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=False)
-        assert done.returncode == 0, (attempt, done.stderr)
+    for unused_attempt in range(2):
+        stage(launch, env_file, str(scripts / PROBLEMS), run_dir / "setups")
     assert sorted(path.name for path in launch.iterdir()) == sorted((".env", "run.json", PROBLEMS, "setups"))
     assert (launch / ".env").read_text().splitlines()[-1] == f"PROBLEMS_FILE={launch / PROBLEMS}"
     files = [path for path in launch.rglob("*") if path.is_file()]
@@ -178,15 +148,7 @@ def test_a_fused_waves_setups_are_staged_beside_the_env(tmp_path: pathlib.Path) 
     env_file.write_text("SETUP=owed-w1\n")
     (tmp_path / PROBLEMS).write_text("{}\n")
     launch = tmp_path / "launch"
-    script = "\n".join(
-        [
-            *stager(launch),
-            f"RUN_DIR={shlex.quote(str(run_dir))}",
-            f"stage_agent_launch {shlex.quote(str(env_file))} {shlex.quote(str(tmp_path / PROBLEMS))}",
-        ]
-    )
-    done = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=False)
-    assert done.returncode == 0, done.stderr
+    stage(launch, env_file, str(tmp_path / PROBLEMS), setups)
     assert sorted(path.name for path in (launch / "setups").iterdir()) == [
         "setup-c.config.json",
         "setup-c.env",
@@ -195,6 +157,15 @@ def test_a_fused_waves_setups_are_staged_beside_the_env(tmp_path: pathlib.Path) 
     ]
     # Cut like the agent's run file: the judge reads the full keys from RUN_DIR/setups.
     assert json.loads((launch / "setups" / "setup-c.config.json").read_text()) == {"record.model": "m"}
+
+
+def test_a_tuner_step_gets_the_jobs_whole_run_file(tmp_path: pathlib.Path, run_config: RunFileWriter) -> None:
+    """It runs the benchmark's own code, which reads any key."""
+    run_config({"agent.harness": "tuner"})
+    env_file = tmp_path / "setup.env"
+    env_file.write_text("SETUP=setup-c\n")
+    stage(tmp_path / "launch", env_file, "")
+    assert "limits" in json.loads((tmp_path / "launch" / "run.json").read_text())["config"]
 
 
 def test_an_agent_step_gets_the_agent_keys_alone(tmp_path: pathlib.Path, run_config: RunFileWriter) -> None:

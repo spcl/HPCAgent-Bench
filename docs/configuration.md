@@ -224,7 +224,7 @@ the path of one, in `HPCAGENT_BENCH_RUN`. An environment variable named after a 
 |---|---|---|
 | `$RUN_DIR/run.json` | `run_cluster.sh`, in the batch shell at job start, kept across a requeue | the batch shell and the preparation |
 | `$RUN_DIR/plan/run.json` | `launch plan-roles`, the job's file with what the launch computed over it, and the `job` block (nodes, URLs, paths: `hpcagent_agent.job_facts`) | the judge steps |
-| `$AGENT_LAUNCH_DIR/run.json` | `stage_agent_launch`, the job's cut to the keys the agent side reads (`hpcagent_agent.run_config.AGENT_KEYS`); with the `job` block; a tuner's is the job's whole | the agent steps |
+| `$AGENT_LAUNCH_DIR/run.json` | `launch plan-roles`, the job's cut to the keys the agent side reads (`hpcagent_agent.run_config.AGENT_KEYS`); with the `job` block; a tuner's is the job's whole | the agent steps |
 | `$RUN_DIR/setups/<setup>.run.json` | `launch/prepare.py`, the job's file with a fused setup's keys over it | that setup's preparation |
 | `<setup>.config.json`, beside the setup's `.resolved` overlay | `launch/prepare.py`, the keys a fused setup sets | the judge, which lays them over its own run file for each request of the setup, and the agent driver, which lays its staged copy (cut to the agent keys, a tuner's whole) over its node's for each worker (`$RUN_DIR/agents/node-<n>/setups/<setup>.run.json`): what the serving process computed at run time holds for every setup, as in a single-setup job |
 | a derived file | `run_file derive` (`hpcagent_agent.run_config.derive` in the agent image, without the `job` block, which no worker may read) | the children of a step that computes a key at run time: a judge rank's DB shard and slots, an agent node's served model, effort and knowledge |

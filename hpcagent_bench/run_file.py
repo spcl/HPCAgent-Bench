@@ -881,7 +881,7 @@ def write_frozen_text(out: pathlib.Path, text: str) -> pathlib.Path:
 
 def main(argv: list[str] | None = None) -> int:
     """``hpcagent-bench experiment template [--out FILE]``, ``check FILE`` and ``migrate-site OLD NEW``. For launch scripts ``shell [RUN]``,
-    ``names``, ``get KEY [RUN]``, ``freeze --out OUT [--base RUN] RESOLVED``, ``values --out OUT RESOLVED``, ``agent --out OUT RUN`` and
+    ``get KEY [RUN]``, ``freeze --out OUT [--base RUN] RESOLVED``, ``values --out OUT RESOLVED`` and
     ``derive --out OUT [--base RUN] dotted=value...``."""
     parser = argparse.ArgumentParser(prog="hpcagent-bench experiment", description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -897,14 +897,9 @@ def main(argv: list[str] | None = None) -> int:
     check.add_argument("file", type=pathlib.Path)
     shell = sub.add_parser("shell", help="a run file's keys as read-only shell declarations, for eval")
     shell.add_argument("run", type=pathlib.Path, nargs="?", help="the run file (default config.yaml)")
-    sub.add_parser("names", help="the shell name of every config key, one per line")
     get = sub.add_parser("get", help="one key of a run file as a shell reads it (empty for null)")
     get.add_argument("key")
     get.add_argument("run", type=pathlib.Path, nargs="?", help="the run file (default config.yaml)")
-    agent = sub.add_parser("agent", help="freeze a run file cut to the keys the agent side reads and print its path")
-    agent.add_argument("--out", type=pathlib.Path, required=True)
-    agent.add_argument("--values", action="store_true", help="the file is a fused setup's keys, not a run file")
-    agent.add_argument("run", type=pathlib.Path)
     frozen = sub.add_parser("freeze", help="freeze a resolved launch env into a run file and print its path")
     frozen.add_argument("--out", type=pathlib.Path, required=True)
     frozen.add_argument("--base", type=pathlib.Path, help="the run file the lines go over (default config.yaml)")
@@ -927,16 +922,6 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "get":
         try:
             print(run_config.shell_text(run_config.key_value(resolved_tree(args.run), args.key)))
-        except run_config.RunFileError as exc:
-            print(f"run file: {exc}", file=sys.stderr)
-            return 2
-        return 0
-    if args.command == "names":
-        print("\n".join(config.env_name(dotted) for dotted in config.FIELDS))
-        return 0
-    if args.command == "agent":
-        try:
-            print((write_agent_values if args.values else write_agent_run)(args.run, args.out))
         except run_config.RunFileError as exc:
             print(f"run file: {exc}", file=sys.stderr)
             return 2
