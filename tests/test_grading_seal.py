@@ -585,6 +585,13 @@ def test_a_sealed_python_reads_the_configuration_its_seal_hides(
         seal.wrap(plan, [sys.executable, "-c", script]), capture_output=True, text=True, check=False, cwd=tmp_path
     )
     assert (done.returncode, done.stdout.strip()) == (0, "3"), done.stderr
+    # Reproducer (a GPU kernel runs in a spawned python, which inherits no descriptor: it died reading /dev/fd/3 and the
+    # traced child waited for it until the profile timed out)
+    child = f"import subprocess, sys; print(subprocess.run([sys.executable, '-c', {script!r}]).returncode)"
+    done = subprocess.run(
+        seal.wrap(plan, [sys.executable, "-c", child]), capture_output=True, text=True, check=False, cwd=tmp_path
+    )
+    assert done.stdout.split() == ["3", "0"], done.stderr
 
 
 @pytest.mark.sealed
