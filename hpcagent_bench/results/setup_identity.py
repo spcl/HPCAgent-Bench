@@ -25,7 +25,6 @@ JOB_KEYS = frozenset(
         "agent.nodes",
         "cpf.cache",
         "inference.api_key",
-        "inference.litellm_key",
         "limits.cores",
         "record.assignments",
         "record.commit",

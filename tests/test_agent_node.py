@@ -16,7 +16,6 @@ import time
 from collections.abc import Iterator
 
 import pytest
-import yaml
 from hpcagent_agent import node, run_config
 from hpcagent_agent.driver import driver_prompt, effort, key_slots
 
@@ -160,21 +159,6 @@ def test_the_idle_walls_follow_the_nodes_load_unless_the_setup_names_them(
     named = agent_step(tmp_path, monkeypatch, *load, "agent.claude.stream_idle_timeout_ms=600000")
     assert named["CLAUDE_BYTE_STREAM_IDLE_TIMEOUT_MS"] == expected
     assert named["CLAUDE_STREAM_IDLE_TIMEOUT_MS"] == "600000"
-
-
-def test_a_litellm_node_dials_its_own_proxy_and_stops_it(
-    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, free_tcp_port: int
-) -> None:
-    monkeypatch.setenv("VLLM_API_KEY", KEYED)
-    env = agent_step(
-        tmp_path, monkeypatch, "agent.llm_mode=litellm", f"inference.litellm_port={free_tcp_port}"
-    )  # fmt: skip
-    assert env["ANTHROPIC_BASE_URL"] == f"http://127.0.0.1:{free_tcp_port}"
-    assert env["ANTHROPIC_API_KEY"] == "EMPTY", "the proxy's key, not the engine's"
-    written = (tmp_path / "runs" / "77" / "agents" / "node-0" / "litellm.yaml").read_text()
-    assert KEYED not in written
-    assert yaml.safe_load(written)["model_list"][0]["litellm_params"]["api_key"] == "os.environ/VLLM_API_KEY"
-    assert not node.alive(f"http://127.0.0.1:{free_tcp_port}/")
 
 
 @pytest.fixture(name="port_pair")

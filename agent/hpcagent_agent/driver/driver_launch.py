@@ -49,10 +49,8 @@ from hpcagent_agent.driver.driver_records import (
 )
 from hpcagent_agent.driver.driver_sandbox import (
     MCP_FAILURE_TAIL_CHARS,
-    LlmMode,
     McpUnavailable,
     await_mcp,
-    llm_mode,
     pin,
     terminate,
 )
@@ -698,9 +696,8 @@ CLAUDE_BACKGROUND_TASKS_OFF = "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"
 def claude_env(context: Context, base: dict[str, str]) -> dict[str, str]:
     """The shared environment plus the variables only claude reads."""
     environment = dict(base)
-    # Direct mode: agents stripe over the replicas; ANTHROPIC_BASE_URL is the server root.
-    if llm_mode() is LlmMode.DIRECT:
-        environment["ANTHROPIC_BASE_URL"] = context.replica_root
+    # Agents stripe over the replicas; ANTHROPIC_BASE_URL is the server root.
+    environment["ANTHROPIC_BASE_URL"] = context.replica_root
     # The MCP tool process reports the agent's spend from this transcript; named absolutely.
     environment["CLAUDE_LOG_PATH"] = str(context.workdir / "claude.log")
     environment.update(claude_context_env(environment))

@@ -398,8 +398,8 @@ def is_secret_ref(text: str) -> bool:
 
 
 #: Keys the launch uses as the key itself, never as the name of a variable, and the one value that is no key: a file may
-#: not set another. The key comes from the environment (``VLLM_API_KEY``, ``LITELLM_MASTER_KEY``).
-LITERAL_KEYS = frozenset({"config.inference.api_key", "config.inference.litellm_key"})
+#: not set another. The key comes from the environment (``VLLM_API_KEY``).
+LITERAL_KEYS = frozenset({"config.inference.api_key"})
 NO_KEY = "EMPTY"
 
 
@@ -514,7 +514,7 @@ class Experiment(Strict):
         if found := secret_fields(data):
             raise ValueError(
                 f"secret value under {', '.join(found)}: give a key-var reference, never key material (the engine's own "
-                "key comes from VLLM_API_KEY or LITELLM_MASTER_KEY in the environment)"
+                "key comes from VLLM_API_KEY in the environment)"
             )
         return data
 
