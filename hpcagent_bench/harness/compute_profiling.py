@@ -45,6 +45,7 @@ __all__ = [
     "NCU_SECTION",
     "NCU_SET",
     "NCU_STEM",
+    "NCU_SUFFIX",
     "NOT_A_TIME_NOTE",
     "NVIDIA_REFUSALS",
     "PASS_BUDGET",
@@ -115,6 +116,8 @@ ROCPROF_COMPUTE_SECTIONS = (
 
 NCU_DIR = "ncu"
 NCU_STEM = "report"
+#: The suffix of ncu's report.
+NCU_SUFFIX = ".ncu-rep"
 NCU_SET = "basic"
 #: Collected beside :data:`NCU_SET`, which has none of the three memory limits in :data:`NCU_METRICS`.
 NCU_SECTION = "MemoryWorkloadAnalysis"
@@ -343,7 +346,8 @@ def ncu_record_argv(
     cmd = [exe, "--set", NCU_SET, "--section", NCU_SECTION, "--rename-kernels", "no", "-c", "1", "-s", str(skip)]
     if device_kernel:
         cmd += ["--kernel-name-base", "demangled", "-k", device_kernel]
-    return [*cmd, "-o", str(stem), "-f", "--", *argv]
+    # The full name: without its suffix ncu 2026.3 writes a compressed .ncu-repz, whose host name nothing can mask.
+    return [*cmd, "-o", f"{stem}{NCU_SUFFIX}", "-f", "--", *argv]
 
 
 def ncu_export_argv(exe: str, report: pathlib.Path, *, raw: bool) -> list[str]:
@@ -428,9 +432,9 @@ def nvidia_compute_once(
     proc = run_sealed(plan, argv, env=env, cwd=root, timeout=budget.left())
     if not printed_result(proc):
         raise run_failure(proc, NVIDIA_REFUSALS)
-    report = next((path for path in sorted(recorded.glob("*.ncu-rep")) if own_file(path, root)), None)
+    report = next((path for path in sorted(recorded.glob(f"*{NCU_SUFFIX}")) if own_file(path, root)), None)
     if report is None:
-        raise recording_failure(proc, NVIDIA_REFUSALS, "a .ncu-rep report (no launch was profiled)")
+        raise recording_failure(proc, NVIDIA_REFUSALS, f"a {NCU_SUFFIX} report (no launch was profiled)")
     base = judge_folder(root)
     report = report.rename(base / report.name)
     details, raw = (

@@ -163,14 +163,15 @@ def fake_rocprof_compute(
 
 
 def fake_ncu(*, records: bool = True, returncode: int = 0, output: str = "", raw: str = NCU_RAW) -> Runner:
-    """An ncu that records a .ncu-rep beside its -o stem and exports it back as details or raw CSV."""
+    """An ncu 2026.3, which records at its -o path, compressed when that names no suffix, and exports it back as details or raw CSV."""
 
     def run(cmd: list[str], *, env: dict[str, str], cwd: str, timeout: float) -> subprocess.CompletedProcess[str]:
         cmd = unsealed(cmd)
         if cmd[1] == "-i":
             return completed(cmd, stdout=raw if "--csv" in cmd else "Speed Of Light\n  Memory Throughput 96.49 %\n")
         if records:
-            pathlib.Path(flag_value(cmd, "-o") + ".ncu-rep").write_bytes(b"rep")
+            target = pathlib.Path(flag_value(cmd, "-o"))
+            (target if target.suffix == ".ncu-rep" else target.with_name(f"{target.name}.ncu-repz")).write_bytes(b"rep")
         return completed(cmd, returncode, stdout=profile_request.RESULT_PREFIX + "{}\n" + output)
 
     return run
@@ -297,7 +298,7 @@ def test_ncu_counts_one_launch_after_the_warmup_launches(device_kernel: str | No
         "1",
         *expected_filter,
         "-o",
-        "/r/report",
+        "/r/report.ncu-rep",
         "-f",
         "--",
         *child,
