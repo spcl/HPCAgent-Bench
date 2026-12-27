@@ -331,6 +331,19 @@ def test_a_continued_episodes_earlier_resumes_are_spent_once(tmp_path: pathlib.P
     assert owed_classes.infra_attempts([job]) == {owed_classes.Run(TAG_KERNELS[0]): 4}
 
 
+# Reproducer (never remove): a runner that started over each time its service refused the first request spent the attempts of
+# its episode, so once the job ended `owed` left the episode out (owed_classes.record_attempts)
+def test_the_relaunches_a_service_caused_spend_no_attempt(tmp_path: pathlib.Path) -> None:
+    job = make_job(tmp_path, "100", "exp")
+    launch(tmp_path, "100", [problem_of(TAG_KERNELS[0], 1)])
+    relaunches = {"infra_attempts": 0, "resumes": 0, "fresh_relaunches": 6, "uncharged_relaunches": 6}
+    episode(job, 0, TAG_KERNELS[0], 143, 10, cancelled=True, cause="infra", relaunches=relaunches)
+    assert owed_classes.infra_attempts([job]) == {owed_classes.Run(TAG_KERNELS[0]): 0}
+    assert owed_classes.owed([owed_classes.Job("100", job, "exp")], TAG_RUNS[:1]) == {
+        TAG_RUNS[0]: owed_classes.OwedClass.INFRA
+    }
+
+
 @pytest.mark.parametrize("relaunches", [{"resumes": 1, "fresh_relaunches": 0}, {"resumes": 0, "fresh_relaunches": 1}])
 def test_a_resumed_and_a_fresh_relaunch_each_spend_one_attempt(
     tmp_path: pathlib.Path, relaunches: dict[str, int]
@@ -1174,6 +1187,35 @@ def test_a_repair_with_no_record_to_continue_is_told_to_start_fresh(tmp_path: pa
     with pytest.raises(SystemExit, match="--mode fresh"):
         owed.main([*argv, "--class", "infra"])
     assert not (job / "episodes").exists()
+
+
+def test_after_an_outage_the_cut_episodes_resume_and_the_ones_that_never_started_run_fresh(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A setup whose service had no key left: two episodes it cut, which keep their clock, and one still in the queue.
+    ``owed`` lists all three. A repair names the one without a session, and each part runs in its own mode."""
+    no_site_limits(monkeypatch)
+    job, argv = extension(tmp_path, TAG_KERNELS[:3])
+    for worker, spent_s in ((0, 70), (1, 50)):
+        kernel = TAG_KERNELS[worker]
+        ended_episode(job, worker, kernel, rc=driver_records.RC_JOB_STOPPED, cause="infra", spent_seconds=spent_s)
+        (job / "agents" / "node-0" / f"problem-{worker}-worker-{worker}" / owed_classes.CANCELLED_MARKER).touch()
+    runs = TAG_RUNS[:3]
+    assert owed_classes.owed([owed_classes.Job("100", job, "exp")], runs) == dict.fromkeys(
+        runs, owed_classes.OwedClass.INFRA
+    )
+    with pytest.raises(SystemExit) as refused:
+        owed.main([*argv, "--class", "infra"])
+    assert TAG_KERNELS[2] in str(refused.value) and "--mode fresh" in str(refused.value)
+    assert TAG_KERNELS[0] not in str(refused.value) and TAG_KERNELS[1] not in str(refused.value)
+    listing, staged = tmp_path / "exp.txt", tmp_path / "repo" / "experiments" / "problems-exp-owed-exp-infra.jsonl"
+    launched = []
+    for kernels, mode in ((TAG_KERNELS[:2], "resume"), (TAG_KERNELS[2:3], "fresh")):
+        listing.write_text("".join(f"{kernel}\n" for kernel in kernels))
+        assert owed.main([*argv, "--class", "infra", "--mode", mode]) == 0
+        launched += [(line.launch_mode, line.spent_seconds, line.infra_attempts) for line in read_lines(staged)]
+    # The one that never started left no record, so its launch counts as one attempt.
+    assert launched == [("resume", 70, 0), ("resume", 50, 0), ("fresh", None, 1)]
 
 
 def test_a_repair_never_takes_the_last_processs_wall_clock_for_the_episodes(tmp_path: pathlib.Path) -> None:

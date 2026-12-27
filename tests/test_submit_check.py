@@ -121,9 +121,12 @@ def test_a_hosted_setup_without_its_endpoint_or_key_is_refused_by_variable_name(
     assert "POOL_API_KEY" in reasons["no-key"] and "BASE_URL" not in reasons["no-key"]
 
 
-def test_a_submission_reads_the_keys_file_its_job_reads(tmp_path: pathlib.Path) -> None:
-    """The second key ends in one ``=``, which ``IFS='=' read`` dropped."""
-    keys = tmp_path / "keys.env"
+def test_a_submission_reads_the_keys_file_its_job_reads(
+    tmp_path: pathlib.Path, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    """The second key ends in one ``=``, which ``IFS='=' read`` dropped. ``tmp_path`` is the site folder, where a keys file
+    is refused."""
+    keys = tmp_path_factory.mktemp("home") / "keys.env"
     keys.write_text("export POOL_API_KEY='sk-pool-c4n4ry'\nPOOL_API_KEY_1=c4n4ry-padded=\n")
     keys.chmod(0o400)
     hosted = {"pool": {"INFERENCE_SERVICE_BASE_URL": "https://pool.example.org/v1"}}
