@@ -15,6 +15,7 @@ import dataclasses
 import enum
 import fcntl
 import fnmatch
+import io
 import json
 import os
 import pathlib
@@ -27,7 +28,7 @@ import sys
 import tarfile
 import tempfile
 from collections.abc import Iterable, Iterator, Mapping, Sequence
-from typing import NoReturn
+from typing import IO, NoReturn
 
 import pydantic
 from hpcagent_agent.driver import driver_records, promote_unsubmitted, token_cost
@@ -188,8 +189,38 @@ ELF_MAGIC = b"\x7fELF"
 #: objects and index a resumed agent commits on and whose branch records how the work went.
 WHOLE_DIRS = frozenset({".git"})
 
-#: A file of an episode: on disk, or a header of the job's workspaces.tar.
-type Source = pathlib.Path | tarfile.TarInfo
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class Member:
+    """An entry of the job's open workspaces.tar."""
+
+    info: tarfile.TarInfo
+    tar: tarfile.TarFile
+
+    @property
+    def name(self) -> str:
+        """Its path relative to the run directory."""
+        return self.info.name.rstrip("/")
+
+    def as_file(self) -> "Member":
+        """This entry with a hard link's target under its own name, so that each name unpacks alone."""
+        if not self.info.islnk():
+            return self
+        try:
+            target = self.tar.getmember(self.info.linkname)
+        except KeyError:
+            raise SystemExit(
+                f"artifacts: {self.name} links to {self.info.linkname}, which workspaces.tar lacks"
+            ) from None
+        return Member(target.replace(name=self.info.name, deep=False), self.tar)
+
+    def data(self) -> IO[bytes] | None:
+        """A reader of a regular file; None for any other entry."""
+        return self.tar.extractfile(self.info) if self.info.isreg() else None
+
+
+#: A file of an episode: on disk, or in the job's workspaces.tar.
+type Source = pathlib.Path | Member
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -346,12 +377,14 @@ def loose_entries(run_dir: pathlib.Path, episode: Episode) -> list[pathlib.Path]
     return entries
 
 
-def workspace_members(run_dir: pathlib.Path) -> list[tarfile.TarInfo]:
-    """The headers of the job's :data:`~hpcagent_bench.run_layout.WORKSPACES_ARCHIVE`; none without one. A damaged one
-    raises."""
+@contextlib.contextmanager
+def workspace_members(run_dir: pathlib.Path) -> Iterator[list[Member]]:
+    """The entries of the job's :data:`~hpcagent_bench.run_layout.WORKSPACES_ARCHIVE`, open to read; none without one. A
+    damaged one raises."""
     archive = run_dir / run_layout.WORKSPACES_ARCHIVE
     if not data_guard.present(archive):
-        return []
+        yield []
+        return
     with tarfile.open(archive) as tar:
         members = tar.getmembers()
         # tarfile ends the list without a word at a damaged header too: from the end of a whole tar on, all is zero.
@@ -362,9 +395,9 @@ def workspace_members(run_dir: pathlib.Path) -> list[tarfile.TarInfo]:
             while block and whole:
                 whole = not any(block)
                 block = rest.read(1 << 20)
-    if not whole:
-        raise tarfile.ReadError(f"{archive} is damaged at byte {tar.offset}: it holds more than its list shows")
-    return members
+        if not whole:
+            raise tarfile.ReadError(f"{archive} is damaged at byte {tar.offset}: it holds more than its list shows")
+        yield [Member(info, tar) for info in members]
 
 
 def writable(info: tarfile.TarInfo) -> tarfile.TarInfo:
@@ -373,14 +406,12 @@ def writable(info: tarfile.TarInfo) -> tarfile.TarInfo:
     return info
 
 
-def source_prints(sources: Iterable[tuple[str, Source]], workspaces: tarfile.TarFile | None) -> dict[str, Print]:
-    """The :data:`Print` of each file and link among ``sources``, as it is on disk or in ``workspaces``."""
+def source_prints(sources: Iterable[tuple[str, Source]]) -> dict[str, Print]:
+    """The :data:`Print` of each file and link among ``sources``."""
     found: dict[str, Print] = {}
     for name, source in sources:
-        if isinstance(source, tarfile.TarInfo):
-            if workspaces is None:
-                raise ValueError(f"workspace member {name!r} needs the workspace archive")
-            fingerprint = tar_print(source, workspaces.extractfile(source) if source.isreg() else None)
+        if isinstance(source, Member):
+            fingerprint = tar_print(source.info, source.data())
         else:
             fingerprint = None if source.is_dir() and not source.is_symlink() else file_print(source)
         if fingerprint is not None:
@@ -447,48 +478,32 @@ def omitted_data(name: str, head: bytes, libraries: Libraries) -> bool:
     return binary_data(head) and not kept_whole(name, libraries)
 
 
-def as_file(member: tarfile.TarInfo, workspaces: tarfile.TarFile) -> tarfile.TarInfo:
-    """A member of ``workspaces`` as its own file: a hard-link target becomes a header under its own name so each name
-    unpacks alone; other members are unchanged.
-    """
-    if not member.islnk():
-        return member
-    try:
-        target = workspaces.getmember(member.linkname)
-    except KeyError:
-        raise SystemExit(f"artifacts: {member.name} links to {member.linkname}, which workspaces.tar lacks") from None
-    return target.replace(name=member.name, deep=False)
-
-
-def head_of(source: Source, workspaces: tarfile.TarFile | None) -> bytes:
-    """The first :data:`SNIFF_BYTES` of the regular file ``source``, on disk or in ``workspaces``."""
-    if isinstance(source, tarfile.TarInfo):
-        if workspaces is None:
-            raise ValueError(f"workspace member {source.name!r} needs the workspace archive")
-        data = workspaces.extractfile(source)
-        return data.read(SNIFF_BYTES) if data is not None else b""
-    with source.open("rb") as data:
+def head_of(source: Source) -> bytes:
+    """The first :data:`SNIFF_BYTES` of the regular file ``source``."""
+    with (source.data() if isinstance(source, Member) else source.open("rb")) or io.BytesIO() as data:
         return data.read(SNIFF_BYTES)
 
 
 def regular(source: Source) -> bool:
     """Whether ``source`` is a regular file (not a folder or a link)."""
-    if isinstance(source, tarfile.TarInfo):
-        return source.isreg()
+    if isinstance(source, Member):
+        return source.info.isreg()
     return source.is_file() and not source.is_symlink()
 
 
-def plan(run_dir: pathlib.Path, episode: Episode, members: Sequence[tarfile.TarInfo]) -> Plan:
+def plan(run_dir: pathlib.Path, episode: Episode, members: Sequence[Member]) -> Plan:
     """What goes in each of :data:`TARS` and what in none, over loose episode files and workspaces.tar members (the
     loose one of a path that is both). Logs tar holds transcript sources, worker tar the rest
     of the worker directory, workspace tar shared folders' text and libraries.
     """
-    loose: list[tuple[str, Source]] = [
-        (str(entry.relative_to(run_dir)), entry) for entry in loose_entries(run_dir, episode)
-    ]
-    held = {name for name, _ in loose}
-    ours = [
-        member for member in members if episode.holds(member.name.rstrip("/")) and member.name.rstrip("/") not in held
+    loose = {str(entry.relative_to(run_dir)): entry for entry in loose_entries(run_dir, episode)}
+    entries: list[tuple[str, Source]] = [
+        *loose.items(),
+        *(
+            (member.name, member.as_file())
+            for member in members
+            if episode.holds(member.name) and member.name not in loose
+        ),
     ]
     logs = {
         str((run_dir / episode.worker / source).relative_to(run_dir)) for source in transcript_sources(run_dir, episode)
@@ -496,22 +511,16 @@ def plan(run_dir: pathlib.Path, episode: Episode, members: Sequence[tarfile.TarI
     grouped: dict[str, list[tuple[str, Source]]] = {name: [] for name in TARS}
     binaries: list[tuple[str, Source]] = []
     keys: list[str] = []
-    with contextlib.ExitStack() as stack:
-        workspaces = stack.enter_context(tarfile.open(run_dir / run_layout.WORKSPACES_ARCHIVE)) if ours else None
-        archived: list[tuple[str, Source]] = [
-            (member.name.rstrip("/"), as_file(member, workspaces)) for member in ours if workspaces is not None
-        ]
-        entries = [*loose, *archived]
-        libraries = libraries_of(map(str, episode.folders), links_of(entries))
-        for name, source in entries:
-            if episode.key_file(name):
-                keys.append(name)
-                continue
-            tar = LOGS if name in logs else WORKER if name.startswith(f"{episode.worker}/") else WORKSPACE
-            if tar == WORKSPACE and regular(source) and omitted_data(name, head_of(source, workspaces), libraries):
-                binaries.append((name, source))
-            else:
-                grouped[tar].append((name, source))
+    libraries = libraries_of(map(str, episode.folders), links_of(entries))
+    for name, source in entries:
+        if episode.key_file(name):
+            keys.append(name)
+            continue
+        tar = LOGS if name in logs else WORKER if name.startswith(f"{episode.worker}/") else WORKSPACE
+        if tar == WORKSPACE and regular(source) and omitted_data(name, head_of(source), libraries):
+            binaries.append((name, source))
+        else:
+            grouped[tar].append((name, source))
     return Plan({name: held for name, held in grouped.items() if held}, binaries, keys)
 
 
@@ -519,9 +528,9 @@ def links_of(entries: Iterable[tuple[str, Source]]) -> dict[str, str]:
     """The target of each symlink among ``entries``, by name."""
     links: dict[str, str] = {}
     for name, source in entries:
-        if isinstance(source, tarfile.TarInfo):
-            if source.issym():
-                links[name] = source.linkname
+        if isinstance(source, Member):
+            if source.info.issym():
+                links[name] = source.info.linkname
         elif source.is_symlink():
             links[name] = str(source.readlink())
     return links
@@ -548,19 +557,12 @@ def extract_of(run_dir: pathlib.Path, episode: Episode) -> bytes | None:
     return transcripts.compress(transcripts.extract(worker, transcripts.harness_of(worker), files))
 
 
-def write_tar(target: pathlib.Path, entries: Sequence[tuple[str, Source]], run_dir: pathlib.Path, threads: int) -> None:
-    """Write ``entries`` into the zstd tar ``target``, taking workspace members from the run's workspaces archive."""
-    with contextlib.ExitStack() as stack, zst_tar(target, "w", threads) as tar:
-        workspaces = (
-            stack.enter_context(tarfile.open(run_dir / run_layout.WORKSPACES_ARCHIVE))
-            if any(isinstance(source, tarfile.TarInfo) for _, source in entries)
-            else None
-        )
+def write_tar(target: pathlib.Path, entries: Iterable[tuple[str, Source]], threads: int) -> None:
+    """Write ``entries`` into the zstd tar ``target``."""
+    with zst_tar(target, "w", threads) as tar:
         for name, source in entries:
-            if isinstance(source, tarfile.TarInfo):
-                if workspaces is None:
-                    raise ValueError(f"workspace member {name!r} needs the workspace archive")
-                tar.addfile(writable(source), workspaces.extractfile(source) if source.isfile() else None)
+            if isinstance(source, Member):
+                tar.addfile(writable(source.info), source.data())
                 continue
             info = writable(tar.gettarinfo(source, arcname=name))
             if info.islnk():  # a second name of a file this tar holds (a local git clone): a file of its own
@@ -578,7 +580,7 @@ def manifest_of(
     """The manifest of one packed episode: its token record, its tars and what was omitted."""
     omitted = {name: Omitted(reason=OmitReason.KEY) for name in planned.keys} | {
         name: Omitted(reason=OmitReason.BINARY, bytes=size, sha256=digest)
-        for name, (size, digest) in run_prints(run_dir, planned.binaries).items()
+        for name, (size, digest) in source_prints(planned.binaries).items()
     }
     worker = run_dir / episode.worker
     tokens = worker / run_layout.TOKENS_NAME
@@ -604,32 +606,14 @@ def manifest_of(
     )
 
 
-def run_prints(run_dir: pathlib.Path, sources: Sequence[tuple[str, Source]]) -> dict[str, Print]:
-    """:func:`source_prints` with the run's workspaces archive open when a source lies in it."""
-    with contextlib.ExitStack() as stack:
-        workspaces = (
-            stack.enter_context(tarfile.open(run_dir / run_layout.WORKSPACES_ARCHIVE))
-            if any(isinstance(source, tarfile.TarInfo) for unused_name, source in sources)
-            else None
-        )
-        return source_prints(sources, workspaces)
-
-
-def refuse_conflicts(run_dir: pathlib.Path, episode: Episode, members: Sequence[tarfile.TarInfo]) -> None:
+def refuse_conflicts(run_dir: pathlib.Path, episode: Episode, members: Sequence[Member]) -> None:
     """Exit if a path of the episode is both on disk and in workspaces.tar with other content: the archive holds the
     one on disk, so removing the tar would lose the other."""
     loose = {str(entry.relative_to(run_dir)): entry for entry in loose_entries(run_dir, episode)}
-    twice = [
-        (name, member)
-        for member in members
-        if (name := member.name.rstrip("/")) in loose and not episode.key_file(name)
-    ]
-    if not twice:
-        return
-    with tarfile.open(run_dir / run_layout.WORKSPACES_ARCHIVE) as workspaces:
-        held = source_prints([(name, as_file(member, workspaces)) for name, member in twice], workspaces)
-    disk = source_prints([(name, loose[name]) for name, unused_member in twice], None)
-    differs = sorted(name for name, unused_member in twice if held.get(name) != disk.get(name))
+    twice = [member for member in members if member.name in loose and not episode.key_file(member.name)]
+    held = source_prints((member.name, member.as_file()) for member in twice)
+    disk = source_prints((member.name, loose[member.name]) for member in twice)
+    differs = sorted(member.name for member in twice if held.get(member.name) != disk.get(member.name))
     if differs:
         raise SystemExit(
             f"artifacts: {len(differs)} files of {episode.label} differ between the run directory and "
@@ -640,7 +624,7 @@ def refuse_conflicts(run_dir: pathlib.Path, episode: Episode, members: Sequence[
 def packed(
     run_dir: pathlib.Path,
     episode: Episode,
-    members: Sequence[tarfile.TarInfo],
+    members: Sequence[Member],
     *,
     remove_loose: bool,
     threads: int = 0,
@@ -661,7 +645,7 @@ def packed(
         shutil.rmtree(partial, ignore_errors=True)
         partial.mkdir(parents=True)
         for name, entries in planned.tars.items():
-            write_tar(partial / name, entries, run_dir, threads)
+            write_tar(partial / name, entries, threads)
         extract = extract_of(run_dir, episode)
         if extract is not None:
             (partial / transcripts.EXTRACT_NAME).write_bytes(extract)
@@ -736,9 +720,8 @@ def proven(
     for name, member in manifest.members.items():
         if file_sha256(directory / name) != member.sha256:
             raise SystemExit(f"artifacts: {directory / name} is not what {EPISODE_JSON} states; nothing removed")
-    sources = [item for entries in planned.tars.values() for item in entries]
-    wanted = run_prints(run_dir, sources)
-    binaries = run_prints(run_dir, planned.binaries) if removal else {}
+    wanted = source_prints(item for entries in planned.tars.values() for item in entries)
+    binaries = source_prints(planned.binaries) if removal else {}
     archived = {
         name: fingerprint for tar in manifest.files for name, fingerprint in tar_prints(directory / tar).items()
     }
@@ -811,12 +794,13 @@ def redundant(run_dir: pathlib.Path, packed_episodes: Sequence[Episode], total: 
     found = sorted((run_dir / "vllm").glob(NCCL_LOGS))
     archive = run_dir / run_layout.WORKSPACES_ARCHIVE
     if archive.is_file() and len(packed_episodes) == total:
-        unheld = [
-            member.name
-            for member in workspace_members(run_dir)
-            if (member.isreg() or member.issym() or member.islnk())
-            and not any(one.holds(member.name) for one in packed_episodes)
-        ]
+        with workspace_members(run_dir) as members:
+            unheld = [
+                member.name
+                for member in members
+                if (member.info.isreg() or member.info.issym() or member.info.islnk())
+                and not any(one.holds(member.name) for one in packed_episodes)
+            ]
         if unheld:
             print(
                 f"artifacts: {archive} stays: {len(unheld)} files lie in no episode, first {unheld[0]}", file=sys.stderr
@@ -883,12 +867,12 @@ def pack_episode(
         unreadable = "".join(f"\n{problem}" for problem in worker_labels(run_dir)[1].values())
         raise SystemExit(f"artifacts: {run_dir} holds no ended episode {label}{unreadable}")
     blocked = unmerged(run_dir) if remove_loose else None
-    with writing(run_dir):
+    with writing(run_dir), workspace_members(run_dir) as members:
         (run_dir / run_layout.EPISODES_DIRNAME).mkdir(exist_ok=True)
         directory = packed(
             run_dir,
             episode,
-            workspace_members(run_dir),
+            members,
             remove_loose=remove_loose and blocked is None,
             threads=threads,
         )
@@ -904,26 +888,24 @@ def pack_run(run_dir: pathlib.Path, *, remove_loose: bool = False, threads: int 
     """
     run_dir = data_guard.real(run_dir)
     refuse_running(run_dir)
-    members = workspace_members(run_dir)
     blocked = unmerged(run_dir) if remove_loose else None
     remove = remove_loose and blocked is None
     written: list[pathlib.Path] = []
     with writing(run_dir):
-        # Inside: a finished run directory is sealed read-only (data_guard.seal), so episodes/ is made unsealed too.
-        (run_dir / run_layout.EPISODES_DIRNAME).mkdir(exist_ok=True)
         every = episodes_of(run_dir)
         problems = list(worker_labels(run_dir)[1].values())
         total = len(every) + len(problems)
         done: list[Episode] = []
-        for episode in every:
-            try:
-                if not finished(run_dir, episode):
-                    continue
-                written.append(packed(run_dir, episode, members, remove_loose=remove, threads=threads))
-            except PACK_ERRORS as failed:
-                problems.append(f"{episode.label}: {failed}")
-                continue
-            done.append(episode)
+        # Closed before workspaces.tar is removed: NFS keeps a removed file that is open under another name.
+        with workspace_members(run_dir) as members:
+            (run_dir / run_layout.EPISODES_DIRNAME).mkdir(exist_ok=True)
+            for episode in every:
+                try:
+                    if finished(run_dir, episode):
+                        written.append(packed(run_dir, episode, members, remove_loose=remove, threads=threads))
+                        done.append(episode)
+                except PACK_ERRORS as failed:
+                    problems.append(f"{episode.label}: {failed}")
         if remove:
             # A failed episode or unreadable worker counts as unpacked: workspaces.tar stays while one is.
             for path in redundant(run_dir, done, total):
