@@ -3,6 +3,7 @@
 """Every capability a host can lack reaches the agent as a named ``cause``, through the real ``/profile`` route."""
 
 import json
+import pathlib
 import sys
 from collections.abc import Callable
 
@@ -19,7 +20,7 @@ from hpcagent_bench.harness import (
     profile_request,
     profiling,
 )
-from hpcagent_bench.harness.service_requests import ServiceConfig
+from hpcagent_bench.harness.service_requests import JUDGE_FAULT_CAUSE, ServiceConfig
 from tests.conftest import JudgeFactory
 from tests.test_gpu_profiling import gpu_submission
 from tests.test_profiling_paths import post_profile
@@ -161,3 +162,57 @@ def test_a_host_that_cannot_count_a_device_kernel_answers_its_compute_profiler_w
     body = {**gpu_submission(language).to_json(), "tool": compute_profiling.COMPUTE_TOOLS[Language.parse(language)]}
     status, answer = post_profile(make_judge(ServiceConfig())[1], body)
     assert (status, answer.get("cause")) == (503, cause), answer
+
+
+#: A ``perf`` that runs what follows ``--`` as it is, and one that cannot open its event.
+PERF_RUNS = '#!/bin/sh\nwhile [ "$1" != -- ]; do shift; done\nshift\nexec "$@"\n'
+PERF_REFUSED = "#!/bin/sh\necho 'Error: The cycles:u event is not supported.' >&2\nexit 255\n"
+
+STARTED = f"print({profile_request.STARTED_LINE!r}, flush=True); "
+NO_SEAL = "import sys; sys.exit('seal: cannot enter new namespaces: [Errno 1] Operation not permitted')"
+CRASH = STARTED + "import os; os.abort()"
+INNER_SEAL = STARTED + "import sys; sys.exit('native_failures.NativeCallSealFailed: ' + 700 * 'x')"
+
+
+# Reproducer (never remove): a perf that could not open its event and a seal that could not be entered were the
+# submission's 422 (review of 1.2.1).
+@pytest.mark.parametrize(
+    ("tool", "perf", "child", "status", "cause"),
+    [
+        ("linuxperf", PERF_REFUSED, CRASH, 503, "perf_record_failed"),
+        ("linuxperf", PERF_RUNS, NO_SEAL, 500, JUDGE_FAULT_CAUSE),
+        ("linuxperf", PERF_RUNS, INNER_SEAL, 500, JUDGE_FAULT_CAUSE),
+        ("linuxperf", PERF_RUNS, "import no_such_module", 500, JUDGE_FAULT_CAUSE),
+        ("linuxperf", PERF_RUNS, CRASH, 422, None),
+        ("none", PERF_RUNS, NO_SEAL, 500, JUDGE_FAULT_CAUSE),
+        ("papi-per-thread", PERF_RUNS, NO_SEAL, 500, JUDGE_FAULT_CAUSE),
+    ],
+    ids=["perf", "seal", "seal-of-the-call", "interpreter", "crash", "none-seal", "counting-seal"],
+)
+def test_only_a_submission_that_ran_and_died_is_its_own_failure(
+    make_judge: JudgeFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: pathlib.Path,
+    tool: str,
+    perf: str,
+    child: str,
+    status: int,
+    cause: str | None,
+) -> None:
+    executable = tmp_path / "perf"
+    executable.write_text(perf)
+    executable.chmod(0o755)
+    monkeypatch.setattr(perf_reports, "perf_check", lambda: str(executable))
+    per_thread_child(monkeypatch, child)
+    fields = {"tool": "papi", "per_thread": True} if tool == "papi-per-thread" else {"tool": tool}
+    answered, answer = post_profile(make_judge(ServiceConfig())[1], {**fields, "size": "S"})
+    assert (answered, answer.get("cause")) == (status, cause), answer
+
+
+def test_an_instrumented_run_that_crashes_is_an_answer_with_its_exit_code(
+    make_judge: JudgeFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``none`` hands the agent what its source printed before it died, without the judge's own lines."""
+    per_thread_child(monkeypatch, STARTED + "print('reached stage 2', flush=True); import os; os.abort()")
+    status, answer = post_profile(make_judge(ServiceConfig())[1], {"tool": "none"})
+    assert (status, answer["exit_code"], answer["stdout"]) == (200, -6, "reached stage 2"), answer
