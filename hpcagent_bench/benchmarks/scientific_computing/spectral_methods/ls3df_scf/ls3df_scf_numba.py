@@ -72,7 +72,8 @@ def hpsi(X, vloc, proj_f, dij_f, half_inv_h2):
     for i in range(n0):
         for j in range(n1):
             acc[i, j] += row @ X[i, j]
-    hx1 = -half_inv_h2 * acc + np.ascontiguousarray(vloc).reshape(n0, n1, n2, 1) * X
+    # A float64 scalar widens a float32 array in numba, where numpy keeps the array's type: cast back, here and below.
+    hx1 = (-half_inv_h2 * acc + np.ascontiguousarray(vloc).reshape(n0, n1, n2, 1) * X).astype(X.dtype)
     flat = X.reshape(n0 * n1 * n2, ns)
     overlap = proj_f.T @ flat
     hx2 = hx1 + (proj_f @ (dij_f @ overlap)).reshape(n0, n1, n2, ns)
@@ -88,7 +89,7 @@ def _norm(a):
 @nb.njit(cache=True)
 def upper_bound(vloc, proj_f, dij_f, half_inv_h2, v):
     nb0, nb1, nb2 = v.shape
-    v = v / (_norm(v) + 1e-30)
+    v = (v / (_norm(v) + 1e-30)).astype(v.dtype)
     v_prev = np.zeros_like(v)
     alphas = np.zeros(_NLANC, dtype=v.dtype)
     betas = np.zeros(_NLANC, dtype=v.dtype)
@@ -100,13 +101,13 @@ def upper_bound(vloc, proj_f, dij_f, half_inv_h2, v):
         wcol = hpsi(vcol, vloc, proj_f, dij_f, half_inv_h2)
         w = np.ascontiguousarray(wcol[:, :, :, 0])
         alpha = float(np.dot(np.ascontiguousarray(v).ravel(), w.ravel()))
-        w = w - alpha * v - beta * v_prev
+        w = (w - alpha * v - beta * v_prev).astype(v.dtype)
         beta = float(_norm(w))
         alphas[na] = alpha
         na += 1
         if beta < 1e-12:
             break
-        v_prev, v = (v, w / beta)
+        v_prev, v = (v, (w / beta).astype(v.dtype))
         betas[na - 1] = beta
     T = np.zeros((na, na), dtype=v.dtype)
     for i in range(na):
@@ -123,10 +124,12 @@ def cheb_filter(vloc, proj_f, dij_f, half_inv_h2, X, m, a, b, a0):
     c = 0.5 * (b + a)
     sigma = e / (a0 - c)
     sigma1 = sigma
-    Y = (hpsi(X, vloc, proj_f, dij_f, half_inv_h2) - c * X) * (sigma1 / e)
+    Y = ((hpsi(X, vloc, proj_f, dij_f, half_inv_h2) - c * X) * (sigma1 / e)).astype(X.dtype)
     for _ in range(2, int(m) + 1):
         sigma_new = 1.0 / (2.0 / sigma1 - sigma)
-        Ynew = (hpsi(Y, vloc, proj_f, dij_f, half_inv_h2) - c * Y) * (2.0 * sigma_new / e) - sigma * sigma_new * X
+        Ynew = (
+            (hpsi(Y, vloc, proj_f, dij_f, half_inv_h2) - c * Y) * (2.0 * sigma_new / e) - sigma * sigma_new * X
+        ).astype(X.dtype)
         X, Y, sigma = (Y, Ynew, sigma_new)
     return Y
 
@@ -137,8 +140,8 @@ def rayleigh_ritz(vloc, proj_f, dij_f, half_inv_h2, Y):
     n0, n1, n2, k = Y.shape
     Yf = Y.reshape(n0 * n1 * n2, k)
     Wf = hpsi(Y, vloc, proj_f, dij_f, half_inv_h2).reshape(n0 * n1 * n2, k)
-    h_sub = 0.5 * (Yf.T @ Wf + (Yf.T @ Wf).T)
-    s_sub = 0.5 * (Yf.T @ Yf + (Yf.T @ Yf).T) + 1e-12 * np.eye(k, dtype=Yf.dtype)
+    h_sub = (0.5 * (Yf.T @ Wf + (Yf.T @ Wf).T)).astype(Yf.dtype)
+    s_sub = (0.5 * (Yf.T @ Yf + (Yf.T @ Yf).T) + 1e-12 * np.eye(k, dtype=Yf.dtype)).astype(Yf.dtype)
     L = np.linalg.cholesky(s_sub)
     Linv = np.linalg.inv(L)
     w, U = np.linalg.eigh(Linv @ h_sub @ Linv.T)
@@ -228,12 +231,12 @@ def ls3df_scf(dvol, half_inv_h2, tol, nscf, mix, m, offsets, alpha, occ, V_ion, 
                     yb = (offsets[f, 1] + b) % N
                     for c in range(Lb):
                         rho_out[xa, yb, (offsets[f, 2] + c) % N] += dens_frag[f, a, b, c]
-        rho_out = np.maximum(rho_out, 0.0)
+        rho_out[:] = np.maximum(rho_out, 0.0)
         q = float(rho_out.sum()) * dvol
         if q > 0.0:
             rho_out *= nelec / q
         rho_error = float(np.abs(rho_out - rho_in).sum()) / (float(np.abs(rho_in).sum()) + 1e-30)
-        rho_in = rho_in + mix * (rho_out - rho_in)
+        rho_in[:] = rho_in + mix * (rho_out - rho_in)
         V_tot[:] = genpot(rho_in, V_ion, h)
         if rho_error < tol:
             break
