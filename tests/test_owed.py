@@ -709,6 +709,7 @@ def test_run_stamps_each_problem_with_its_launch_and_how_the_one_before_ended(
     episode(first, 0, TAG_KERNELS[0], 1, 10)
     episode(first, 1, TAG_KERNELS[1], driver_records.RC_TOKEN_BUDGET, 10)
     episode(latest, 0, TAG_KERNELS[0], driver_records.RC_TIMEOUT, 20)
+    (latest / "agents" / "node-0" / "problem-1-worker-1").mkdir(parents=True)
     kernels = tmp_path / "k.txt"
     kernels.write_text("".join(f"{kernel}\n" for kernel in TAG_KERNELS[:2]))
     repo = stub_repo(tmp_path / "repo")
@@ -716,7 +717,7 @@ def test_run_stamps_each_problem_with_its_launch_and_how_the_one_before_ended(
     assert owed.main([*argv, "--class", "infra", "--mode", "fresh"]) == 0
     staged = read_lines(repo / "experiments" / "problems-exp-owed-k-infra.jsonl")
     assert [(line.launch, line.previous_result) for line in staged] == [(3, "timeout"), (3, owed_classes.NO_RECORD)]
-    # Each carries the attempts its episode lost: the timed-out launch's one, and the launch that left no record.
+    # Each carries the attempts its episode lost: the timed-out launch's one, and the one that started and left no record.
     assert [line.infra_attempts for line in staged] == [1, 1]
 
 
@@ -1103,14 +1104,16 @@ def test_a_repair_resumes_each_episode_by_default_with_the_clock_it_already_ran(
     assert env.get("HPCAGENT_BENCH_RECORD_LIMITS_SOURCE") != owed_classes.EXTENDED
 
 
-def cut_episode(job: pathlib.Path, worker: int, ran_s: int) -> None:
-    """One episode its job's time limit cut off after ``ran_s`` seconds: a prompt, a transcript and the MCP config
-    naming its label, but no record; the worker folder is named for the problem id, the label for its place."""
+def cut_episode(job: pathlib.Path, worker: int, ran_s: int, spent_s: int = 0) -> pathlib.Path:
+    """The worker folder of one episode its job's time limit cut off after ``ran_s`` seconds, ``spent_s`` more in
+    earlier launches: a prompt, a stamp, a transcript and the MCP config naming its label, but no record; the folder is
+    named for the problem id, the label for its place."""
     label = f"exp.n0.p0.w{worker}"
     worker_dir = job / "agents" / "node-0" / f"problem-{worker}-worker-{worker}"
     worker_dir.mkdir(parents=True)
     (worker_dir / "prompt.txt").write_text("the task\n")
     (worker_dir / "claude.log").write_text("{}\n")
+    (worker_dir / "episode.json").write_text(json.dumps({"start_ms": (1000 - spent_s) * 1000}))
     config = {
         "mcpServers": {driver_env.MCP_SERVER_NAME: {"command": "tool", "env": {"HPCAGENT_BENCH_EPISODE_ID": label}}}
     }
@@ -1120,13 +1123,14 @@ def cut_episode(job: pathlib.Path, worker: int, ran_s: int) -> None:
     (job / "shared" / f"agent-{worker}").mkdir(parents=True)
     with (job / "agent-folders.jsonl").open("a") as log:
         log.write(json.dumps({"episode_id": label, "folder": f"agent-{worker}"}) + "\n")
+    return worker_dir
 
 
 def test_a_repair_resumes_an_episode_its_jobs_time_limit_cut_off_before_its_record(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A job killed at its time limit leaves its running episodes without a record: each is packed from its folder
-    and resumed with the clock its transcript ran (its last write less its prompt's)."""
+    and resumed with the clock its transcript ran (its last write less its start)."""
     no_site_limits(monkeypatch)
     job, argv = extension(tmp_path, TAG_KERNELS[:2])
     cut_episode(job, 0, 9)
@@ -1152,7 +1156,7 @@ def test_a_repair_resumes_an_episode_its_jobs_time_limit_cut_off_before_its_reco
     listing.write_text(f"{TAG_KERNELS[0]}\n")
     repo = stub_repo(again / "repo")
     monkeypatch.setenv(paths.EXPERIMENTS_ENV, str(repo / "experiments"))
-    cut_episode(again_job, 0, 9)
+    cut_episode(again_job, 0, 9, spent_s=100)
     again_argv = ["run", "--job-dir", str(again_job), "--kernels-file", str(listing), "--repo", str(repo)]
     assert owed.main([*again_argv, "--class", "infra"]) == 0
     problems = read_lines(again / "repo" / "experiments" / "problems-exp-owed-exp-infra.jsonl")
@@ -1166,12 +1170,61 @@ def test_a_repair_of_an_episode_without_a_record_leaves_out_what_its_service_kep
 ) -> None:
     no_site_limits(monkeypatch)
     job, argv = extension(tmp_path, TAG_KERNELS[:1])
-    cut_episode(job, 0, 18_040)
-    stamp = job / "agents" / "node-0" / "problem-0-worker-0" / "episode.json"
-    stamp.write_text('{"start_ms": 1000000, "start_source_hash": null, "service_seconds": 18000.0}\n')
+    driver_records.write_leg_clock(cut_episode(job, 0, 18_040), 19_000_000, 18_000.0)
     assert owed.main([*argv, "--class", "infra"]) == 0
     problems = read_lines(tmp_path / "repo" / "experiments" / "problems-exp-owed-exp-infra.jsonl")
     assert [(line.launch_mode, line.spent_seconds) for line in problems] == [("resume", 40)]
+
+
+#: Lines of claude's transcript: an agent that starts, a call, its result 40 s into the episode, a request that failed
+#: once, and the CLI giving a request up.
+STARTS = '{"type": "system", "subtype": "init", "session_id": "s"}'
+CALLS = '{"type": "assistant", "message": {"id": "m", "content": [{"type": "tool_use", "id": "t", "name": "Bash"}]}}'
+RETURNS = (
+    '{"type": "user", "timestamp": "1970-01-01T00:17:20.000Z",'
+    ' "message": {"content": [{"type": "tool_result", "tool_use_id": "t"}]}}'
+)
+FAILS = '{"type": "system", "subtype": "api_retry", "attempt": 1}'
+GIVES_UP = (
+    '{"type": "result", "subtype": "success", "is_error": true, "num_turns": 2,'
+    ' "result": "API Error: Request rejected (429) \\u00b7 slow down"}'
+)
+
+
+# Reproducer (never remove): the request that was open when a node failed stayed on the agent's clock, up to 36 minutes
+# of an outage, and the seconds of the service before a fresh relaunch were taken from the relaunch's time alone
+# (owed.cut_episodes)
+@pytest.mark.parametrize(
+    ("transcript", "leg_s", "service_s", "spent_s"),
+    [
+        pytest.param([STARTS, CALLS, RETURNS, FAILS], 0, 0, 40, id="open_request"),
+        pytest.param([STARTS, CALLS, RETURNS], 0, 0, 40, id="silent_request"),
+        pytest.param([STARTS, CALLS, RETURNS, FAILS, GIVES_UP, "waiting"], 0, 0, 40, id="waiting_for_the_service"),
+        pytest.param([driver_records.resume_marker("s", 1, 1), STARTS, FAILS], 60, 0, 60, id="first_request_of_a_leg"),
+        pytest.param([STARTS, CALLS], 0, 0, 2200, id="a_running_tool_is_the_agents_time"),
+        pytest.param([STARTS, CALLS], 2150, 2000, 200, id="relaunched_fresh_after_a_wait"),
+    ],
+)
+def test_a_repair_of_an_episode_without_a_record_leaves_out_the_request_its_kill_left_open(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    transcript: list[str],
+    leg_s: int,
+    service_s: int,
+    spent_s: int,
+) -> None:
+    """Killed after 2200 s, its last leg begun at ``leg_s`` with ``service_s`` of the service's time before it."""
+    no_site_limits(monkeypatch)
+    job, argv = extension(tmp_path, TAG_KERNELS[:1])
+    worker = cut_episode(job, 0, 2200)
+    driver_records.write_leg_clock(worker, (1000 + leg_s) * 1000, service_s)
+    (worker / "claude.log").write_text("\n".join(transcript) + "\n")
+    os.utime(worker / "claude.log", (3200, 3200))
+    # A fresh relaunch writes its prompt anew.
+    os.utime(worker / "prompt.txt", (1000 + leg_s, 1000 + leg_s))
+    assert owed.main([*argv, "--class", "infra"]) == 0
+    problems = read_lines(tmp_path / "repo" / "experiments" / "problems-exp-owed-exp-infra.jsonl")
+    assert [(line.launch_mode, line.spent_seconds) for line in problems] == [("resume", spent_s)]
 
 
 def test_a_repair_may_start_fresh_and_a_task_never_resumes_nor_an_extension_restart(
@@ -1229,8 +1282,9 @@ def test_after_an_outage_the_cut_episodes_resume_and_the_ones_that_never_started
         listing.write_text("".join(f"{kernel}\n" for kernel in kernels))
         assert owed.main([*argv, "--class", "infra", "--mode", mode]) == 0
         launched += [(line.launch_mode, line.spent_seconds, line.infra_attempts) for line in read_lines(staged)]
-    # The one that never started left no record, so its launch counts as one attempt.
-    assert launched == [("resume", 70, 0), ("resume", 50, 0), ("fresh", None, 1)]
+    # Reproducer (never remove): the one that never started was charged an attempt for each server that died before its turn
+    # (owed_classes.infra_attempts)
+    assert launched == [("resume", 70, 0), ("resume", 50, 0), ("fresh", None, 0)]
 
 
 def test_a_repair_never_takes_the_last_processs_wall_clock_for_the_episodes(tmp_path: pathlib.Path) -> None:

@@ -340,6 +340,18 @@ def test_a_killed_agent_records_its_transcript_turns_and_the_drivers_wall_clock(
     assert "transcript_turns" not in record
 
 
+# Reproducer (never remove): an episode whose record could not be written vanished without a word: its run ended well with one
+# record less (driver_records.write_cost_record)
+def test_a_record_that_cannot_be_written_is_named(tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]) -> None:
+    (tmp_path / "tokens.json").mkdir()
+    problem = {"id": 0, "kernel": "k"}
+    driver_records.write_cost_record(
+        tmp_path / "tokens.json", problem, 0, 0, 0, 0, "success", episode_id="exp.n0.p0.w0"
+    )
+    said = capsys.readouterr().err
+    assert "exp.n0.p0.w0" in said and "tokens.json" in said
+
+
 def test_an_unreadable_token_record_names_the_path_and_the_error_and_never_fails_the_run(
     driver: ModuleType, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
