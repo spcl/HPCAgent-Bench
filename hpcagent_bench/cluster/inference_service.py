@@ -537,9 +537,9 @@ def check_model(
         if accepted or not waiting:
             break
         wait = min(last, first * 2.0 ** min(waits, 16))
-        for name, exc in waiting.items():
+        for name, failure in waiting.items():
             again = f"asking again in {wait:.0f} s"
-            print(f"inference_service: the key in {name}: {exc}; {again}", file=sys.stderr, flush=True)
+            print(f"inference_service: the key in {name}: {failure}; {again}", file=sys.stderr, flush=True)
         sleep(wait)
         waits += 1
     kept = [name for name in key_envs(service) if name not in refused]
@@ -564,7 +564,7 @@ class KeyDemand(pydantic.BaseModel):
 
 def key_demand(service: Service, environ: Mapping[str, str]) -> KeyDemand | None:
     """The demand of the setup of ``environ`` on its keys, None when they have no cap (a runner has none either)."""
-    parallel = config.get("inference.service.key_parallel")
+    parallel = config.current().inference.service.key_parallel
     if not parallel:
         return None
     return KeyDemand(

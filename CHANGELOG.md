@@ -209,6 +209,9 @@ Runs at float64, the default, are unchanged unless a line says so.
 - Settings that a hosted setup does not honour are refused: a cap per key under a runner, `agent.llm_mode: litellm`, a
   temperature, `inference.service.proxies`, and a `search` packet without `websearch.llm.base_url`.
 - `submit.sh` says when the setups of a launch start more agents at once than their keys serve.
+- **`owed run` of a job of one setup submits the whole setup.** The record of the launch leaves out every key without a
+  script name of its own, so a rerun lost the setup's name, study, packet and service settings. A rerun of a hosted setup
+  also refuses a missing key before it submits.
 - A runner whose service refuses its key (HTTP 401, 403) ends as lost to infrastructure and stays owed. It counted as the
   model's error.
 - **A setup whose name joins packets with `+` can be fused.** `fuse_setups`, the fused plan, the agent driver and the judge

@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import pathlib
+import shlex
 import shutil
 import sqlite3
 import subprocess
@@ -17,12 +18,14 @@ import pytest
 from hpcagent_agent.driver import driver_env, driver_records
 
 from hpcagent_bench import paths, run_layout, tags
+from hpcagent_bench.cluster import env_spec
 from hpcagent_bench.harness import record_identity, results_db
 from hpcagent_bench.problem_file import ProblemLine, read_lines
 from hpcagent_bench.results import owed, owed_classes
 from hpcagent_bench.results.recorded_rows import ADHOC_EPISODE_ID, RERUN_PREFIXES
 from hpcagent_bench.stats.population import HARNESS_FAULT_REASON
 from tests.bash_stub import bash_stub
+from tests.conftest import RunFileWriter
 from tests.env_render import copy_site
 
 REPO = paths.ROOT
@@ -586,6 +589,27 @@ def staged_rerun(tmp_path: pathlib.Path, extra_env: str = "") -> list[str]:
     kernels.write_text(f"{TAG_KERNELS[0]}\n")
     repo = stub_repo(tmp_path / "repo")
     return ["run", "--job-dir", str(job), "--kernels-file", str(kernels), "--repo", str(repo)]
+
+
+# Reproducer (never remove): the launch env of a job of one setup names no config key, so a rerun lost the setup's name,
+# study, packet and service settings and recorded its episodes under none (owed.recorded_config)
+def test_a_rerun_of_a_job_of_one_setup_keeps_its_config_keys(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, run_config: RunFileWriter
+) -> None:
+    no_site_limits(monkeypatch)
+    argv = staged_rerun(tmp_path, "INFERENCE_SERVICE_KEY_PARALLEL=7\n")
+    ran = {
+        "record.setup": "exp",
+        "agent.effort_ladder": ["low", "high"],
+        "inference.service.key_parallel": 5,
+        "agent.workers": 9,
+    }
+    shutil.copy(run_config(ran), tmp_path / "runs" / "100" / "run.json")
+    assert owed.main([*argv, "--class", "infra", "--mode", "fresh"]) == 0
+    (staged,) = (tmp_path / "repo" / "experiments").glob(".env.exp-owed-*")
+    lines = [line.partition("=") for line in staged.read_text().splitlines()]
+    values = env_spec.staged_values([(name, "".join(shlex.split(value))) for name, unused, value in lines])
+    assert {key: values[key] for key in ran} == ran | {"inference.service.key_parallel": 7, "agent.workers": 40}
 
 
 def test_run_refuses_a_repair_of_an_episode_that_used_up_its_attempts(tmp_path: pathlib.Path) -> None:
