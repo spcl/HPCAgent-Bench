@@ -23,6 +23,7 @@ from hpcagent_bench.harness.papi import (
     feature_set,
     quotient,
 )
+from hpcagent_bench.openmp import context as omp_context
 from hpcagent_bench.support.bindings.contract import Binding
 from hpcagent_bench.units import BYTES_PER_GIB, NS_PER_MS
 
@@ -538,6 +539,7 @@ def count_per_thread(
     warmup: int = 0,
     rep_timeout: float = 0.0,
     memory_gb: float = 0.0,
+    omp_context_name: str = "",
 ) -> PerThreadReport:
     """Per-thread cycles, instructions, CPI, IPC and cycle imbalance in one measured run in an isolated child. Aggregate
     is ratio of sums; pinning, SMT siblings, frequency scaling and multiplexing are probed and reported in ``caveats``
@@ -563,6 +565,7 @@ def count_per_thread(
             rep_timeout,
             int(memory_gb * BYTES_PER_GIB),
             label="papi:per_thread",
+            env=omp_context.child_env(omp_context_name),
             timeout=max(1.0, rep_timeout) * (warmup + max(1, reps) + 2),
         )
         counted = run.result if run.ok else None
