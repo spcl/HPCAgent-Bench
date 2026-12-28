@@ -171,12 +171,12 @@ def in_store(key: RaceKey) -> list[tuple[RaceKey, Race]]:
     path = disk_cache.root() / SHARED_DB
     if not path.is_file():
         return []
-    fixed = [name for name in KEY_COLUMNS if name not in {"node", "image"}]
+    fixed = {name: value for name, value in dataclasses.asdict(key).items() if name not in {"node", "image"}}
     where = " AND ".join(f'"{name}" = ?' for name in fixed)
     with contextlib.closing(results_db.connect_ro(path, timeout=REUSE_BUSY_TIMEOUT_S)) as conn:
         rows = conn.execute(
             f"SELECT node, image, {', '.join(STORED_COLUMNS)} FROM {TABLE} WHERE {where} ORDER BY node, image",
-            [getattr(key, name) for name in fixed],
+            list(fixed.values()),
         ).fetchall()
     return [
         (dataclasses.replace(key, node=str(node), image=str(image)), race_of(StoredRace(*stored)))

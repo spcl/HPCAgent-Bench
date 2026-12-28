@@ -153,6 +153,13 @@ def model_grew(before: str, after: str) -> bool:
     return all(field in new or f"{field}=" in new for field in old) and all(field.endswith("=") for field in new - old)
 
 
+def enum_grew(before: str, after: str) -> bool:
+    """Whether enum fingerprint ``after`` keeps every member of ``before``: a plugin names the members it uses."""
+    if not (before.startswith("enum:") and after.startswith("enum:")):
+        return False
+    return set(before.removeprefix("enum:").split(",")) <= set(after.removeprefix("enum:").split(","))
+
+
 def surface_problems(old: dict[str, dict[str, str]], new: dict[str, dict[str, str]]) -> list[str]:
     """What moved between two surface snapshots: a removed or changed name is breaking, an added one needs a regen."""
     problems: list[str] = []
@@ -162,8 +169,9 @@ def surface_problems(old: dict[str, dict[str, str]], new: dict[str, dict[str, st
         for name in sorted(before.keys() & after.keys()):
             if before[name] == after[name]:
                 continue
-            # A dataclass or model that only gained optional fields grew; any other change breaks a plugin.
-            grew = dataclass_grew(before[name], after[name]) or model_grew(before[name], after[name])
+            # A dataclass or model that only gained optional fields, or an enum that only gained members, grew; any other
+            # change breaks a plugin.
+            grew = any(check(before[name], after[name]) for check in (dataclass_grew, model_grew, enum_grew))
             suffix = "added" if grew else f"{before[name]} -> {after[name]}"
             problems.append(f"{module_name}.{name}: {suffix}")
         problems += [f"{module_name}.{name}: added" for name in sorted(after.keys() - before.keys())]
@@ -407,6 +415,11 @@ def test_a_model_that_gains_an_optional_field_grew() -> None:
     assert not model_grew("model:name,sizes=", "model:name,by_precision,sizes=")
     assert not model_grew("model:name,sizes=", "model:name,sizes")
     assert not model_grew("model:name,sizes=", "model:name")
+
+
+def test_an_enum_that_gains_a_member_grew() -> None:
+    assert enum_grew("enum:NUMBA,C", "enum:NUMBA,TORCH_FASTEST,C")
+    assert not enum_grew("enum:NUMBA,C", "enum:NUMBA,TORCH_FASTEST")
 
 
 def test_a_dataclass_that_appends_a_defaulted_field_grew() -> None:
