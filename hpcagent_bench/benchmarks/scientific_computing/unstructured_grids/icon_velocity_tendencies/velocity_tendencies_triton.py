@@ -156,7 +156,7 @@ def w_con_kernel(
         clip = mask & (tl.abs(zc) > cfl_w_limit * h)
         vcfl = zc * dtime / h
         # vcfl maxima are non-negative, so their bit patterns order like the values.
-        top = tl.max(tl.where(clip, tl.abs(vcfl), 0.0).to(tl.int64, bitcast=True), axis=0)
+        top = tl.max(tl.where(clip, tl.abs(vcfl), 0.0).to(tl.float64).to(tl.int64, bitcast=True), axis=0)
         if top > 0:
             tl.atomic_max(vcfl_bits, top, sem="relaxed")
         zc = tl.where(clip & (vcfl < -0.85), -0.85 * h / dtime, tl.where(clip & (vcfl > 0.85), 0.85 * h / dtime, zc))
@@ -599,11 +599,12 @@ def velocity_tendencies(
         z_w_con_c = torch.empty((nblks_c_, nlevp1, nproma_c), dtype=w.dtype)
         # The kernel raises the maximum only by positive vcfl values; the reference's maximum starts at zero.
         p_diag_max_vcfl_dyn.clamp_(min=0.0)
+        vcfl_max = p_diag_max_vcfl_dyn.to(torch.float64)  # the kernel takes the maximum of its float64 bits
         w_con_kernel[lambda meta: (nblks_c_ * nlevp1, triton.cdiv(nproma_c, meta["BLOCK"]))](
             z_w_con_c,
             w_concorr_c,
             ddt_w_adv[t],
-            p_diag_max_vcfl_dyn.view(torch.int64),
+            vcfl_max.view(torch.int64),
             w,
             z_w_concorr_me,
             z_v_grad_w,
@@ -625,6 +626,7 @@ def velocity_tendencies(
             ISTEP1=istep == 1,
             LVN_ONLY=lvn_only,
         )
+        p_diag_max_vcfl_dyn.copy_(vcfl_max)
     else:
         # Extra diffusion keeps the statement-by-statement torch form: it needs the clip mask at every level.
         if istep == 1:
