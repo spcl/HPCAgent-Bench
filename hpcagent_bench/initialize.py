@@ -87,17 +87,25 @@ def as_shape_tuple(value: FuzzValue) -> tuple[int, ...] | None:
 
 
 def fill_index_array(
-    shape: tuple[int, ...], dtype_str: str, rng: CounterGenerator, domain: domain_mod.RawDomain = None
+    shape: tuple[int, ...],
+    dtype_str: str,
+    rng: CounterGenerator,
+    domain: domain_mod.RawDomain = None,
+    symbols: dict[str, int] | None = None,
 ) -> npt.NDArray[np.generic]:
     """An integer array at the declared dtype's storage width: uniform over a declared ``[low, high]`` (both ends
-    drawn), else valid subscripts, a 1-D random permutation of ``[0, N)`` or uniform in ``[0, max(2, min(shape)))``."""
+    drawn), or over the subscripts of a declared extent (``"NE"``, ``"P * NE"``), else subscripts valid for the array's
+    own shape, a 1-D random permutation of ``[0, N)`` or uniform in ``[0, max(2, min(shape)))``."""
     npdt = np.dtype(storage_dtype(dtype_str))
+    if domain in domain_mod.SIGN_DOMAINS:
+        raise ValueError(f"an integer array takes a [low, high] domain or an extent, not {domain!r}")
+    if isinstance(domain, str) and domain != "any":
+        (extent,) = parse_shape(domain, symbols or {})
+        return rng.integers(0, extent, size=shape, dtype=npdt)
     interval = domain_mod.parse(domain)
     if isinstance(interval, tuple):
         low, high = interval
         return rng.integers(int(low), int(high) + 1, size=shape, dtype=npdt)
-    if interval is not None:
-        raise ValueError(f"an integer array takes a [low, high] domain, not {interval!r}")
     if len(shape) == 1:
         return rng.permutation(shape[0]).astype(npdt)
     hi = max(2, min(shape))
@@ -260,7 +268,7 @@ def auto_initialize(
         # A per-array dtype override is FIXED (integers get valid-subscript fills).
         override = init_dtypes.get(name)
         if override is not None and np.dtype(storage_dtype(override)).kind in "iu":
-            materialized[name] = fill_index_array(shape, override, rngs[index], spec.init.domains.get(name))
+            materialized[name] = fill_index_array(shape, override, rngs[index], spec.init.domains.get(name), symbols)
         else:
             # The array's own ``dist`` wins over the run-wide default.
             arr_dist = spec.init.dists.get(name, distribution)
