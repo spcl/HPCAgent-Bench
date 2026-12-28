@@ -156,6 +156,30 @@ def load(key: RaceKey, *, first: bool = False) -> Timing | None:
         return None
 
 
+def in_store(key: RaceKey) -> list[tuple[RaceKey, Timing]]:
+    """The races of ``key`` that the judge's store holds, one per node model and image, read from anywhere (a job or not)."""
+    path = disk_cache.root() / SHARED_DB
+    if not path.is_file():
+        return []
+    fixed = [name for name in KEY_COLUMNS if name not in {"node", "image"}]
+    where = " AND ".join(f'"{name}" = ?' for name in fixed)
+    with contextlib.closing(results_db.connect_ro(path, timeout=REUSE_BUSY_TIMEOUT_S)) as conn:
+        rows = conn.execute(
+            f"SELECT node, image, best, samples FROM {TABLE} WHERE {where} ORDER BY node, image",
+            [getattr(key, name) for name in fixed],
+        ).fetchall()
+    return [
+        (
+            dataclasses.replace(key, node=str(node), image=str(image)),
+            (
+                dict(db_json.RACE_BEST.loads(best)),
+                {k: list(ns) for k, ns in db_json.RACE_SAMPLES.loads(samples).items()},
+            ),
+        )
+        for node, image, best, samples in rows
+    ]
+
+
 def write_newest(conn: sqlite3.Connection, row: dict[str, object], *, first: bool = False) -> None:
     """Insert one ``baseline_timings`` row; an older ``ts_ms`` never replaces a stored row of its key, and with
     ``first`` none does."""
