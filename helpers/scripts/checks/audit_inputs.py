@@ -879,7 +879,7 @@ class Audit:
                 continue
             report = self.record.inputs.setdefault(unit, InputReport(size=int(np.size(self.data[unit]))))
             try:
-                data, report.varies = changed(self.data, self.other, names)
+                data, report.varies = self.changed_knob(unit) or changed(self.data, self.other, names)
                 moved = self.answer(data)
             except (Unverifiable, ArithmeticError, LookupError, ValueError, TypeError) as exc:
                 self.record.add(Kind.UNVERIFIED_INPUT, unit, f"{type(exc).__name__}: {exc}"[:300])
@@ -895,6 +895,14 @@ class Audit:
                 kind = Kind.UNVERIFIED_INPUT if excused else Kind.DEAD_INPUT
                 self.record.add(kind, unit, "changing it alone leaves every output within the tolerance")
             self.report()
+
+    def changed_knob(self, name: str) -> tuple[Data, bool] | None:
+        """The data with the configuration knob ``name`` at its value in another row; None for an input that is no knob
+        or has one value. A value outside the rows may break the reference (a work buffer sized for them)."""
+        for row in self.spec.config_space:
+            if name in row and row[name] != self.data[name]:
+                return {**self.data, name: row[name]}, False
+        return None
 
     def halves_matter(self) -> None:
         """An input that moves an output does so with its second half (along axis 0) too."""
