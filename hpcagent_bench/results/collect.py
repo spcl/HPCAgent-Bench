@@ -28,6 +28,7 @@ import contextlib
 import dataclasses
 import enum
 import fnmatch
+import json
 import multiprocessing
 import os
 import pathlib
@@ -41,6 +42,7 @@ from collections.abc import Callable, Iterable, Iterator, Sequence
 from typing import NamedTuple
 
 from hpcagent_agent.coded import Coded
+from hpcagent_agent.driver.capture import BLOBS_DIRNAME
 from hpcagent_agent.driver.driver_env import MCP_SERVER_NAME
 from hpcagent_agent.records import ArchiveWorker, McpConfig
 from hpcagent_agent.tools.http_json import IDENTITY_ENV
@@ -641,15 +643,24 @@ class Graded:
 
 
 def graded(db: pathlib.Path, *, finished: bool) -> Graded:
-    """What a re-grade of the results DB ``db`` reads besides its rows: every prebuilt library a grade ran and every agent
-    folder whose ``lib``/``include`` a grade linked. Raises SchemaVersionError (NoResultsError: no results at all)."""
+    """What a re-grade of the results DB ``db`` reads besides its rows: every prebuilt library a grade ran, every agent
+    folder whose ``lib``/``include`` a grade linked and, for a job's DB, every file of a captured program. Raises SchemaVersionError (NoResultsError: no results at all)."""
     with results_db.reading(db, finished=finished) as conn:
         unhashed = results_db.unhashed_sources(conn)
         libraries = conn.execute("SELECT DISTINCT library, library_hash FROM grades WHERE library != ''").fetchall()
         folders = conn.execute("SELECT DISTINCT agent_root FROM grades WHERE agent_libs != ''").fetchall()
         episodes = [(int(job), str(label)) for job, label in conn.execute("SELECT DISTINCT job, label FROM episodes")]
+        bundles = conn.execute("SELECT bundle_id, manifest FROM bundles ORDER BY bundle_id").fetchall()
     needs = [Need(run_path(str(lib), db), str(digest), f"library {lib}") for lib, digest in libraries]
     needs += [Need(run_path(str(root), db), "", f"agent libraries {root}") for (root,) in folders]
+    if (job_dir := job_dir_of(db)) is not None:
+        blobs = job_dir / CAPTURES_DIRNAME / BLOBS_DIRNAME
+        captured = {
+            str(file["sha256"]): f"file {file['path']} of captured program {bundle_id}"
+            for bundle_id, manifest in bundles
+            for file in json.loads(manifest)["files"]
+        }
+        needs += [Need(blobs / digest, digest, what) for digest, what in captured.items()]
     return Graded(unhashed, needs, episodes)
 
 
