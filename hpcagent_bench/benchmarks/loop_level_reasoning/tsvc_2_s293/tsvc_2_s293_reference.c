@@ -19,6 +19,6 @@ void tsvc_2_s293_fp64(double *restrict a, const int64_t LEN_1D) {
   double a0 = a[0];
 
   for (int64_t i = 0; i < LEN_1D; i++) {
-    a[i] = a0;
+    a[i] = a[i] + a0;
   }
 }
