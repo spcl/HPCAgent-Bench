@@ -300,6 +300,15 @@ def attempts_so_far(state: pathlib.Path, request_id: str) -> int:
     return max((Event.model_validate_json(line).attempt for line in lines), default=0)
 
 
+def decided_before(state: pathlib.Path, request_id: str) -> Decision | None:
+    """What an earlier job decided on ``request_id``, None while it is owed. Its row may still lie in the results DB of another
+    node, and the worker may have died before it could finish its claim."""
+    path = state / "history" / f"{request_id}.jsonl"
+    lines = path.read_text(encoding="utf-8").splitlines() if path.is_file() else []
+    last = Event.model_validate_json(lines[-1]).decision if lines else None
+    return None if last in OPEN else last
+
+
 def same_commit(first: str | None, second: str) -> bool:
     """Whether two spellings name one commit: a job stamps the full id, a checkout outside one the short id."""
     return first is not None and (first.startswith(second) or second.startswith(first))
@@ -568,6 +577,10 @@ def run(
     queue = claims.ClaimQueue(state / "claims", job or claims.new_job())
     decided: dict[str, Decision] = {}
     for held in claims.claim_each(starting_apart(items, index, size), queue, lambda work: work.request_id):
+        if before := decided_before(state, held.item.request_id):
+            decided[held.item.request_id] = before
+            held.finish()
+            continue
         row = replay(held.item, state)
         decided[held.item.request_id] = row.decision
         if row.decision not in OPEN:
