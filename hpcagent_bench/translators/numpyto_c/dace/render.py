@@ -480,8 +480,8 @@ def program_symbols(
     # to a module-level symbol and drop it from the scalar params below (the caller binds it as a symbol).
     # Ordered: the loop below appends into ``symbol_names``, which IS the emitted dc.symbol
     # declaration block, so these have to keep the parameter order ``scalars`` came in.
-    # A scalar used ONLY as a body extent, ``C`` in ``np.reshape(x, (N, C))``, appears in no declared array shape, so the scan above
-    # never sees it and it stays a runtime scalar. DaCe cannot take a data descriptor as an extent:
+    # A scalar used ONLY as a body extent, ``C`` in ``np.reshape(x, (N, C))``, appears in no declared array shape, so
+    # the scan above never sees it and it stays a runtime scalar. DaCe cannot take a data descriptor as an extent:
     # the frontend tries to mint a symbol of that name and collides with the descriptor already
     # bound to it. Normalized on a COPY so both reshape spellings reach ``shape_argument`` in the
     # one form it reads. A rebound name is excluded -- a dc.symbol is immutable, and a name cannot
