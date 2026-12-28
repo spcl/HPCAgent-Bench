@@ -307,7 +307,7 @@ def cp2k_density_matrix_trs4(
         int(n_iter),
         nnz,
         BS=bs,
-        BSP=max(2, triton.next_power_of_2(bs)),
+        BSP=max(4, triton.next_power_of_2(bs)),  # an fp64 tl.dot needs an inner extent of 4 on NVIDIA
         PB=pb,
         launch_cooperative_grid=True,
     )
