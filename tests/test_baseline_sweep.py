@@ -18,6 +18,7 @@ import pytest
 
 from hpcagent_bench.cluster import baseline, jobs, render_pool
 from hpcagent_bench.cpf import canonical as cpf_canonical
+from hpcagent_bench.harness import results_schema
 from hpcagent_bench.support.collect import canon_db
 from tests.conftest import RunFileWriter
 
@@ -404,6 +405,20 @@ def test_an_unmanaged_out_root_keeps_its_default_db_and_is_never_finished(
     assert f"1 row(s) of run {sweep.run_label} in {sweep.canon()}" in capsys.readouterr().out
     assert (sweep.out_root / "dacecache-fakecol").is_dir()
     assert set(canon_rows(sweep)) == {"fakekernel"}
+
+
+# Reproducer: Beverin job 827762 timed kernels for minutes into a canon.db of schema 48 and recorded none.
+@pytest.mark.parametrize("managed", [True, False])
+def test_a_results_database_of_another_schema_stops_the_sweep_at_its_start(
+    tmp_path: pathlib.Path, managed: bool
+) -> None:
+    sweep = sweep_of(tmp_path, stub_checkout(tmp_path, WRITING_CLI), ("fakekernel",), managed=managed)
+    assert baseline.run(sweep, jobs.Rank(0, 1)) == 0
+    with contextlib.closing(sqlite3.connect(sweep.canon())) as conn:
+        conn.execute("pragma user_version = 48")
+        conn.commit()
+    with pytest.raises(results_schema.SchemaVersionError, match="results migrate"):
+        baseline.begin(sweep)
 
 
 def test_finish_clears_the_build_tree_and_shard_db_and_keeps_the_rows(
