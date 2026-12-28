@@ -45,10 +45,12 @@ class Bundles(Coded):
     CAPTURED = enum.auto()
 
 
-#: The ``(assignment_id, bundle_id)`` of each set.
+#: The ``(assignment_id, bundle_id)`` of each set, the programs of one input set after one another: a worker draws the
+#: inputs of a task again, for minutes, each time it comes back to it (:func:`~hpcagent_bench.harness.replay.drawn_once`).
 WANTED: dict[Bundles, str] = {
-    Bundles.CHOSEN: "SELECT DISTINCT assignment_id, bundle_id FROM choices WHERE bundle_id != '' ORDER BY 1, 2",
-    Bundles.CAPTURED: "SELECT DISTINCT assignment_id, bundle_id FROM captures WHERE bundle_id != '' ORDER BY 1, 2",
+    bundles: f"SELECT DISTINCT assignment_id, bundle_id FROM {table} JOIN assignments USING (assignment_id) "
+    "WHERE bundle_id != '' ORDER BY task, block_id, assignment_id, bundle_id"
+    for bundles, table in ((Bundles.CHOSEN, "choices"), (Bundles.CAPTURED, "captures"))
 }
 
 #: The episode that first captured a bundle.
