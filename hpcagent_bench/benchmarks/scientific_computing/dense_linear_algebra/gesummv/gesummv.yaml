@@ -24,3 +24,6 @@ mpi:
     axis:
     - N
     work_exponent: 2
+chain_length:
+  # a row of A, or of B, times x
+  out: N

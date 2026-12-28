@@ -28,3 +28,6 @@ args:
   C: {shape: "(N, N)", out: true}
   A: {shape: "(N, M)", keep_draw: true}
   B: (N, M)
+chain_length:
+  # two products over M, then beta * C
+  C: 2 * M + 1
