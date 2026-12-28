@@ -87,6 +87,7 @@ FP64_ONLY_KERNELS = (
     "bdf_newton_krylov",
     "qe_cegterg",
     "qe_regterg",
+    "cavity_flow",
     "channel_flow",
     "cloudsc",
     "cloudsc_monolith",
