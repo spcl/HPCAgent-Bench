@@ -781,12 +781,7 @@ def cmd_results(args: argparse.Namespace) -> int:
 
     status = migrate_main(args.forwarded)
     for path in (pathlib.Path(word) for word in args.forwarded if word.endswith(".db")):
-        for state, count in (replay_nodes.unmerged(path) if path.is_file() else {}).items():
-            print(
-                f"results: {path} lacks {count} replays of {state}: run "
-                f"hpcagent-bench grade-under replay-merge --into {path} --state {state}",
-                file=sys.stderr,
-            )
+        replay_nodes.warn_unmerged(path)
     return status
 
 

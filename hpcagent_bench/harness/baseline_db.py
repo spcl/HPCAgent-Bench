@@ -137,6 +137,12 @@ def row_in(path: pathlib.Path, key: RaceKey) -> StoredRace | None:
 
 
 def load(key: RaceKey, *, first: bool = False) -> Timing | None:
+    """The times of :func:`load_race`."""
+    race = load_race(key, first=first)
+    return None if race is None else race.timing
+
+
+def load_race(key: RaceKey, *, first: bool = False) -> Race | None:
     """The newest stored race of ``key`` across :func:`source_dbs`, or None; with ``first`` the one an epoch keeps
     (:func:`store`): :func:`shared_db`'s, which every node reads, else the oldest one. A race :func:`shared_db` lacks is copied there, so every judge of the site reads
     what any one DB holds."""
@@ -149,14 +155,18 @@ def load(key: RaceKey, *, first: bool = False) -> Timing | None:
     if shared is not None and source != shared:
         publish(shared, key, newest)
     try:
-        return dict(db_json.RACE_BEST.loads(newest.best)), {
-            name: list(ns) for name, ns in db_json.RACE_SAMPLES.loads(newest.samples).items()
-        }
+        return race_of(newest)
     except ValueError:  # pydantic.ValidationError: a row this reader cannot read is a miss
         return None
 
 
-def in_store(key: RaceKey) -> list[tuple[RaceKey, Timing]]:
+def race_of(row: StoredRace) -> Race:
+    """The race a row holds. Raises ValueError on JSON it cannot read."""
+    samples = {name: list(ns) for name, ns in db_json.RACE_SAMPLES.loads(row.samples).items()}
+    return Race((dict(db_json.RACE_BEST.loads(row.best)), samples), row.leader, row.leader_source, row.winner)
+
+
+def in_store(key: RaceKey) -> list[tuple[RaceKey, Race]]:
     """The races of ``key`` that the judge's store holds, one per node model and image, read from anywhere (a job or not)."""
     path = disk_cache.root() / SHARED_DB
     if not path.is_file():
@@ -165,18 +175,12 @@ def in_store(key: RaceKey) -> list[tuple[RaceKey, Timing]]:
     where = " AND ".join(f'"{name}" = ?' for name in fixed)
     with contextlib.closing(results_db.connect_ro(path, timeout=REUSE_BUSY_TIMEOUT_S)) as conn:
         rows = conn.execute(
-            f"SELECT node, image, best, samples FROM {TABLE} WHERE {where} ORDER BY node, image",
+            f"SELECT node, image, {', '.join(STORED_COLUMNS)} FROM {TABLE} WHERE {where} ORDER BY node, image",
             [getattr(key, name) for name in fixed],
         ).fetchall()
     return [
-        (
-            dataclasses.replace(key, node=str(node), image=str(image)),
-            (
-                dict(db_json.RACE_BEST.loads(best)),
-                {k: list(ns) for k, ns in db_json.RACE_SAMPLES.loads(samples).items()},
-            ),
-        )
-        for node, image, best, samples in rows
+        (dataclasses.replace(key, node=str(node), image=str(image)), race_of(StoredRace(*stored)))
+        for node, image, *stored in rows
     ]
 
 
