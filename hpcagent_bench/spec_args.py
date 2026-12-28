@@ -152,6 +152,7 @@ def parse_args(
     returned: list[str] = []
     outputs: list[str] = []
     partitioned: dict[str, list[str | int]] = {}
+    extents = {dim for entry in entries.values() if entry.shape is not None for dim in shape_dims(entry.shape)}
     for name, entry in entries.items():
         where = f"args.{name}"
         declared = entry.model_fields_set
@@ -173,7 +174,9 @@ def parse_args(
             if entry.dist:
                 dists[name] = entry.dist
             if entry.domain is not None:
-                domain_mod.parse(entry.domain)
+                # An index table names the extent it indexes: one that some array of the kernel has.
+                if not (entry.index_array and isinstance(entry.domain, str) and entry.domain in extents):
+                    domain_mod.parse(entry.domain)
                 domains[name] = entry.domain
             if entry.index_array:
                 index_array_dtype(name, entry.dtype, source)
