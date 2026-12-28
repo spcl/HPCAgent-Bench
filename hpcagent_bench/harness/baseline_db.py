@@ -137,14 +137,15 @@ def row_in(path: pathlib.Path, key: RaceKey) -> StoredRace | None:
 
 
 def load(key: RaceKey, *, first: bool = False) -> Timing | None:
-    """The newest stored race of ``key`` across :func:`source_dbs`, or None; with ``first`` the oldest one, which is the
-    one an epoch keeps (:func:`store`). A race :func:`shared_db` lacks is copied there, so every judge of the site reads
+    """The newest stored race of ``key`` across :func:`source_dbs`, or None; with ``first`` the one an epoch keeps
+    (:func:`store`): :func:`shared_db`'s, which every node reads, else the oldest one. A race :func:`shared_db` lacks is copied there, so every judge of the site reads
     what any one DB holds."""
     rows = [(row, path) for path in source_dbs() if (row := row_in(path, key)) is not None]
     if not rows:
         return None
-    newest, source = (min if first else max)(rows, key=lambda found: found[0].ts_ms)
     shared = shared_db()
+    kept = [found for found in rows if first and found[1] == shared]
+    newest, source = kept[0] if kept else (min if first else max)(rows, key=lambda found: found[0].ts_ms)
     if shared is not None and source != shared:
         publish(shared, key, newest)
     try:
@@ -153,6 +154,30 @@ def load(key: RaceKey, *, first: bool = False) -> Timing | None:
         }
     except ValueError:  # pydantic.ValidationError: a row this reader cannot read is a miss
         return None
+
+
+def in_store(key: RaceKey) -> list[tuple[RaceKey, Timing]]:
+    """The races of ``key`` that the judge's store holds, one per node model and image, read from anywhere (a job or not)."""
+    path = disk_cache.root() / SHARED_DB
+    if not path.is_file():
+        return []
+    fixed = [name for name in KEY_COLUMNS if name not in {"node", "image"}]
+    where = " AND ".join(f'"{name}" = ?' for name in fixed)
+    with contextlib.closing(results_db.connect_ro(path, timeout=REUSE_BUSY_TIMEOUT_S)) as conn:
+        rows = conn.execute(
+            f"SELECT node, image, best, samples FROM {TABLE} WHERE {where} ORDER BY node, image",
+            [getattr(key, name) for name in fixed],
+        ).fetchall()
+    return [
+        (
+            dataclasses.replace(key, node=str(node), image=str(image)),
+            (
+                dict(db_json.RACE_BEST.loads(best)),
+                {k: list(ns) for k, ns in db_json.RACE_SAMPLES.loads(samples).items()},
+            ),
+        )
+        for node, image, best, samples in rows
+    ]
 
 
 def write_newest(conn: sqlite3.Connection, row: dict[str, object], *, first: bool = False) -> None:
