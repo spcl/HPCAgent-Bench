@@ -140,7 +140,8 @@ def w_con_kernel(
     cl = nlev * nproma
     full = (b * nlev + k) * nproma + p
     half = (b * (nlev + 1) + k) * nproma + p
-    zc = tl.load(w + half, mask=mask & (k < nlev), other=0.0)
+    # float64 like the sums below: a branch may not change the type of zc, and the vcfl bits are 64 wide.
+    zc = tl.load(w + half, mask=mask & (k < nlev), other=0.0).to(tl.float64)
     if k >= nf and k < nlev:
         if ISTEP1:
             mc_k = cell_edge_sum(z_w_concorr_me, cei, ceb, ebln, b, k, p, mask, nb_c, nproma, cl)
@@ -156,7 +157,7 @@ def w_con_kernel(
         clip = mask & (tl.abs(zc) > cfl_w_limit * h)
         vcfl = zc * dtime / h
         # vcfl maxima are non-negative, so their bit patterns order like the values.
-        top = tl.max(tl.where(clip, tl.abs(vcfl), 0.0).to(tl.float64).to(tl.int64, bitcast=True), axis=0)
+        top = tl.max(tl.where(clip, tl.abs(vcfl), 0.0).to(tl.int64, bitcast=True), axis=0)
         if top > 0:
             tl.atomic_max(vcfl_bits, top, sem="relaxed")
         zc = tl.where(clip & (vcfl < -0.85), -0.85 * h / dtime, tl.where(clip & (vcfl > 0.85), 0.85 * h / dtime, zc))
