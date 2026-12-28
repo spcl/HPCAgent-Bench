@@ -269,11 +269,9 @@ def complex_div(
 
 @triton.jit()
 def micro_matmul(a: tl.tensor, b: tl.tensor) -> tl.tensor:
-    """Tile matmul ``(N, K) @ (K, M)`` for any dtype/shape (unlike tl.dot)."""
-    # Triton rewrites a float32 sum of products into a tl.dot in TF32, so the dot is written out in full precision.
-    if a.dtype == tl.float32:
-        return tl.dot(a, b, input_precision="ieee")
-    return tl.sum(a[:, :, None] * b[None, :, :], axis=1)  # pyright: ignore[reportReturnType]  # triton's stubs type tl.sum's result as a tuple
+    """Tile matmul ``(N, K) @ (K, M)`` in the operands' own precision. Written as a sum of products it is a tl.dot in TF32
+    at float32, which Triton makes of it, and about 40 times slower than a tl.dot at float64."""
+    return tl.dot(a, b, input_precision="ieee")
 
 
 @triton.jit()
