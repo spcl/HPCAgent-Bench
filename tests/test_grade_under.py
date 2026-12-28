@@ -1751,6 +1751,15 @@ def test_a_finalize_resume_redoes_rows_of_an_earlier_final_rule(
     assert rules == sorted(["an-earlier-rule", score_rule.SCORE_RULE])
 
 
+def test_two_jobs_may_write_the_file_of_one_shard(tmp_path: pathlib.Path) -> None:
+    """Two jobs on one out dir have a shard 0 each, on two nodes, and a write-ahead log is shared by one node alone."""
+    item = grade_under_worklist.build_worklist([shard_db(tmp_path)], [])[0][0]
+    shard = tmp_path / "out" / "regrade-cells-0.db"
+    grade_under.write_regrade(shard, item, grade_under_setups.FINAL_KIND, {"score_rule": "a rule"})
+    with contextlib.closing(sqlite3.connect(shard)) as conn:
+        assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "delete"
+
+
 def test_the_final_columns_reach_the_shard_database(tmp_path: pathlib.Path, final_cells: list[dict[str, Any]]) -> None:
     items = [i for i in grade_under_worklist.build_worklist([shard_db(tmp_path)], [])[0] if i.ts_ms == 10]
     grader = functools.partial(grade_under_final.grade_cells, scorer=final_scorer([2.0] * 4))

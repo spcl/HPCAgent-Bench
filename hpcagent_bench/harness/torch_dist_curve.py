@@ -328,7 +328,7 @@ def fill_point(
     if outcome is None:
         outcome = time_point(point, where, repeat, scoring_mpi.mpi_launch_cfg())  # pylint: disable=protected-access
     row = row_of(point, where, outcome, repeat, provenance)
-    with contextlib.closing(results_schema.open_db(db)) as conn:
+    with contextlib.closing(results_schema.open_db(db, journal="DELETE")) as conn:
         results_db.insert(conn, TABLE, row)
         conn.commit()
     shown = f"{row['ranked_ns'] / NS_PER_MS:.3f} ms ({row['compile_mode']})" if row["ranked_ns"] else "hole"
