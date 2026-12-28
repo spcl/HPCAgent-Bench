@@ -37,11 +37,14 @@ def initialize(
     if rng is None:
         rng = CounterGenerator(42, xp)
     half_angle = math.radians(BOND_ANGLE) / 2.0
-    along = BOND_LENGTH * math.sin(half_angle)
-    across = BOND_LENGTH * math.cos(half_angle)
-    site = xp.arange(chain_length, dtype=np.float64)[None, :]
-    local_x = along * (site - 0.5 * (chain_length - 1))
-    local_y = across * (site % 2.0 - 0.5)
+    bonds = chain_length - 1
+    # Bonds of unequal length, as between unequal atoms, along a zigzag chain.
+    length = BOND_LENGTH * rng.uniform(0.98, 1.02, (n_molecules, bonds))
+    side = 1.0 - 2.0 * (xp.arange(bonds) % 2)
+    local_x = xp.zeros((n_molecules, chain_length))
+    local_y = xp.zeros((n_molecules, chain_length))
+    local_x[:, 1:] = exact_math.cumsum(length * math.sin(half_angle), axis=1, xp=xp)
+    local_y[:, 1:] = exact_math.cumsum(length * math.cos(half_angle) * side, axis=1, xp=xp)
 
     theta = rng.uniform(0.0, 2.0 * math.pi, (n_molecules, 1))
     phi = rng.uniform(0.0, 2.0 * math.pi, (n_molecules, 1))
@@ -63,11 +66,10 @@ def initialize(
     velocity = rng.standard_normal((3, n_molecules * chain_length)) * xp.sqrt(KT / mass)[None, :]
     xp_new = x + TIME_STEP * velocity
 
-    bonds = chain_length - 1
     ncons = n_molecules * bonds
     first = (xp.arange(n_molecules)[:, None] * chain_length + xp.arange(bonds)[None, :]).reshape(ncons)
     bla = xp.stack((first, first + 1), axis=0).astype(np.int32)
-    bllen = xp.full((ncons,), BOND_LENGTH, dtype=np.float64)
+    bllen = length.reshape(ncons)
 
     couplings = 2 * (chain_length - 2)
     local_start = [0] + [2 * c - 1 for c in range(1, bonds)]

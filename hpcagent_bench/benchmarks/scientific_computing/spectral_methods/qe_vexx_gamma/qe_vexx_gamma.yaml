@@ -59,7 +59,7 @@ args:
   exxalfa: 0.25
   omega: 1.0
   tpiba2: 1.0
-  exxdiv: 0.0
+  exxdiv: {}
   m: {}
   npw: {}
   nbnd: {}
