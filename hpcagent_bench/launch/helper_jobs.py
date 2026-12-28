@@ -22,7 +22,7 @@ import uuid
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from typing import BinaryIO, NoReturn
 
-from hpcagent_bench import config, paths, run_file, seal
+from hpcagent_bench import config, paths, run_file, run_layout, seal
 from hpcagent_bench.harness import disk_cache, record_identity
 from hpcagent_bench.harness import prepare as harness_prepare
 from hpcagent_bench.launch import container, procs, site, slurm, stage, step_entry, topology
@@ -193,9 +193,13 @@ def wait_all(children: Sequence[subprocess.Popen[bytes]]) -> int:
 
 
 def step_run_file(repo: pathlib.Path, environ: Mapping[str, str], keys: Sequence[str]) -> pathlib.Path:
-    """The run file of the job's steps: ``keys`` (``dotted=value``) over the job's own, under the checkout's ``.cache``."""
-    name = f"step-{environ.get('SLURM_JOB_ID', 'local')}-{uuid.uuid4().hex}.json"
-    return run_file.derive(config.run_path(), repo / ".cache" / "run" / name, list(keys))
+    """The run file of the job's steps: ``keys`` (``dotted=value``) over the job's own, under the checkout's ``.cache``.
+    A Slurm job gets a folder of its own for the results DBs of its tasks: the first task of two jobs from one checkout
+    would write one SQLite file from two nodes."""
+    job = environ.get("SLURM_JOB_ID", "")
+    own = [f"record.db_path={repo / 'results' / job / run_layout.DB_FILENAME}"] if job else []
+    name = f"step-{job or 'local'}-{uuid.uuid4().hex}.json"
+    return run_file.derive(config.run_path(), repo / ".cache" / "run" / name, [*own, *keys])
 
 
 @contextlib.contextmanager

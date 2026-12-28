@@ -776,9 +776,18 @@ def cmd_collect(args: argparse.Namespace) -> int:
 
 def cmd_results(args: argparse.Namespace) -> int:
     """Results verb wrapper (migrate, reconcile, plan, assignments, inputs, ledger)."""
+    from hpcagent_bench.harness import replay_nodes
     from hpcagent_bench.results.migrate import main as migrate_main
 
-    return migrate_main(args.forwarded)
+    status = migrate_main(args.forwarded)
+    for path in (pathlib.Path(word) for word in args.forwarded if word.endswith(".db")):
+        for state, count in (replay_nodes.unmerged(path) if path.is_file() else {}).items():
+            print(
+                f"results: {path} lacks {count} replays of {state}: run "
+                f"hpcagent-bench grade-under replay-merge --into {path} --state {state}",
+                file=sys.stderr,
+            )
+    return status
 
 
 def cmd_judge_key(args: argparse.Namespace) -> int:

@@ -1,7 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Replays on several nodes at once: a study's results DB is one SQLite file, whose write-ahead log no second node can
-see. So each node of a job writes into its own copy of the study's DB, ``<state>/nodes/<job>-<host>.db``, and
+"""Replays on several nodes at once, in one job or in several: a study's results DB is one SQLite file, whose write-ahead
+log no second node can see. So a replay never writes it. Each node of a job writes into its own copy of the study's DB, ``<state>/nodes/<job>-<host>.db``, and
 ``hpcagent-bench grade-under replay-merge`` carries the replays of every copy into the study's DB. The nodes share the
 claims under ``<state>`` and the judge's store, so they share the items and the reference measurements.
 """
@@ -9,6 +9,7 @@ claims under ``<state>`` and the judge's store, so they share the items and the 
 import collections
 import contextlib
 import dataclasses
+import hashlib
 import os
 import pathlib
 import socket
@@ -16,11 +17,13 @@ import sqlite3
 import tempfile
 from collections.abc import Sequence
 
+from hpcagent_bench import paths
 from hpcagent_bench.harness import claims, replay, results_db, results_rewrite, results_schema, study_rows
+from hpcagent_bench.harness.recording import now_ms
 from hpcagent_bench.harness.results_schema import NATURAL_KEYS
 from hpcagent_bench.results import data_guard
 
-__all__ = ["FOLDER", "merge", "node_file", "on_own_file"]
+__all__ = ["FOLDER", "merge", "node_file", "on_own_file", "unmerged"]
 
 FOLDER = "nodes"
 #: Tables of a grade that :func:`results_rewrite.copy_grade` leaves to its caller.
@@ -29,6 +32,31 @@ GRADE_TABLES = tuple(
     for table, (target, key) in NATURAL_KEYS.items()
     if "grade_id" in key and table not in ("grade_sources", "grade_requests")
 )
+
+
+def states_of(study: pathlib.Path) -> pathlib.Path:
+    """The file that lists the state folders ``study`` was replayed under. It lies outside the study's folder, which may be
+    sealed."""
+    name = hashlib.sha256(str(study.resolve()).encode()).hexdigest()[:32]
+    return paths.scratch_root("hpcagent-bench-replay-states") / name
+
+
+def unmerged(study: pathlib.Path) -> dict[str, int]:
+    """State folder -> how many replays its nodes' files hold that ``study`` does not (:func:`merge`)."""
+    listing = states_of(study)
+    if not listing.is_file():
+        return {}
+    with results_db.reading(study) as conn:
+        there = {row[0] for row in conn.execute("SELECT request_id FROM replays")}
+    owed: dict[str, int] = {}
+    for state in dict.fromkeys(listing.read_text(encoding="utf-8").splitlines()):
+        found: set[str] = set()
+        for path in pathlib.Path(state, FOLDER).glob("*.db"):
+            with results_db.reading(path) as conn:
+                found |= {row[0] for row in conn.execute("SELECT request_id FROM replays")}
+        if found - there:
+            owed[state] = len(found - there)
+    return owed
 
 
 def node_file(study: pathlib.Path, state: pathlib.Path) -> pathlib.Path:
@@ -44,6 +72,10 @@ def node_file(study: pathlib.Path, state: pathlib.Path) -> pathlib.Path:
             held.backup(conn)
         with contextlib.suppress(FileExistsError):
             os.link(copy, own)
+    listing = states_of(study)
+    listing.parent.mkdir(parents=True, exist_ok=True)
+    with listing.open("a", encoding="utf-8") as handle:
+        handle.write(f"{state.resolve()}\n")
     return own
 
 
@@ -51,7 +83,7 @@ def on_own_file(works: Sequence[replay.WorkItem], state: pathlib.Path) -> list[r
     """``works`` on this node's copy of their study's DB. Raises ValueError for items of several studies."""
     studies = {work.item.db for work in works}
     if len(studies) > 1:
-        raise ValueError(f"a job on several nodes replays one results DB, not {', '.join(sorted(studies))}")
+        raise ValueError(f"a job replays one results DB, not {', '.join(sorted(studies))}")
     own = {study: str(node_file(pathlib.Path(study), state)) for study in studies}
     return [work.model_copy(update={"item": dataclasses.replace(work.item, db=own[work.item.db])}) for work in works]
 
@@ -98,6 +130,11 @@ def merge(study: pathlib.Path, state: pathlib.Path) -> collections.Counter[str]:
                     outcome["already there"] += 1
                     continue
                 if merged.decision != row.decision:
+                    attempt = replay.attempts_so_far(state, row.request_id)
+                    refused = replay.Event(
+                        attempt=attempt, event="finished", ts_ms=now_ms(), decision=merged.decision, reason=mixed
+                    )
+                    replay.note(state, row.request_id, refused)
                     (state / "claims" / f"{row.request_id}.done").unlink(missing_ok=True)
                 replay.put_row(conn, merged)
             outcome[merged.decision] += 1
