@@ -136,14 +136,16 @@ def row_in(path: pathlib.Path, key: RaceKey) -> StoredRace | None:
     return StoredRace(int(ts_ms), *(str(text) for text in texts))
 
 
-def load(key: RaceKey) -> Timing | None:
-    """The newest stored race of ``key`` across :func:`source_dbs`, or None. A race :func:`shared_db` lacks is copied
-    there, so every judge of the site reads what any one DB holds."""
+def load(key: RaceKey, *, first: bool = False) -> Timing | None:
+    """The newest stored race of ``key`` across :func:`source_dbs`, or None; with ``first`` the one an epoch keeps
+    (:func:`store`): :func:`shared_db`'s, which every node reads, else the oldest one. A race :func:`shared_db` lacks is copied there, so every judge of the site reads
+    what any one DB holds."""
     rows = [(row, path) for path in source_dbs() if (row := row_in(path, key)) is not None]
     if not rows:
         return None
-    newest, source = max(rows, key=lambda found: found[0].ts_ms)
     shared = shared_db()
+    kept = [found for found in rows if first and found[1] == shared]
+    newest, source = kept[0] if kept else (min if first else max)(rows, key=lambda found: found[0].ts_ms)
     if shared is not None and source != shared:
         publish(shared, key, newest)
     try:
@@ -154,22 +156,47 @@ def load(key: RaceKey) -> Timing | None:
         return None
 
 
-def write_newest(conn: sqlite3.Connection, row: dict[str, object]) -> None:
-    """Insert one ``baseline_timings`` row; an older ``ts_ms`` never replaces a stored row of its key."""
+def in_store(key: RaceKey) -> list[tuple[RaceKey, Timing]]:
+    """The races of ``key`` that the judge's store holds, one per node model and image, read from anywhere (a job or not)."""
+    path = disk_cache.root() / SHARED_DB
+    if not path.is_file():
+        return []
+    fixed = [name for name in KEY_COLUMNS if name not in {"node", "image"}]
+    where = " AND ".join(f'"{name}" = ?' for name in fixed)
+    with contextlib.closing(results_db.connect_ro(path, timeout=REUSE_BUSY_TIMEOUT_S)) as conn:
+        rows = conn.execute(
+            f"SELECT node, image, best, samples FROM {TABLE} WHERE {where} ORDER BY node, image",
+            [getattr(key, name) for name in fixed],
+        ).fetchall()
+    return [
+        (
+            dataclasses.replace(key, node=str(node), image=str(image)),
+            (
+                dict(db_json.RACE_BEST.loads(best)),
+                {k: list(ns) for k, ns in db_json.RACE_SAMPLES.loads(samples).items()},
+            ),
+        )
+        for node, image, best, samples in rows
+    ]
+
+
+def write_newest(conn: sqlite3.Connection, row: dict[str, object], *, first: bool = False) -> None:
+    """Insert one ``baseline_timings`` row; an older ``ts_ms`` never replaces a stored row of its key, and with
+    ``first`` none does."""
     columns = ", ".join(f'"{name}"' for name in row)
     marks = ", ".join("?" * len(row))
     key = ", ".join(f'"{name}"' for name in KEY_COLUMNS)
     stored = ", ".join(f'"{name}" = excluded."{name}"' for name in STORED_COLUMNS)
+    replace = "NOTHING" if first else f"UPDATE SET {stored} WHERE excluded.ts_ms >= {TABLE}.ts_ms"
     conn.execute(
-        f"INSERT INTO {TABLE} ({columns}) VALUES ({marks}) ON CONFLICT ({key}) DO UPDATE SET {stored} "
-        f"WHERE excluded.ts_ms >= {TABLE}.ts_ms",
+        f"INSERT INTO {TABLE} ({columns}) VALUES ({marks}) ON CONFLICT ({key}) DO {replace}",
         tuple(row.values()),
     )
 
 
-def store(key: RaceKey, race: Race) -> None:
-    """Record ``race`` under ``key`` in :func:`own_db` and :func:`shared_db` (the newest row of a key wins); a DB that
-    is absent or cannot be written costs only the reuse."""
+def store(key: RaceKey, race: Race, *, first: bool = False) -> None:
+    """Record ``race`` under ``key`` in :func:`own_db` and :func:`shared_db` (the newest row of a key wins, with
+    ``first`` the one that was there); a DB that is absent or cannot be written costs only the reuse."""
     best, samples = race.timing
     row = {
         **dataclasses.asdict(key),
@@ -183,11 +210,11 @@ def store(key: RaceKey, race: Race) -> None:
     own = own_db()
     if own is not None:
         with contextlib.suppress(sqlite3.Error, OSError), contextlib.closing(results_schema.open_db(own)) as conn, conn:
-            write_newest(conn, row)
+            write_newest(conn, row, first=first)
     shared = shared_db()
     if shared is not None and shared != own:
         with contextlib.suppress(sqlite3.Error, OSError), contextlib.closing(open_shared(shared)) as conn, conn:
-            write_newest(conn, row)
+            write_newest(conn, row, first=first)
 
 
 def publish(shared: pathlib.Path, key: RaceKey, race: StoredRace) -> None:

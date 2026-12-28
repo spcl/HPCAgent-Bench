@@ -2805,10 +2805,11 @@ class HoistIfExpVisitor(ast.NodeTransformer):
     def __init__(self) -> None:
         self.pre: list[ast.stmt] = []
         self.counter = 0
-        #: temp name -> its (body, orelse) branch expressions, in creation order (a NESTED temp lands before the temp
-        #: that consumes it). :func:`record_ifexp_temp_dtypes` types the temps from these, so the declaration carries
-        #: the join ``merge()`` needs.
-        self.temps: dict[str, tuple[ast.expr, ast.expr]] = {}
+        #: temp name -> the assignments of its two branches, in creation order (a NESTED temp lands before the temp
+        #: that consumes it). :func:`record_ifexp_temp_dtypes` types the temps from their values, so the declaration
+        #: carries the join ``merge()`` needs. The statements, whose values the rename pass replaces: a branch that is
+        #: a bare name would stay unrenamed here, and an unknown name counts as real.
+        self.temps: dict[str, tuple[ast.Assign, ast.Assign]] = {}
 
     def visit_BoolOp(self, node: ast.BoolOp) -> ast.AST:
         """Lower short-circuiting ``and``/``or`` when a later operand can fail or has an effect."""
@@ -2837,13 +2838,11 @@ class HoistIfExpVisitor(ast.NodeTransformer):
         name = f"__ifexp{self.counter}"
         self.counter += 1
         store, load = store_(name), name_(name)
-        choose = ast.If(
-            test=node.test,
-            body=[*body_pre, ast.copy_location(ast.Assign(targets=[store], value=node.body), node)],
-            orelse=[*else_pre, ast.copy_location(ast.Assign(targets=[copy.deepcopy(store)], value=node.orelse), node)],
-        )
+        taken = ast.copy_location(ast.Assign(targets=[store], value=node.body), node)
+        other = ast.copy_location(ast.Assign(targets=[copy.deepcopy(store)], value=node.orelse), node)
+        choose = ast.If(test=node.test, body=[*body_pre, taken], orelse=[*else_pre, other])
         self.pre.append(ast.copy_location(choose, node))
-        self.temps[name] = (node.body, node.orelse)
+        self.temps[name] = (taken, other)
         return ast.copy_location(load, node)
 
 
@@ -2914,8 +2913,8 @@ def reprime_before_continue(stmts: Sequence[ast.stmt], primer: Sequence[ast.stmt
     return out
 
 
-def hoist_ifexp(body: Sequence[ast.stmt]) -> tuple[list[ast.stmt], dict[str, tuple[ast.expr, ast.expr]]]:
-    """Hoisted statements, plus each fresh temp's two branch expressions for :func:`record_ifexp_temp_dtypes`."""
+def hoist_ifexp(body: Sequence[ast.stmt]) -> tuple[list[ast.stmt], dict[str, tuple[ast.Assign, ast.Assign]]]:
+    """Hoisted statements, plus each fresh temp's two branch assignments for :func:`record_ifexp_temp_dtypes`."""
     hoister = HoistIfExpVisitor()
     return hoist_ifexp_stmts(body, hoister), hoister.temps
 
@@ -2927,12 +2926,13 @@ def complex_tag_for(real_tag: str) -> str:
 
 
 def record_ifexp_temp_dtypes(
-    emitter: "FortranBodyEmitter", temps: dict[str, tuple[ast.expr, ast.expr]], rename: Callable[[str], str]
+    emitter: "FortranBodyEmitter", temps: dict[str, tuple[ast.Assign, ast.Assign]], rename: Callable[[str], str]
 ) -> None:
     """Record each hoisted ``IfExp`` temp's dtype in ``emitter.kir.local_dtypes``, in place."""
     real_tag = dtypes.compute_dtype(kernel_float_dtype(emitter.kir))
     local_dtypes = emitter.kir.local_dtypes
-    for name, (body, orelse) in temps.items():
+    for name, (taken, other) in temps.items():
+        body, orelse = taken.value, other.value
         if emitter.operand_is_complex(body) or emitter.operand_is_complex(orelse):
             dtype = complex_tag_for(real_tag)
         elif emitter.expr_is_integer(body) and emitter.expr_is_integer(orelse):
@@ -3299,7 +3299,7 @@ def implicit_int_kinds(implicit: list[tuple[str, str]]) -> dict[str, str]:
 def prepared_body_emitter(
     kir: KernelIR,
     parallel: bool,
-    ifexp_temps: dict[str, tuple[ast.expr, ast.expr]],
+    ifexp_temps: dict[str, tuple[ast.Assign, ast.Assign]],
     hcall_temps: dict[str, str],
     safe: Callable[[str], str],
 ) -> "FortranBodyEmitter":

@@ -239,7 +239,6 @@ def vexx_k(
     x_occupation,
     g,
     nl,
-    nlm,
     igk_exx,
     index_xk,
     index_xkq,
@@ -284,7 +283,6 @@ def vexx_k(
     n3,
     nbnd,
     max_pairs,
-    jblock,
     negrp,
     iexx_start,
     my_egrp_id,
@@ -297,7 +295,7 @@ def vexx_k(
     gamma_only,
 ):
     """Apply the Fock exchange operator to psi and accumulate onto hpsi in place (vexx_k)."""
-    del nlm, jblock, noncolin, nbnd
+    del noncolin, nbnd
     n, m, npwx, npol, nrxxs, ngm = (int(v) for v in (n, m, npwx, npol, nrxxs, ngm))
     negrp, eg = int(negrp), int(my_egrp_id)
     okvan, okpaw, tqr = bool(okvan), bool(okpaw), bool(tqr)

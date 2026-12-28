@@ -140,7 +140,8 @@ def w_con_kernel(
     cl = nlev * nproma
     full = (b * nlev + k) * nproma + p
     half = (b * (nlev + 1) + k) * nproma + p
-    zc = tl.load(w + half, mask=mask & (k < nlev), other=0.0)
+    # float64 like the sums below: a branch may not change the type of zc, and the vcfl bits are 64 wide.
+    zc = tl.load(w + half, mask=mask & (k < nlev), other=0.0).to(tl.float64)
     if k >= nf and k < nlev:
         if ISTEP1:
             mc_k = cell_edge_sum(z_w_concorr_me, cei, ceb, ebln, b, k, p, mask, nb_c, nproma, cl)
@@ -407,10 +408,6 @@ def velocity_tendencies(
     p_patch_cells_neighbor_blk,
     p_patch_cells_edge_idx,
     p_patch_cells_edge_blk,
-    p_patch_cells_start_index,
-    p_patch_cells_end_index,
-    p_patch_cells_start_block,
-    p_patch_cells_end_block,
     p_patch_cells_decomp_info_owner_mask,
     p_patch_edges_cell_idx,
     p_patch_edges_cell_blk,
@@ -425,18 +422,10 @@ def velocity_tendencies(
     p_patch_edges_f_e,
     p_patch_edges_fn_e,
     p_patch_edges_ft_e,
-    p_patch_edges_start_index,
-    p_patch_edges_end_index,
-    p_patch_edges_start_block,
-    p_patch_edges_end_block,
     p_patch_verts_cell_idx,
     p_patch_verts_cell_blk,
     p_patch_verts_edge_idx,
     p_patch_verts_edge_blk,
-    p_patch_verts_start_index,
-    p_patch_verts_end_index,
-    p_patch_verts_start_block,
-    p_patch_verts_end_block,
     p_int_c_lin_e,
     p_int_e_bln_c_s,
     p_int_cells_aw_verts,
@@ -611,11 +600,12 @@ def velocity_tendencies(
         z_w_con_c = torch.empty((nblks_c_, nlevp1, nproma_c), dtype=w.dtype)
         # The kernel raises the maximum only by positive vcfl values; the reference's maximum starts at zero.
         p_diag_max_vcfl_dyn.clamp_(min=0.0)
+        vcfl_max = p_diag_max_vcfl_dyn.to(torch.float64)  # the kernel takes the maximum of its float64 bits
         w_con_kernel[lambda meta: (nblks_c_ * nlevp1, triton.cdiv(nproma_c, meta["BLOCK"]))](
             z_w_con_c,
             w_concorr_c,
             ddt_w_adv[t],
-            p_diag_max_vcfl_dyn.view(torch.int64),
+            vcfl_max.view(torch.int64),
             w,
             z_w_concorr_me,
             z_v_grad_w,
@@ -637,6 +627,7 @@ def velocity_tendencies(
             ISTEP1=istep == 1,
             LVN_ONLY=lvn_only,
         )
+        p_diag_max_vcfl_dyn.copy_(vcfl_max)
     else:
         # Extra diffusion keeps the statement-by-statement torch form: it needs the clip mask at every level.
         if istep == 1:
