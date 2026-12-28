@@ -137,14 +137,15 @@ def row_in(path: pathlib.Path, key: RaceKey) -> StoredRace | None:
 
 
 def load(key: RaceKey, *, first: bool = False) -> Timing | None:
-    """The newest stored race of ``key`` across :func:`source_dbs`, or None; with ``first`` the oldest one, which is the
-    one an epoch keeps (:func:`store`). A race :func:`shared_db` lacks is copied there, so every judge of the site reads
+    """The newest stored race of ``key`` across :func:`source_dbs`, or None; with ``first`` the one an epoch keeps
+    (:func:`store`): :func:`shared_db`'s, which every node reads, else the oldest one. A race :func:`shared_db` lacks is copied there, so every judge of the site reads
     what any one DB holds."""
     rows = [(row, path) for path in source_dbs() if (row := row_in(path, key)) is not None]
     if not rows:
         return None
-    newest, source = (min if first else max)(rows, key=lambda found: found[0].ts_ms)
     shared = shared_db()
+    kept = [found for found in rows if first and found[1] == shared]
+    newest, source = kept[0] if kept else (min if first else max)(rows, key=lambda found: found[0].ts_ms)
     if shared is not None and source != shared:
         publish(shared, key, newest)
     try:
