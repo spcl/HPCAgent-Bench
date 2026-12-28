@@ -355,6 +355,42 @@ def test_another_timing_block_is_a_fresh_measurement_with_its_own_record(study: 
     ]
 
 
+def other_program(study_: Study, name: str) -> replay.WorkItem:
+    """The same source delivered by a setup that differs in its search alone, in the same timing block."""
+    return study_.work(item=dataclasses.replace(study_.item, settings={"agent.optimizer": name}))
+
+
+def test_a_timing_block_times_the_reference_once_for_every_program(study: Study) -> None:
+    replay.kept_memos.cache_clear()
+    works = [study.work(), other_program(study, "second"), study.work(timing_block="block-2")]
+    grades = [study.replay(work).grade_id for work in works]
+    epochs = [
+        study.query(f"SELECT baseline_epoch FROM grades WHERE id = {grade}")[0]["baseline_epoch"] for grade in grades
+    ]
+    timed = [
+        [
+            row["baseline_reps_ns"]
+            for row in study.query(f"SELECT * FROM grade_cells WHERE grade_id = {grade} ORDER BY cell")
+        ]
+        for grade in grades
+    ]
+
+    assert epochs == ["block-1", "block-1", "block-2"]
+    assert timed[0] == timed[1] and all(timed[0])
+    assert all(one != two for one, two in zip(timed[0], timed[2], strict=True))
+
+
+def test_a_replay_that_timed_the_reference_again_is_refused_and_names_the_earlier_grade(study: Study) -> None:
+    """The stored times of the block are gone, so this program divides by a measurement the earlier one did not."""
+    replay.kept_memos.cache_clear()
+    first = study.replay()
+    replay.kept_memos.cache_clear()
+    second = study.replay(other_program(study, "second"))
+
+    assert first.decision == "validated"
+    assert second.decision == "infra_fault" and f"grade {first.grade_id} " in second.reason
+
+
 def crash(*unused: object, **unused_too: object) -> None:
     raise RuntimeError("device lost")
 
