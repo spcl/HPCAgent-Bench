@@ -205,6 +205,18 @@ def test_an_input_is_dead_when_no_configuration_needs_it(folder: pathlib.Path, b
     assert [name for name, flags in audit.broken_rules(records).items() if "dead_input" in flags["fp64"]] == held
 
 
+# Reproducer (never remove): the audit scaled theta of amg_setup to 0.0625, past the 0.05 its work buffers hold, and the
+# reference crashed.
+def test_a_knob_changes_to_its_value_in_another_configuration(folder: pathlib.Path) -> None:
+    plant(folder, "assert K in (0.25, 0.5); out[:] = a + K * b", CONFIGURED.replace("[1, 0]", "[0.25, 0.5]"))
+    source = folder / "planted_numpy.py"
+    source.write_text(source.read_text().replace("def planted(a, b, out):", "def planted(a, b, out, K):"))
+    KERNELS.refresh()
+    record = audited(case_of())
+    assert record.status is Status.CLEAN, (record.findings, record.reason)
+    assert record.inputs["K"].moves
+
+
 def test_the_check_holds_a_partly_dead_answer_and_an_unfinished_case(
     folder: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
