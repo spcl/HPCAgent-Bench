@@ -275,7 +275,6 @@ def get_cuda_lib() -> ctypes.CDLL:
         ]
         getattr(lib, fn).restype = c_i32
 
-    _configure_structured_grid_signatures(lib)
     return lib
 
 
