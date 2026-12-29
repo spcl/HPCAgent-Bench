@@ -36,6 +36,7 @@ from hpcagent_bench.harness import (
     study_rows,
 )
 from hpcagent_bench.harness.envelope import Submission
+from hpcagent_bench.harness.grade_records import GradeMemos
 from hpcagent_bench.harness.grade_under_worklist import FINAL
 from hpcagent_bench.harness.optimizers import NoOpOptimizer
 from hpcagent_bench.harness.service_requests import from_config
@@ -451,6 +452,23 @@ def test_a_merge_refuses_a_node_that_timed_the_reference_again(study: Study, mon
     assert nodes.merge() == {"already there": 2}
 
 
+# Reproducer: the refused replay stayed in the way of its own repeat and of every later program of the block, for good.
+def test_a_refused_replay_is_graded_again_and_merges(study: Study, monkeypatch: pytest.MonkeyPatch) -> None:
+    kept, lost = GradeMemos(), GradeMemos()
+    nodes, other, third = Nodes(study, monkeypatch), other_program(study, "second"), other_program(study, "third")
+    monkeypatch.setattr(replay, "kept_memos", lambda unused: kept)
+    nodes.grade("a", [study.work()])
+    monkeypatch.setattr(replay, "kept_memos", lambda unused: lost)
+    nodes.grade("b", [other])
+    assert nodes.merge() == {"validated": 1, "infra_fault": 1}
+
+    monkeypatch.setattr(replay, "kept_memos", lambda unused: kept)
+    assert [row.decision for row in nodes.grade("c", [other, third])] == ["validated"] * 2
+    nodes.merge()
+    assert [row["decision"] for row in study.replays()] == ["validated"] * 3
+    assert set(nodes.merge()) == {"already there"}
+
+
 def test_a_replay_started_again_grades_nothing_twice_and_a_forgotten_merge_is_named(
     study: Study, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -490,6 +508,10 @@ def test_a_replay_in_another_mode_of_the_pytorch_reference_is_refused(study: Stu
         for grade, mode in ((first.grade_id, "torch-eager-gpu"), (second.grade_id, "torch-default-gpu")):
             conn.execute("UPDATE grades SET denominator = 'torch-fastest', baseline = ? WHERE id = ?", (mode, grade))
         reason = replay.other_reference(conn, second, second.grade_id)
+        conn.execute(
+            "UPDATE replays SET decision = 'infra_fault', reason = 'refused' WHERE grade_id = ?", (first.grade_id,)
+        )
+        assert replay.other_reference(conn, second, second.grade_id) == "", "a refused replay binds no other"
     assert "torch-default-gpu" in reason and f"grade {first.grade_id} " in reason and "torch-eager-gpu" in reason
 
 
