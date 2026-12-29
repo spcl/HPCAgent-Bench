@@ -1433,8 +1433,8 @@ wheels = [
 
 [[package]]
 name = "dace-extended"
-version = "1.2.0"
-source = { registry = "https://pypi.org/simple" }
+version = "2.0.0b4"
+source = { git = "https://github.com/spcl/dace?rev=b18cb287b9d14ab2686ea770785d0363b3bf19f2#b18cb287b9d14ab2686ea770785d0363b3bf19f2" }
 dependencies = [
     { name = "astunparse" },
     { name = "cmake" },
@@ -1453,10 +1453,6 @@ dependencies = [
     { name = "sympy" },
     { name = "typing-extensions" },
     { name = "z3-solver" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/42/56/259b37f42f3d3e5c6c569bd6b19538e7ccec1192669b23959d4d62eb3e5d/dace_extended-1.2.0.tar.gz", hash = "sha256:4f449b7ae251b823f7dc41bde1f159bd80b2a2f675c6ed85e8606862e9a8047f", size = 9849536, upload-time = "2026-12-26T07:39:50.813Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/12/f4/07e1d509001cc9306da316adecea46b0413681dfd663119aea6ffd8cd074/dace_extended-1.2.0-py3-none-any.whl", hash = "sha256:ead7ef0b2cd6d402f7daa01dbaef4c5603ed45dcfc03639dbad3f47a523fa7cf", size = 10807494, upload-time = "2026-12-26T07:39:42.769Z" },
 ]
 
 [[package]]
@@ -2519,7 +2515,7 @@ requires-dist = [
     { name = "cuda-tile", marker = "extra == 'nvgpu'" },
     { name = "cupy", marker = "platform_machine == 'x86_64' and extra == 'amdgpu'" },
     { name = "cupy-cuda13x", marker = "extra == 'nvgpu'" },
-    { name = "dace-extended", marker = "extra == 'dace-extended'", specifier = ">=1.2.0" },
+    { name = "dace-extended", marker = "extra == 'dace-extended'", git = "https://github.com/spcl/dace?rev=b18cb287b9d14ab2686ea770785d0363b3bf19f2" },
     { name = "dace-relayout", specifier = ">=0.7.0" },
     { name = "dace-relayout", extras = ["dace-extended"], marker = "extra == 'dace-extended'", specifier = ">=0.7.0" },
     { name = "datasets", specifier = ">=5.0" },

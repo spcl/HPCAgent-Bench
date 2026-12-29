@@ -221,6 +221,7 @@ members = ["agent", "adapters/hpcagent_bench"]
 
 [tool.uv.sources]
 hpcagent-agent = { workspace = true }
+dace-extended = { git = "https://github.com/spcl/dace", rev = "b18cb287b9d14ab2686ea770785d0363b3bf19f2" }
 torch = [
     { index = "pytorch-cpu", extra = "cpu" },
     # AMD builds no CPython 3.14 torch; a transitive torch there (accelerate's) takes PyPI's.
