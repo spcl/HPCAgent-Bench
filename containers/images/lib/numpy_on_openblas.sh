@@ -21,8 +21,12 @@ sync() {
     (cd "${workspace}" && uv sync --frozen --inexact --no-cache --python "${py}" \
         --only-group openblas-build ${sync_flags} "$@")
 }
+site="$("${py}" -c 'import sysconfig; print(sysconfig.get_paths()["platlib"])')"
+# The wheels go first: on a build's overlay filesystem uv's own uninstall can leave files of them behind (numpy.libs).
+rm -rf -- "${site:?}"/numpy "${site:?}"/numpy.libs "${site:?}"/numpy-*.dist-info \
+    "${site:?}"/scipy "${site:?}"/scipy.libs "${site:?}"/scipy-*.dist-info
 # numpy first: scipy's build imports the installed numpy, which one combined reinstall removes mid-build.
-sync --reinstall-package numpy --no-binary-package numpy \
+sync --no-install-package scipy --reinstall-package numpy --no-binary-package numpy \
     --config-settings-package numpy:setup-args=-Dblas=openblas --config-settings-package numpy:setup-args=-Dlapack=openblas
 # scipy without isolation builds against the just-installed numpy; keep numpy skipped so later syncs do not
 # restore wheels with bundled scipy-openblas.
@@ -30,7 +34,6 @@ sync --no-install-package numpy --reinstall-package scipy --no-binary-package sc
     --config-settings-package scipy:setup-args=-Dblas=openblas --config-settings-package scipy:setup-args=-Dlapack=openblas
 
 # Rewrite spack gcc's absolute DT_RPATH to DT_RUNPATH so LLVM OpenMP contexts can put their libs first.
-site="$("${py}" -c 'import sysconfig; print(sysconfig.get_paths()["platlib"])')"
 patchelf="$(command -v patchelf || echo "$(dirname "${py}")/patchelf")"
 find "${site}/numpy" "${site}/scipy" -name '*.so' | while read -r so; do
     if readelf -d "${so}" | grep -q '(RPATH)'; then
