@@ -1358,11 +1358,12 @@ GIVEN_UP_S = 36 * 60.0
 def timed_legs(
     legs: list[tuple[list[str], float]], ahead: list[float], launches: list[dict[str, str]]
 ) -> Callable[..., object]:
-    """:func:`service_spawner` whose n-th leg takes the seconds ``legs[n]`` names, and whose last takes 10 minutes."""
+    """:func:`service_spawner` whose n-th leg takes the seconds ``legs[n]`` names, and whose last takes 9 minutes: a minute
+    less than some tests leave on the clock, since the real time a loaded machine spends between the legs counts too."""
     spawn = service_spawner([leg[0] for leg in legs], launches)
 
     def timed(command: list[str], cwd: pathlib.Path, env: dict[str, str], stdout: TextIO, stderr: int) -> object:
-        seconds = legs[len(launches)][1] if len(launches) < len(legs) else 600.0
+        seconds = legs[len(launches)][1] if len(launches) < len(legs) else 540.0
         recorded = spawn(command, cwd, env, stdout, stderr)
         assert isinstance(recorded, capture.RecordedProcess)
         return TimedProcess(recorded.code, ahead, seconds)
