@@ -139,6 +139,8 @@
   the extra.
 - **dace-extended >= 1.2.1 and dace-relayout >= 0.7.0 are required.** hpcagent-bench 1.2.0 does not work with
   dace-extended 1.2.0 or newer, although its requirement allows it. Upgrade, or pin `dace-extended==1.1.13` there.
+- **numba >= 0.68 is required.** numpy 2.6.0 came out on 28 December and numba 0.68 needs an older one. Without the floor some
+  installs went back to numba 0.53, which does not build on Python 3.12.
 
 ### Refused keys and settings
 

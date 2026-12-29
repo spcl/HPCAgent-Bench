@@ -2553,7 +2553,7 @@ requires-dist = [
     { name = "mpi4py" },
     { name = "mypy", marker = "extra == 'dev'" },
     { name = "myst-parser", marker = "extra == 'docs'" },
-    { name = "numba" },
+    { name = "numba", specifier = ">=0.68" },
     { name = "numpy", specifier = ">=2.3.2" },
     { name = "openai", marker = "extra == 'dev'" },
     { name = "opt-einsum", specifier = ">=3.4" },
