@@ -79,6 +79,13 @@ DRIVER_LAYERS = tuple(
     )
 )
 
+#: What :func:`fresh` executes anew before a module. ``make_problems`` fills the ``problem_file`` model with a class of
+#: ``http_json``: once that was reloaded, both have to bind the same copy of the class.
+LAYERS: dict[str, tuple[str, ...]] = {
+    WHERE["agent_driver"]: DRIVER_LAYERS,
+    WHERE["make_problems"]: ("hpcagent_bench.problem_file",),
+}
+
 #: Modules :func:`fresh` executed under a test's environment, which :func:`restore_freshened` executes again.
 FRESHENED: list[str] = []
 
@@ -87,7 +94,7 @@ def fresh(name: str) -> ModuleType:
     """``name`` (a dotted module, or a bare name from :data:`WHERE`) executed anew under the current environment.
     Reloaded in place when already imported, so a sibling holding it sees the new state."""
     dotted = WHERE.get(name, name)
-    layers = DRIVER_LAYERS if dotted == WHERE["agent_driver"] else ()
+    layers = LAYERS.get(dotted, ())
     module = None
     for each in (*layers, dotted):
         if each not in FRESHENED:
