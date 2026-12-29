@@ -282,6 +282,28 @@ def test_only_a_package_the_image_installs_moves_its_fingerprint_with_the_lock(
         before = moved
 
 
+@pytest.mark.parametrize("image", ["judge-agent-amd", "judge-agent-cpu", "judge-agent-cuda"])
+def test_the_bench_trees_key_the_layer_that_writes_the_openmp_catalog(image: str) -> None:
+    # Reproducer (never remove): the AMD recipe had no HB_SRC_TREE, so a build resumed from the layer cache could keep
+    # the OpenMP catalog of an older hpcagent_bench (judge-agent-amd, 1.2.1 image runbook).
+    dockerfile = (CE / image / "Dockerfile").read_text(encoding="utf-8")
+    assert "\nARG HB_SRC_TREE=\nRUN --mount=type=bind,source=hpcagent_bench," in dockerfile
+    done = bash(
+        f'IMAGE_DIR="{CE / image}"; BUILD_ARGS=(); declare -A TARGET_ROLE=(); source "$IMAGE_DIR/image.sh"; '
+        'ce_lock_keys() { IMAGE_PYTHON_LOCK=lock; }; ce_image_args >/dev/null; printf "%s\\n" "${BUILD_ARGS[@]}"',
+        ROOT,
+        {"LIBFABRIC_COMMIT": "0" * 40},
+    )
+    assert done.returncode == 0, done.stderr
+    trees = subprocess.run(
+        ["git", "-C", str(ROOT), "rev-parse", "HEAD:hpcagent_bench", "HEAD:agent/hpcagent_agent"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.split()
+    assert f"HB_SRC_TREE={':'.join(trees)}" in done.stdout.splitlines()
+
+
 @pytest.mark.parametrize(
     ("mode", "registry_label", "role", "want_rc"),
     [
