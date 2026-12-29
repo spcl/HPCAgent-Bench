@@ -282,6 +282,17 @@ def test_only_a_package_the_image_installs_moves_its_fingerprint_with_the_lock(
         before = moved
 
 
+def test_the_lock_digest_needs_no_uv_cache(tmp_path: pathlib.Path) -> None:
+    # Reproducer (never remove): ~/.cache/uv was a link into a cleaned scratch, uv export failed and the GH200 build
+    # stopped after 16 s (ce_lock_digest, Daint job 5725356).
+    (tmp_path / ".cache").mkdir()
+    (tmp_path / ".cache" / "uv").symlink_to(tmp_path / "cleaned" / "uv")
+    uv = pathlib.Path(str(shutil.which("uv"))).parent
+    done = bash("ce_lock_digest --only-group image-python", ROOT, {"HOME": str(tmp_path), "PATH": f"{uv}:{SHELL_PATH}"})
+    assert done.returncode == 0, done.stderr
+    assert re.fullmatch(r"[0-9a-f]{16}", done.stdout.strip())
+
+
 @pytest.mark.parametrize("image", ["judge-agent-amd", "judge-agent-cpu", "judge-agent-cuda"])
 def test_the_bench_trees_key_the_layer_that_writes_the_openmp_catalog(image: str) -> None:
     # Reproducer (never remove): the AMD recipe had no HB_SRC_TREE, so a build resumed from the layer cache could keep
