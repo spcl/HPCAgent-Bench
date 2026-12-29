@@ -133,6 +133,28 @@ def test_where_the_bytes_come_from_and_how_fast_they_build_do_not_move_the_finge
     assert fingerprint(repo, "agent", *left) == fingerprint(repo, "agent", *right)
 
 
+def test_the_locale_of_the_submitting_shell_does_not_move_the_fingerprint(repo: pathlib.Path) -> None:
+    # Reproducer (never remove): under en_US.UTF-8 on Beverin GNU sort put ROCM_ARCH_CSV before ROCM_ARCH, so the AMD
+    # label never equalled the one CI computes (ce_build_fingerprint, commit d704b78c15).
+    stubs = repo / "bin"
+    stubs.mkdir()
+    # Stands for GNU sort: byte order under LC_ALL=C, another order under any other locale.
+    (stubs / "sort").write_text(
+        '#!/bin/sh\n[ "$LC_ALL" = C ] && exec /usr/bin/sort "$@"\nexec /usr/bin/sort -r "$@"\n', encoding="ascii"
+    )
+    (stubs / "sort").chmod(0o755)
+    snippet = (
+        'ce_build_fingerprint "$(dirname "$1")/Dockerfile" agent '
+        "--build-arg ROCM_ARCH=gfx90a --build-arg ROCM_ARCH_CSV=gfx90a"
+    )
+    labels = []
+    for locale in ("C", "en_US.UTF-8"):
+        done = bash(snippet, repo, {"PATH": f"{stubs}:{SHELL_PATH}", "LC_ALL": locale})
+        assert done.returncode == 0, done.stderr
+        labels.append(done.stdout.strip())
+    assert labels[0] == labels[1]
+
+
 def test_a_committed_edit_to_a_copied_file_moves_only_the_stages_that_copy_it(repo: pathlib.Path) -> None:
     """The judge stage copies pkg/; the agent stage does not, so its pull must survive a pkg/ edit."""
     before = {t: fingerprint(repo, t) for t in ("agent", "judge")}

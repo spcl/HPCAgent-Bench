@@ -392,7 +392,7 @@ ce_build_fingerprint() {
             [[ "${prev}" != --build-arg || "${arg}" == BASE_IMAGE=* || "${arg}" == BASE_IMAGE_REF=* \
                 || "${arg}" == SPACK_BUILD_JOBS=* ]] || printf '%s\n' "${arg}"
             prev="${arg}"
-        done | sort
+        done | LC_ALL=C sort
         (( ${#srcs[@]} == 0 )) || git -C "${context}" ls-files -s -- "${srcs[@]}"
     } | sha256sum | cut -d' ' -f1
 }
