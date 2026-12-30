@@ -129,7 +129,7 @@ hpcagent-bench-install-apptainer = "hpcagent_bench.containers:install_apptainer_
 # dev tools. Harbor is its own group below because rich>=14.1 conflicts with judge-proxy.
 [project.optional-dependencies]
 # DaCe extended, which every verb needs (dace_guard.py). An extra, so that a package beside the bench can choose its DaCe.
-dace-extended = ["dace-extended>=1.2.1", "dace-relayout[dace-extended]>=0.8.0"]
+dace-extended = ["dace-extended>=1.2.1.post1", "dace-relayout[dace-extended]>=0.8.0"]
 # The framework sets differ in torch and jax, triton and cupy; [tool.uv.sources] picks each one's wheel index.
 # cpu: PyTorch's CPU index, jax's CPU jaxlib, triton for its CPU interpreter.
 cpu = ["hpcagent_bench[dace-extended,dev]", "torch", "jax", "triton"]

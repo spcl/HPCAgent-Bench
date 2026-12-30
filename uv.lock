@@ -1433,7 +1433,7 @@ wheels = [
 
 [[package]]
 name = "dace-extended"
-version = "1.2.1"
+version = "1.2.1.post1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "astunparse" },
@@ -1454,9 +1454,9 @@ dependencies = [
     { name = "typing-extensions" },
     { name = "z3-solver" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/c3/63/58cd22973dfbbc179a3b1f8e32746ba84ba37db7f845568955483be11ee4/dace_extended-1.2.1.tar.gz", hash = "sha256:bdc930980f85316c87248cbd833accf0c2de8cfc3798a410c9f095d25b616950", size = 9907446, upload-time = "2026-12-30T08:55:42.073Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/b5/b8/9e2bb2e829ba73ff389882dc1c30d0204b0f03424d693a4ba4b5b4f426ae/dace_extended-1.2.1.post1.tar.gz", hash = "sha256:5d4f377ac292dd0ea694782123a2caf6e3ec271e37acd28eb421d009050c4d44", size = 9909329, upload-time = "2026-12-30T18:05:19.47Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/79/df/efc4050a035a02a3bab60bce007bfcda7b7993804baee56ad3f911fe2329/dace_extended-1.2.1-py3-none-any.whl", hash = "sha256:714b2f27e5621c575820ccb7db5510b03983776b7d659ee718ff7bb875509cfd", size = 10875959, upload-time = "2026-12-30T08:55:38.096Z" },
+    { url = "https://files.pythonhosted.org/packages/36/d3/cc6cdc1a1c7517e8a5db4872c16543bfc17320de901e4cc3b48985119dc5/dace_extended-1.2.1.post1-py3-none-any.whl", hash = "sha256:1c3003856247ba14d7ace5b06461e117518e5a3f5d411fd4427b91d995340220", size = 10876044, upload-time = "2026-12-30T18:05:16.899Z" },
 ]
 
 [[package]]
@@ -2519,7 +2519,7 @@ requires-dist = [
     { name = "cuda-tile", marker = "extra == 'nvgpu'" },
     { name = "cupy", marker = "platform_machine == 'x86_64' and extra == 'amdgpu'" },
     { name = "cupy-cuda13x", marker = "extra == 'nvgpu'" },
-    { name = "dace-extended", marker = "extra == 'dace-extended'", specifier = ">=1.2.1" },
+    { name = "dace-extended", marker = "extra == 'dace-extended'", specifier = ">=1.2.1.post1" },
     { name = "dace-relayout", specifier = ">=0.8.0" },
     { name = "dace-relayout", extras = ["dace-extended"], marker = "extra == 'dace-extended'", specifier = ">=0.8.0" },
     { name = "datasets", specifier = ">=5.0" },
