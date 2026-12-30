@@ -108,8 +108,8 @@ offers `requests.startup.load`, name a library of its catalog there. The header-
 
 | link | header | what it is |
 |---|---|---|
-| `-lhipblas` / `-lrocblas` | `hipblas.h` / `rocblas.h` | dense BLAS levels 1-3 |
-| `-lrocsparse` | `rocsparse.h` | sparse BLAS |
+| `-lhipblas` / `-lrocblas` | `hipblas/hipblas.h` / `rocblas/rocblas.h` | dense BLAS levels 1-3 |
+| `-lrocsparse` | `rocsparse/rocsparse.h` | sparse BLAS |
 | `-lrocsolver` | `rocsolver/rocsolver.h` | dense factorizations and solvers |
 | `-lrocfft` | `rocfft/rocfft.h` | fast Fourier transforms |
 | `-lhiptensor` | `hiptensor/hiptensor.hpp` | tensor primitives on the CDNA matrix cores |
