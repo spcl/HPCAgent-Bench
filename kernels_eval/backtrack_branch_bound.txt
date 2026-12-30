@@ -1,2 +1,1 @@
 subset_sum
-nqueens
