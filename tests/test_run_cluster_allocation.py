@@ -1,11 +1,10 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""run_cluster.sh's node-sum check and its COLOCATE mode (three roles on one node). run_cluster.sh runs from a temp
-copy against stub ``scontrol``, ``srun``, ``lscpu`` and ``lfs``, and a host python that only notes a preparation."""
+"""run_cluster.sh refuses an allocation that is not the sum of its roles' nodes. It runs from a temp copy against stub
+``scontrol``, ``srun``, ``lscpu`` and ``lfs``, and a host python that only notes a preparation."""
 
 import os
 import pathlib
-import re
 import shutil
 import subprocess
 import sys
@@ -35,8 +34,6 @@ done
 def clean_env(root: pathlib.Path, **knobs: str) -> dict[str, str]:
     """The caller's environment without Slurm variables or role knobs, stubs first on PATH."""
     drop = (
-        "COLOCATE",
-        "DRY_RUN",
         "GRADE_CPUS",
         "CONTAINER_RUNTIME",
         "CONTAINER_MOUNTS",
@@ -93,7 +90,7 @@ def cluster_tree(root: pathlib.Path, nodes: dict[str, str]) -> pathlib.Path:
     return env_file
 
 
-def run_cluster(root: pathlib.Path, env_file: pathlib.Path, **knobs: str) -> subprocess.CompletedProcess[str]:
+def run_cluster(root: pathlib.Path, env_file: pathlib.Path) -> subprocess.CompletedProcess[str]:
     """The copied run_cluster.sh as the batch step of a one-node job on nid000001."""
     env = clean_env(
         root,
@@ -106,7 +103,6 @@ def run_cluster(root: pathlib.Path, env_file: pathlib.Path, **knobs: str) -> sub
         JIT_CACHE_ROOT=str(root / "jit"),
         HPCAGENT_BENCH_GENERATED_CACHE_HOST=str(root / "generated"),
         HPCAGENT_BENCH_HOST_PYTHON=str(root / "bin" / "host-python"),
-        **knobs,
     )
     return subprocess.run(
         ["bash", str(root / "hpcagent_bench" / "cluster" / "run_cluster.sh")],
@@ -118,58 +114,11 @@ def run_cluster(root: pathlib.Path, env_file: pathlib.Path, **knobs: str) -> sub
     )
 
 
-def test_run_cluster_without_colocate_still_requires_the_role_node_sum(tmp_path: pathlib.Path) -> None:
-    """COLOCATE unset keeps the role-node-sum contract: a 1-node allocation for a 1+2+2 setup is refused after
-    preparation and before any step, even with DRY_RUN=1 set."""
+def test_an_allocation_that_is_not_the_roles_node_sum_is_refused(tmp_path: pathlib.Path) -> None:
+    """A 1-node allocation for a 1+2+2 setup is refused before anything is prepared."""
     env_file = cluster_tree(tmp_path, {"INFERENCE_NODES": "1", "AGENT_NODES": "2", "JUDGE_NODES": "2"})
-    result = run_cluster(tmp_path, env_file, DRY_RUN="1")
+    result = run_cluster(tmp_path, env_file)
     assert result.returncode == 2, result.stderr
     assert "allocation has 1 nodes; roles require 5" in result.stderr
-    assert (tmp_path / "prepare-called").exists()
-    assert not (tmp_path / "srun-called").exists()
-    assert "DRY_RUN" not in result.stdout
-
-
-def mask_bits(mask: str) -> set[int]:
-    """CPU ids set in a hex mask_cpu value."""
-    value = int(mask, 16)
-    return {bit for bit in range(value.bit_length()) if value >> bit & 1}
-
-
-def test_colocate_runs_three_overlapping_steps_on_one_node_with_disjoint_cpus(tmp_path: pathlib.Path) -> None:
-    """COLOCATE=1 DRY_RUN=1 on a 1-node allocation: all three roles name that node, overlap instead of --exclusive,
-    take --mem=0, and are bound to disjoint CPUs."""
-    env_file = cluster_tree(tmp_path, {"INFERENCE_NODES": "1", "AGENT_NODES": "0", "JUDGE_NODES": "0", "COLOCATE": "1"})
-    result = run_cluster(tmp_path, env_file, DRY_RUN="1")
-    assert result.returncode == 0, result.stderr
     assert not (tmp_path / "prepare-called").exists()
     assert not (tmp_path / "srun-called").exists()
-    assert "judges:     nid000001 (http://nid000001:7800)" in result.stdout
-    # Every role launches through srun --environment. What the role runs in its container ends the line.
-    entries = {
-        "hpcagent_agent.node": "agent",
-        "hpcagent_bench.launch.roles.judge": "judge",
-        f"{tmp_path}/runs/1/plan/inference.json": "inference",
-    }
-    launched = [line for line in result.stdout.splitlines() if line.startswith("DRY_RUN: srun ")]
-    lines = {entries[line.rsplit(" ", 1)[-1]]: line for line in launched}
-    assert sorted(lines) == sorted(entries.values())
-    assert all(" --environment=" in line for line in lines.values())
-    masks = {}
-    for role, line in lines.items():
-        assert "--nodelist=nid000001" in line, line
-        assert "--overlap" in line, line
-        assert "--mem=0" in line, line
-        assert "--exclusive" not in line, line
-        # A service rank failing ends its step; an agent node's exit status must not end the others.
-        kill = "--kill-on-bad-exit=0" if role == "agent" else "--kill-on-bad-exit=1"
-        assert kill in line.split(), line
-        found = re.search(r"--cpu-bind=mask_cpu:(0x[0-9a-f]+)", line)
-        assert found, line
-        masks[role] = mask_bits(found.group(1))
-    # One thread per core, never an SMT sibling (CPUs 96-191), and each step asks for exactly the cores it is bound to.
-    assert masks["judge"] == set(range(72, 96))
-    assert masks["agent"] == set(range(48, 56))
-    assert masks["inference"] == set(range(96)) - masks["judge"] - masks["agent"]
-    for role, line in lines.items():
-        assert f"--cpus-per-task={len(masks[role])} " in line + " ", line

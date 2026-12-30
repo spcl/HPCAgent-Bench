@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """``python -m hpcagent_bench.launch <command>``.
 
-    plan-roles --run RUN_DIR/run.json               RUN_DIR/plan: the role steps' run file and the engine plan
+    plan-roles --run RUN_DIR/run.json --env-file E  what the role steps read: RUN_DIR/plan and AGENT_LAUNCH_DIR
     role-entry <inference|judge|agent> --run-dir D  the NUL-terminated argv a role's step runs in its container
     container wrap ...                              the srun options and prefix of a role's container step
     helper <grade-under|baseline|optimizer|prepare|pack> ...   the batch body of cluster/<name>.sbatch
@@ -73,9 +73,6 @@ def add_container_parser(parser: argparse.ArgumentParser) -> None:
     verbs.add_parser("step-cores", help="print the physical cores of a whole-node step")
     shape = verbs.add_parser("node-shape", help="print this node's physical cores, one NUMA domain's, and its slots")
     shape.add_argument("--gpus", type=int, required=True, help="GPUs of the node: at most one grading slot each")
-    mask = verbs.add_parser("colocate-mask", help="print the srun mask_cpu of one role on a colocated node")
-    mask.add_argument("role", choices=[role.value for role in model.Role])
-    mask.add_argument("--grade-cpus", type=int, required=True)
     verbs.add_parser("plugin-dirs", help="print the plugins' container folders (HPCAGENT_BENCH_PLUGIN_DIRS)")
     gang = verbs.add_parser("gang-check", help="refuse an MPI gang under a runtime that cannot run one")
     gang.add_argument("--runtime", required=True)
@@ -84,7 +81,10 @@ def add_container_parser(parser: argparse.ArgumentParser) -> None:
 def add_role_parsers(commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
     roles = commands.add_parser("plan-roles", help="stage what a job's role steps read, from the exported job facts")
     roles.add_argument("--run", type=pathlib.Path, required=True, help="the job's frozen run file")
-    roles.add_argument("--engine-only", action="store_true", help="a serving job: the engine plan alone")
+    roles.add_argument("--problems", type=pathlib.Path, help="the setup's problems file")
+    job = roles.add_mutually_exclusive_group(required=True)
+    job.add_argument("--env-file", type=pathlib.Path, help="the setup's staged env")
+    job.add_argument("--engine-only", action="store_true", help="a serving job: the engine plan alone")
     roles.add_argument("--auth-config", type=pathlib.Path, help="with --engine-only: SGLang's config with the key")
     entry = commands.add_parser("role-entry", help="NUL-terminated argv of one role's step inside its container")
     entry.add_argument("role", choices=[role.value for role in model.Role])
@@ -122,8 +122,6 @@ def run_container(args: argparse.Namespace) -> int:
     elif args.verb == "node-shape":
         cpus = topology.read()
         print(topology.physical_cores(cpus), topology.cores_per_domain(cpus), topology.judge_slots(cpus, args.gpus))
-    elif args.verb == "colocate-mask":
-        print(topology.colocate_mask(topology.read(), model.Role(args.role), args.grade_cpus))
     elif args.verb == "plugin-dirs":
         print(container.plugin_dirs(launch))
     elif args.verb == "gang-check":
@@ -156,7 +154,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             if args.engine_only:
                 stage.stage_engine(args.run, os.environ, args.auth_config)
             else:
-                stage.plan_roles(args.run, os.environ)
+                stage.stage_agent_launch(stage.plan_roles(args.run, os.environ), args.env_file, args.problems)
         except (stage.StageError, engine.EngineError, ValueError) as exc:  # ValueError: a fact or key is refused
             print(f"plan-roles: {exc}", file=sys.stderr)
             return 2

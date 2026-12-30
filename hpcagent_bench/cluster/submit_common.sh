@@ -549,14 +549,14 @@ submit_pack_job() {
 # WAVE_SETUPS, WAVE_WALLTIMES), writing FUSED_INSTANCES and setting FUSED_NODE_COUNT, FUSED_TIME,
 # FUSED_ROOTS. Runs before prepare/golden jobs so an unfit plan refuses early.
 plan_fused() {
-    local max="$1" index env setup nodes code words root hours plan key value
+    local max="$1" index env setup hours plan key value
     local live="${HPCAGENT_BENCH_REPO:?the checkout to submit from}" dir rows=""
     mkdir -p -- "${PWD}/.rendered"
     # Two submits in the same second must not write one another's instances file.
     dir="$(mktemp -d "${PWD}/.rendered/fused-${EXPERIMENT:-run}-XXXXXX")" || return 2
     FUSED_INSTANCES="${dir}/instances" FUSED_ROOTS=() FUSED_CODE=""
     for index in "${!WAVE_ENVS[@]}"; do
-        env="${WAVE_ENVS[index]}" setup="${WAVE_SETUPS[index]}" words=""
+        env="${WAVE_ENVS[index]}" setup="${WAVE_SETUPS[index]}"
         stage_setup_snapshot "${env}" "${setup}" || return 2
         if [[ -n "${STAGED_CODE}" ]]; then
             # Every line runs the same frozen tree: the last line's tree must not silently choose the launcher's.
@@ -564,11 +564,10 @@ plan_fused() {
                 echo "plan_fused: setups ${setup} and an earlier line have different code trees (${STAGED_CODE}, ${FUSED_CODE})" >&2
                 return 2
             fi
-            words="HPCAGENT_BENCH_HOST_PYTHON=${STAGED_CODE}/.venv/bin/python"
             FUSED_CODE="${STAGED_CODE}"
         fi
         [[ " ${FUSED_ROOTS[*]} " == *" ${STAGED_ROOT} "* ]] || FUSED_ROOTS+=("${STAGED_ROOT}")
-        rows+="${setup}"$'\t'"${STAGED_NODES}"$'\t'"${WAVE_WALLTIMES[index]}"$'\t'"${STAGED_CODE:-${live}}"$'\t'"${words}"$'\t'"$(realpath -- "${STAGED_ENV}")"$'\n'
+        rows+="${setup}"$'\t'"${STAGED_NODES}"$'\t'"${WAVE_WALLTIMES[index]}"$'\t'"${STAGED_CODE:-${live}}"$'\t'"$(realpath -- "${STAGED_ENV}")"$'\n'
     done
     hours=$(job_options --print max_time_hours) || return 2
     plan=$(printf '%s' "${rows}" | "${HPCAGENT_BENCH_HOST_PYTHON}" -m hpcagent_bench.cluster.fused_plan \
@@ -596,16 +595,10 @@ submit_fused() {
         return 0
     fi
     submit_options || return 2
-    # The data roots stay on the live checkout (pin_live_data_roots); each line names its own tree and interpreter.
-    local launcher="${CLUSTER_DIR}/launch_fused.sbatch"
-    if [[ -n "${FUSED_CODE}" ]]; then launcher="${FUSED_CODE}/hpcagent_bench/cluster/launch_fused.sbatch"; fi
-    # The launcher is `python -m hpcagent_bench.launch fused`: a frozen tree runs its own venv's.
-    local python="${HPCAGENT_BENCH_HOST_PYTHON}"
-    [[ -z "${FUSED_CODE}" ]] || python="${FUSED_CODE}/.venv/bin/python"
     SUBMIT_CODE_TREE="${FUSED_CODE}"
     SUBMIT_LOG_DIR="${FUSED_INSTANCES%/*}/logs"
     SUBMIT_NOTE=" (${FUSED_NODE_COUNT} nodes, ${FUSED_TIME}) lines ${FUSED_INSTANCES}"
-    HPCAGENT_BENCH_HOST_PYTHON="${python}" submit_slurm_job "fused-${EXPERIMENT:-run}" "fused job" launcher "${launcher}" "${FUSED_TIME}" \
+    submit_slurm_job "fused-${EXPERIMENT:-run}" "fused job" launcher "${CLUSTER_DIR}/launch_fused.sbatch" "${FUSED_TIME}" \
         "${dependency}" "${begin}" "${FUSED_NODE_COUNT}" "${FUSED_INSTANCES}" || return 2
     submit_pack_job "${SUBMITTED_JOB_ID}" --job "${SUBMITTED_JOB_ID}" "${FUSED_ROOTS[@]}" || return 2
 }
@@ -638,12 +631,11 @@ plan_setup_waves() {
     plan_waves "$1" "${WAVE_COUNTS[@]}"
 }
 
-# submit_waves <max-nodes> <dep-ids> <begin> [prep-ids] -- submit every staged setup in plan_setup_waves'
-# waves; each wave depends afterany on the previous wave and on <prep-ids>, so at most <max-nodes> nodes run or
+# submit_waves <max-nodes> <dep-ids> <begin> [prep-ids] -- submit every staged setup in the waves plan_setup_waves
+# set; each wave depends afterany on the previous wave and on <prep-ids>, so at most <max-nodes> nodes run or
 # wait at once and a failed prepare still leaves its kernels owed.
 submit_waves() {
     local max="$1" dep_ids="$2" begin="$3" prep_ids="${4:-}" index wave last total after
-    plan_setup_waves "${max}" || return 2
     local -a counts=("${WAVE_COUNTS[@]}") previous=()
     last=${WAVE_NUMBERS[${#WAVE_NUMBERS[@]} - 1]:-0}
     for (( wave = 1; wave <= last; wave++ )); do

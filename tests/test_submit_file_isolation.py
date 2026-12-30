@@ -394,55 +394,15 @@ def test_plan_fused_refuses_setups_from_different_code_trees(tmp_path: pathlib.P
     assert "different code trees" in result.stderr
 
 
-def mode_region() -> str:
-    """submit.sh's mode resolution and pool refusal, lifted for a probe that does not stage any setups."""
+@pytest.mark.parametrize(("source", "status"), [("pool", 2), ("node", 0)])
+def test_submit_refuses_a_pool_setup(tmp_path: pathlib.Path, source: str, status: int) -> None:
     text = (CLUSTER_DIR / "submit.sh").read_text()
-    return text.split("# scheduler.launch is the one mode boundary", 1)[1].split("# Only allocation mode plans", 1)[0]
-
-
-def run_mode_region(
-    tmp_path: pathlib.Path, mode: str, envs: list[pathlib.Path], setup: str = "a"
-) -> subprocess.CompletedProcess[str]:
-    first = envs[0] if envs else tmp_path / "none.env"
-    probe = tmp_path / "mode-probe.sh"
-    probe.write_text(
-        "set -eu\n"
-        f". {CLUSTER_DIR / 'env_layers.sh'}\n"
-        f"LAUNCH={mode}\nJOINT_NAME=''\nWAVE_ENVS=({' '.join(str(path) for path in envs)})\n"
-        f"WAVE_SETUPS=({setup})\nWAVE_WALLTIMES=(01:00:00)\nPARTED=()\n"
-        f"total_nodes=1\nHPCAGENT_BENCH_HOST_PYTHON={sys.executable}\n"
-        f"# scheduler.launch is the one mode boundary{mode_region()}"
-    )
-    del first
-    return subprocess.run(
-        [BASH, str(probe)],
-        env={"PATH": "/usr/bin:/bin", "HPCAGENT_BENCH_EXPERIMENTS_DIR": str(tmp_path)},
-        cwd=tmp_path,
-        capture_output=True,
-        text=True,
-        timeout=30,
-        check=False,
-    )
-
-
-def test_the_mode_region_refuses_an_unknown_mode_a_bad_joint_name_and_a_pool(tmp_path: pathlib.Path) -> None:
-    bad_mode = run_mode_region(tmp_path, "both", [])
-    assert bad_mode.returncode == 2 and "LAUNCH=both" in bad_mode.stderr
-    probe = tmp_path / "joint-probe.sh"
-    probe.write_text(
-        "set -eu\n"
-        f". {CLUSTER_DIR / 'env_layers.sh'}\n"
-        f"LAUNCH=joint\nJOINT_NAME='../evil'\nWAVE_ENVS=()\nWAVE_SETUPS=()\nWAVE_WALLTIMES=()\nPARTED=()\n"
-        f"# scheduler.launch is the one mode boundary{mode_region()}"
-    )
-    bad_name = subprocess.run([BASH, str(probe)], cwd=tmp_path, capture_output=True, text=True, check=False)
-    assert bad_name.returncode == 2 and "JOINT_NAME=../evil" in bad_name.stderr
+    refusal = text.split("# A pool setup has no @serve template", 1)[1].split("\ndone\n", 1)[0] + "\ndone\n"
     env = tmp_path / ".env.pool"
-    env.write_text("INFERENCE_SOURCE=pool\nINFERENCE_POOL_DIR=/runs/pool/qwen\n")
-    pooled = run_mode_region(tmp_path, "allocation", [env], setup="pool-setup")
-    assert pooled.returncode == 2, pooled.stderr
-    assert "/runs/pool/qwen" in pooled.stderr and "launch_fused.sbatch" in pooled.stderr
-    assert run_mode_region(tmp_path, "waves", []).returncode == 0
+    env.write_text(f"INFERENCE_SOURCE={source}\nINFERENCE_POOL_DIR=/runs/pool/qwen\n")
+    done = run_common(tmp_path, f"WAVE_ENVS=({env}) WAVE_SETUPS=(pool-setup)\n#{refusal}", {})
+    assert done.returncode == status, done.stderr
+    assert ("pool-setup serves from pool /runs/pool/qwen" in done.stderr) is (status == 2)
 
 
 def joint_setups(tmp_path: pathlib.Path, *setups: tuple[str, str]) -> list[str]:

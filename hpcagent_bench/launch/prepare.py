@@ -176,13 +176,14 @@ def split_fused(setup: Setup, env_file: pathlib.Path, setups_file: pathlib.Path)
     if not setups_file.is_file() or not setups_file.stat().st_size:
         raise PrepareError(f"no setups file at {setups_file}")
     folder = pathlib.Path(staged_name(setup.env, "RUN_DIR")) / "setups"
-    fused_split.split(env_file, setup.problems, setups_file, folder)
+    keys_of = fused_split.split(env_file, setup.problems, setups_file, folder)
     # An overlay may name a key of the job's configuration (${HPCAGENT_BENCH_CPF_CACHE}).
     tree = run_file.resolved_tree(setup.run)
     keys = {config.env_name(key): run_config.shell_text(run_config.key_value(tree, key)) for key in config.FIELDS}
-    split = sorted(folder.glob("*.env"))
-    for path in split:
-        owned = path.with_suffix(".keys").read_text(encoding="utf-8").split()
+    split = []
+    for setup_name, owned in sorted(keys_of.items()):
+        path = folder / f"{setup_name}.env"
+        split.append(path)
         # A value of the job must not stand in for a key the setup owns.
         base = {name: value for name, value in {**setup.env, **keys}.items() if name not in owned}
         values = sourced(path, base)

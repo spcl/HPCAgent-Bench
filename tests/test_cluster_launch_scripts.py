@@ -547,13 +547,12 @@ def test_serve_only_refuses_a_replica_stride_the_stager_would_refuse(replicas: s
     assert "INFERENCE_REPLICAS" in done.stderr, done.stderr
 
 
-@pytest.mark.parametrize("script", ["services.sbatch", "run_cluster.sh"])
-def test_role_keys_are_required_not_defaulted_in_the_shell(script: str) -> None:
+def test_role_keys_are_required_not_defaulted_in_the_shell() -> None:
     """env_spec/protocol.yaml is the only default source: a staged env missing a role key must stop the
     job instead of silently allocating 2/1/1 nodes."""
-    text = (CLUSTER / script).read_text()
+    text = (CLUSTER / "run_cluster.sh").read_text()
     for key in ("INFERENCE_NODES", "AGENT_NODES", "JUDGE_NODES"):
-        assert f'{key}="${{{key}:?' in text, f"{script} no longer requires {key}"
+        assert f'{key}="${{{key}:?' in text, f"run_cluster.sh no longer requires {key}"
 
 
 #: A registered inference EDF as install_edfs.sh renders it: the forced fabric plugin and both comm hooks on.
@@ -758,7 +757,7 @@ def test_the_agents_step_is_never_taken_for_the_batch_step() -> None:
 
 
 def test_staging_counts_a_repeated_key_as_the_job_sourcing_the_env_does(tmp_path: pathlib.Path) -> None:
-    """services.sbatch sources the env, so the LAST assignment of a key is the job's: a staged node count read from
+    """run_cluster.sh sources the env, so the LAST assignment of a key is the job's: a staged node count read from
     an earlier one would allocate a job that refuses to start."""
     staged = tmp_path / ".env.some-setup"
     staged.write_text("INFERENCE_NODES=2\nAGENT_NODES=3\nAGENTS_PER_NODE=40\nJUDGE_NODES=1\nAGENT_NODES=1\n")

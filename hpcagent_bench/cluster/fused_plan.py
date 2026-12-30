@@ -5,9 +5,8 @@
     fused_plan.py <instances> --min-left S --start-margin S --poll S --release-grace S --reassign 0|1
         --inbox DIR [--max-nodes N] [--max-hours H] < lines
 
-Each tab-separated stdin line is ``<name> <nodes> <walltime> <checkout> <words> <env file>``: a setup and
-the KEY=VALUE words its run gets. Writes one launcher line per setup with ``FUSED_LINE_MIN_LEFT`` set to its walltime; computes nodes
-(all lines side by side, at most ``--max-nodes``) and greedy makespan, printing ``nodes=<N>`` and
+Each tab-separated stdin line is ``<name> <nodes> <walltime> <checkout> <env file>``: a setup. Writes one
+launcher line per setup with ``FUSED_LINE_MIN_LEFT`` set to its walltime; computes nodes (all lines side by side, at most ``--max-nodes``) and greedy makespan, printing ``nodes=<N>`` and
 ``time=<HH:MM:SS>``. The time is the makespan plus ``--start-margin``: the launcher measures each start floor against the time left, which its own
 startup and polls have already eaten into. Writes the launcher's settings as ``fused.json`` beside ``<instances>``.
 Refuses a setup wider than the allocation, a time past ``--max-hours``, or a line that the launcher would drop for
@@ -45,7 +44,6 @@ class Line(BaseModel):
     nodes: PositiveInt
     seconds: PositiveInt
     checkout: pathlib.Path
-    words: tuple[str, ...]
     env: pathlib.Path
 
     @field_validator("name")
@@ -63,8 +61,8 @@ class Line(BaseModel):
 
     def text(self) -> str:
         """The instances-file line, with its start floor first."""
-        words = (f"FUSED_LINE_MIN_LEFT={self.seconds}", f"KIND={LineKind.SETUP.value}", *self.words)
-        return f"{self.name} {self.nodes} {self.checkout} {' '.join(words)} {self.env}\n"
+        words = f"FUSED_LINE_MIN_LEFT={self.seconds} KIND={LineKind.SETUP.value}"
+        return f"{self.name} {self.nodes} {self.checkout} {words} {self.env}\n"
 
 
 def parse(rows: Sequence[str]) -> list[Line]:
@@ -72,9 +70,9 @@ def parse(rows: Sequence[str]) -> list[Line]:
     lines = []
     for number, row in enumerate(rows, start=1):
         fields = row.rstrip("\n").split("\t")
-        if len(fields) != 6:
-            raise SystemExit(f"fused_plan: row {number} has {len(fields)} fields, expected 6")
-        name, nodes, walltime, checkout, words, env = fields
+        if len(fields) != 5:
+            raise SystemExit(f"fused_plan: row {number} has {len(fields)} fields, expected 5")
+        name, nodes, walltime, checkout, env = fields
         try:
             lines.append(
                 Line.model_validate(
@@ -83,7 +81,6 @@ def parse(rows: Sequence[str]) -> list[Line]:
                         "nodes": int(nodes),
                         "seconds": seconds_of(walltime),
                         "checkout": pathlib.Path(checkout),
-                        "words": tuple(words.split()),
                         "env": pathlib.Path(env),
                     }
                 )

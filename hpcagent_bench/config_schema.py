@@ -899,7 +899,6 @@ class Inference(Section):
 class Cluster(Section):
     """How a job is placed and run on the cluster."""
 
-    colocate: bool
     repeat: PositiveInt
     monitor_interval_s: PositiveFloat
     smi_timeout_s: Seconds

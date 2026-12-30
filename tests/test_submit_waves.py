@@ -133,7 +133,7 @@ def submit_three_setups(tmp_path: pathlib.Path, **env: str) -> subprocess.Comple
     return run_bash(
         tmp_path,
         "WAVE_ENVS=(.env.s1 .env.s2 .env.s3) WAVE_SETUPS=(s1 s2 s3) WAVE_WALLTIMES=(01:00:00 01:00:00 01:00:00)\n"
-        'submit_waves 8 77 ""',
+        'plan_setup_waves 8\nsubmit_waves 8 77 ""',
         **env,
     )
 
