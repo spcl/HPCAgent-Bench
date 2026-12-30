@@ -991,18 +991,18 @@ def test_a_worker_is_labelled_by_its_record_else_by_its_mcp_config_and_a_malform
     }
     worker = tmp_path / "worker"
     worker.mkdir()
-    assert collect.worker_label(worker) is None
+    assert artifacts.worker_label(worker) is None
     (worker / "mcp.json").write_text(json.dumps(server), encoding="utf-8")
-    assert collect.worker_label(worker) == "from-mcp"
+    assert artifacts.worker_label(worker) == "from-mcp"
     (worker / "tokens.json").write_text(json.dumps({"episode_id": "from-record"}), encoding="utf-8")
-    assert collect.worker_label(worker) == "from-record"
+    assert artifacts.worker_label(worker) == "from-record"
     (worker / "tokens.json").write_text(json.dumps({"episode_id": "x", "no_such_key": 1}), encoding="utf-8")
     with pytest.raises(pydantic.ValidationError, match="no_such_key"):
-        collect.worker_label(worker)
+        artifacts.worker_label(worker)
     (worker / "tokens.json").unlink()
     (worker / "mcp.json").write_text('{"mcpServers": {"bench": {"command": "tool", "env": "K=3"}}}', encoding="utf-8")
     with pytest.raises(pydantic.ValidationError):
-        collect.worker_label(worker)
+        artifacts.worker_label(worker)
 
 
 def test_a_root_whose_needed_files_cannot_be_read_from_its_db_stays(
