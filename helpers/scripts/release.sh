@@ -101,8 +101,11 @@ for name in OURS:
     if not version:
         continue
     for match in bound.finditer(text):
-        if match.group(2) != version:
-            print(f"{name}>={match.group(2)} -> >={version}")
+        if match.group(2) == version:
+            continue
+        if tuple(map(int, match.group(2).split("."))) > tuple(map(int, version.split("."))):
+            sys.exit(f"release: {name}>={match.group(2)} is required, and PyPI still answers {version}")
+        print(f"{name}>={match.group(2)} -> >={version}")
     text = bound.sub(rf"\g<1>{version}", text)
     match = source.search(text)
     if match is not None:

@@ -231,3 +231,5 @@ web/node_modules/
 web/dist/
 web/*.tsbuildinfo
 tests/data/*.db.lock
+# What a submission stages beside the experiment files; tests stage it in their data folder.
+/tests/data/experiments/.rendered/
