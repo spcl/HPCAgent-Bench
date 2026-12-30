@@ -168,6 +168,22 @@ def test_a_node_too_small_for_its_shards_is_refused(tmp_path: pathlib.Path) -> N
     assert not step_lines(tmp_path)
 
 
+# Reproducer: J1's one task per node forked a worker on each of the four NUMA domains of an MI300A node, and the A and B of
+# five pairs were graded at once or in the wrong order.
+def test_one_worker_gets_the_cores_of_one_numa_domain(tmp_path: pathlib.Path) -> None:
+    two_domains = "\n".join(["# CPU,CORE,SOCKET,NODE", "0,0,0,0", "1,1,0,0", "2,2,1,1", "3,3,1,1"])
+    environ = job_environ(tmp_path, lscpu=two_domains, scontrol="echo nodeA")
+    words = (str(tmp_path / "w.jsonl"), str(tmp_path / "out"), "--one-worker")
+    refused = run_job(tmp_path, "grade-under.sbatch", *words, environ=environ)
+    assert refused.returncode == 2
+    assert "one worker is one task, not 4" in refused.stderr
+    environ |= {"SLURM_NTASKS": "1", "SLURM_CPUS_PER_TASK": "4"}
+    done = run_job(tmp_path, "grade-under.sbatch", *words, environ=environ)
+    assert done.returncode == 0, done.stderr
+    (step,) = step_lines(tmp_path)
+    assert {"--cpu-bind=mask_cpu:0x3", "SLURM_CPUS_PER_TASK=2", "--shards"} <= set(step.split())
+
+
 @pytest.mark.parametrize("gang_nodes", [0, 2], ids=["shards", "gangs"])
 def test_a_node_list_scontrol_could_not_read_ends_the_job_nonzero(tmp_path: pathlib.Path, gang_nodes: int) -> None:
     """No node is no work done: never zero gangs, nothing graded, exit 0."""
