@@ -121,7 +121,7 @@ def test_only_the_dace_extended_extra_brings_dace_and_it_comes_from_pypi() -> No
     project = tomllib.loads((ROOT / "pyproject.toml").read_text())
     extras = project["project"]["optional-dependencies"]
     assert [dep for dep in project["project"]["dependencies"] if re.match(r"dace(-extended)?\b(?!-)", dep)] == []
-    assert [re.sub(r"[\d.]+$", "", dep) for dep in extras["dace-extended"]] == [
+    assert [re.sub(r"[\d.]+(post\d+)?$", "", dep) for dep in extras["dace-extended"]] == [
         "dace-extended>=",
         "dace-relayout[dace-extended]>=",
     ]
