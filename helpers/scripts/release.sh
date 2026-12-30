@@ -74,6 +74,8 @@ import tomllib
 import urllib.error
 import urllib.request
 
+from packaging.version import Version
+
 OURS = ["dace-extended", "dace-fortran", "fp-arena", "dace-relayout", "dace-alloy", "dace-tactics", "hpcagent-bench"]
 dry = sys.argv[1] == "1"
 path = pathlib.Path("pyproject.toml")
@@ -93,7 +95,7 @@ def newest(name: str) -> str:
 for name in OURS:
     if name == own:
         continue
-    bound = re.compile(rf'(["\']{re.escape(name)}(?:\[[^\]]*\])?>=)([0-9][0-9.]*)')
+    bound = re.compile(rf'(["\']{re.escape(name)}(?:\[[^\]]*\])?>=)([0-9][0-9a-z.]*)')
     source = re.compile(rf'^{re.escape(name)} = \{{ git = "([^"]+)", (?:rev|tag|branch) = "([^"]+)" \}}\n', re.MULTILINE)
     if not bound.search(text) and not source.search(text):
         continue
@@ -103,7 +105,7 @@ for name in OURS:
     for match in bound.finditer(text):
         if match.group(2) == version:
             continue
-        if tuple(map(int, match.group(2).split("."))) > tuple(map(int, version.split("."))):
+        if Version(match.group(2)) > Version(version):
             sys.exit(f"release: {name}>={match.group(2)} is required, and PyPI still answers {version}")
         print(f"{name}>={match.group(2)} -> >={version}")
     text = bound.sub(rf"\g<1>{version}", text)
