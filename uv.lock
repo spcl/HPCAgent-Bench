@@ -1434,7 +1434,7 @@ wheels = [
 [[package]]
 name = "dace-extended"
 version = "2.0.0b4"
-source = { git = "https://github.com/spcl/dace?rev=e5684bd3a6f94dc1bb1ec236f2af8a6a8fa0aa78#e5684bd3a6f94dc1bb1ec236f2af8a6a8fa0aa78" }
+source = { git = "https://github.com/spcl/dace?rev=1dd1ba41009e728813c0ed92c317612decd4dec0#1dd1ba41009e728813c0ed92c317612decd4dec0" }
 dependencies = [
     { name = "astunparse" },
     { name = "cmake" },
@@ -2515,7 +2515,7 @@ requires-dist = [
     { name = "cuda-tile", marker = "extra == 'nvgpu'" },
     { name = "cupy", marker = "platform_machine == 'x86_64' and extra == 'amdgpu'" },
     { name = "cupy-cuda13x", marker = "extra == 'nvgpu'" },
-    { name = "dace-extended", marker = "extra == 'dace-extended'", git = "https://github.com/spcl/dace?rev=e5684bd3a6f94dc1bb1ec236f2af8a6a8fa0aa78" },
+    { name = "dace-extended", marker = "extra == 'dace-extended'", git = "https://github.com/spcl/dace?rev=1dd1ba41009e728813c0ed92c317612decd4dec0" },
     { name = "dace-relayout", specifier = ">=0.7.0" },
     { name = "dace-relayout", extras = ["dace-extended"], marker = "extra == 'dace-extended'", specifier = ">=0.7.0" },
     { name = "datasets", specifier = ">=5.0" },
