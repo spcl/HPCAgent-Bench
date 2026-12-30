@@ -73,7 +73,6 @@ def test_a_waiting_request_takes_the_slot_before_the_warm_up(monkeypatch: pytest
     assert held is not None
     order: list[str] = []
     monkeypatch.setattr(torch_baseline, "warm_cell", lambda *unused: order.append("warm") or "")
-    monkeypatch.setattr(torch_baseline, "publish_warm", lambda kind: None)
 
     acquire = slot_acquirer(pool)
 
@@ -102,17 +101,13 @@ def test_a_waiting_request_takes_the_slot_before_the_warm_up(monkeypatch: pytest
     assert order == ["submit", "warm"]
 
 
-def test_every_cell_is_compiled_once_a_refused_kernel_is_dropped_and_the_end_publishes(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_every_cell_is_compiled_once_and_a_refused_kernel_is_dropped(monkeypatch: pytest.MonkeyPatch) -> None:
     compiled: list[tuple[str, object]] = []
-    published: list[Baseline] = []
     monkeypatch.setattr(
         torch_baseline,
         "warm_cell",
         lambda kernel, *rest: compiled.append((kernel, rest[-1])) or ("no model" if kernel == "b" else ""),
     )
-    monkeypatch.setattr(torch_baseline, "publish_warm", published.append)
     slots = [DeviceSlot("cpu", 0), DeviceSlot("cpu", 1)]
     pool = service_grading.SlotPool(slots)
     kind = Baseline.TORCH_AUTOTUNE_CPU
@@ -124,7 +119,6 @@ def test_every_cell_is_compiled_once_a_refused_kernel_is_dropped_and_the_end_pub
     for thread in warmer.start(1):
         thread.join(WAIT_S)
     assert compiled == [("a", {"n": 1}), ("b", {"n": 1}), ("a", None)]
-    assert published == [kind]
     assert len(pool.free) == len(slots)
 
 
