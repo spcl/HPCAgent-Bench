@@ -392,7 +392,7 @@ ce_build_fingerprint() {
             [[ "${prev}" != --build-arg || "${arg}" == BASE_IMAGE=* || "${arg}" == BASE_IMAGE_REF=* \
                 || "${arg}" == SPACK_BUILD_JOBS=* ]] || printf '%s\n' "${arg}"
             prev="${arg}"
-        done | sort
+        done | LC_ALL=C sort
         (( ${#srcs[@]} == 0 )) || git -C "${context}" ls-files -s -- "${srcs[@]}"
     } | sha256sum | cut -d' ' -f1
 }
@@ -636,7 +636,8 @@ ce_build_args() {
 # else uv.lock and pyproject.toml hold.
 ce_lock_digest() {
     local locked
-    locked="$(uv export --frozen --no-header --no-annotate --no-emit-workspace --project "${CE_REPO_DIR}" "$@")" \
+    # --no-cache: a frozen export reads only uv.lock, and the user's uv cache may be a dead link to a cleaned scratch.
+    locked="$(uv export --no-cache --frozen --no-header --no-annotate --no-emit-workspace --project "${CE_REPO_DIR}" "$@")" \
         || { echo "uv export $* failed: nothing keys the image's locked packages" >&2; return 2; }
     sha256sum <<<"${locked}" | cut -c1-16
 }

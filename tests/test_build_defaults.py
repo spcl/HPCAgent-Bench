@@ -133,6 +133,28 @@ def test_where_the_bytes_come_from_and_how_fast_they_build_do_not_move_the_finge
     assert fingerprint(repo, "agent", *left) == fingerprint(repo, "agent", *right)
 
 
+def test_the_locale_of_the_submitting_shell_does_not_move_the_fingerprint(repo: pathlib.Path) -> None:
+    # Reproducer (never remove): under en_US.UTF-8 on Beverin GNU sort put ROCM_ARCH_CSV before ROCM_ARCH, so the AMD
+    # label never equalled the one CI computes (ce_build_fingerprint, commit d704b78c15).
+    stubs = repo / "bin"
+    stubs.mkdir()
+    # Stands for GNU sort: byte order under LC_ALL=C, another order under any other locale.
+    (stubs / "sort").write_text(
+        '#!/bin/sh\n[ "$LC_ALL" = C ] && exec /usr/bin/sort "$@"\nexec /usr/bin/sort -r "$@"\n', encoding="ascii"
+    )
+    (stubs / "sort").chmod(0o755)
+    snippet = (
+        'ce_build_fingerprint "$(dirname "$1")/Dockerfile" agent '
+        "--build-arg ROCM_ARCH=gfx90a --build-arg ROCM_ARCH_CSV=gfx90a"
+    )
+    labels = []
+    for locale in ("C", "en_US.UTF-8"):
+        done = bash(snippet, repo, {"PATH": f"{stubs}:{SHELL_PATH}", "LC_ALL": locale})
+        assert done.returncode == 0, done.stderr
+        labels.append(done.stdout.strip())
+    assert labels[0] == labels[1]
+
+
 def test_a_committed_edit_to_a_copied_file_moves_only_the_stages_that_copy_it(repo: pathlib.Path) -> None:
     """The judge stage copies pkg/; the agent stage does not, so its pull must survive a pkg/ edit."""
     before = {t: fingerprint(repo, t) for t in ("agent", "judge")}
@@ -258,6 +280,39 @@ def test_only_a_package_the_image_installs_moves_its_fingerprint_with_the_lock(
         moved = agent_fingerprint()
         assert moved != before, package
         before = moved
+
+
+def test_the_lock_digest_needs_no_uv_cache(tmp_path: pathlib.Path) -> None:
+    # Reproducer (never remove): ~/.cache/uv was a link into a cleaned scratch, uv export failed and the GH200 build
+    # stopped after 16 s (ce_lock_digest, Daint job 5725356).
+    (tmp_path / ".cache").mkdir()
+    (tmp_path / ".cache" / "uv").symlink_to(tmp_path / "cleaned" / "uv")
+    uv = pathlib.Path(str(shutil.which("uv"))).parent
+    done = bash("ce_lock_digest --only-group image-python", ROOT, {"HOME": str(tmp_path), "PATH": f"{uv}:{SHELL_PATH}"})
+    assert done.returncode == 0, done.stderr
+    assert re.fullmatch(r"[0-9a-f]{16}", done.stdout.strip())
+
+
+@pytest.mark.parametrize("image", ["judge-agent-amd", "judge-agent-cpu", "judge-agent-cuda"])
+def test_the_bench_trees_key_the_layer_that_writes_the_openmp_catalog(image: str) -> None:
+    # Reproducer (never remove): the AMD recipe had no HB_SRC_TREE, so a build resumed from the layer cache could keep
+    # the OpenMP catalog of an older hpcagent_bench (judge-agent-amd, 1.2.1 image runbook).
+    dockerfile = (CE / image / "Dockerfile").read_text(encoding="utf-8")
+    assert "\nARG HB_SRC_TREE=\nRUN --mount=type=bind,source=hpcagent_bench," in dockerfile
+    done = bash(
+        f'IMAGE_DIR="{CE / image}"; BUILD_ARGS=(); declare -A TARGET_ROLE=(); source "$IMAGE_DIR/image.sh"; '
+        'ce_lock_keys() { IMAGE_PYTHON_LOCK=lock; }; ce_image_args >/dev/null; printf "%s\\n" "${BUILD_ARGS[@]}"',
+        ROOT,
+        {"LIBFABRIC_COMMIT": "0" * 40},
+    )
+    assert done.returncode == 0, done.stderr
+    trees = subprocess.run(
+        ["git", "-C", str(ROOT), "rev-parse", "HEAD:hpcagent_bench", "HEAD:agent/hpcagent_agent"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.split()
+    assert f"HB_SRC_TREE={':'.join(trees)}" in done.stdout.splitlines()
 
 
 @pytest.mark.parametrize(
