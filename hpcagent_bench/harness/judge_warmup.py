@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The judge's background warm-up, one cell per device slot at :data:`PRIORITY` (behind every request): first each
 non-ML kernel of the setup's tag is graded the way ``/score`` and then ``/submit`` grade it (its reference as the
-candidate), filling baseline, reference and probe caches; then the ML denominator's ``torch.compile`` cells are
-published to the archive periodically. It never gates a grade.
+candidate), filling baseline, reference and probe caches; then the ML denominator's ``torch.compile`` cells
+are compiled into the shared archive. It never gates a grade.
 """
 
 import contextlib
@@ -112,15 +112,11 @@ class Warmer:
         #: The judge's grading memos the /score and /submit cells fill (None: each cell its own).
         self.memos = memos
         self.lock = threading.Lock()
-        #: Cells compiled per kind and kernels refused.
-        self.done: dict[Baseline, int] = {}
+        #: Kernels whose reference was refused.
         self.refused: set[str] = set()
-        #: Workers still draining; the last one out publishes every kind it compiled.
-        self.active = 0
 
     def start(self, workers: int) -> list[threading.Thread]:
-        self.active = max(1, workers)
-        threads = [threading.Thread(target=self.work, name=f"warmup-{i}", daemon=True) for i in range(self.active)]
+        threads = [threading.Thread(target=self.work, name=f"warmup-{i}", daemon=True) for i in range(max(1, workers))]
         for thread in threads:
             thread.start()
         return threads
@@ -131,18 +127,12 @@ class Warmer:
             return next((cell for cell in self.cells if cell.kernel not in self.refused), None)
 
     def work(self) -> None:
-        """Warm cells until none is left; the last worker publishes the warmed baselines."""
+        """Warm cells until none is left."""
         while (cell := self.next_cell()) is not None:
             try:
                 self.warm(cell)
             except Exception as exc:  # noqa: BLE001 -- one failed compile must not stop the warm-up
                 print(f"warmup: {cell.kernel}: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
-        with self.lock:
-            self.active -= 1
-            last = self.active == 0
-        if last:
-            for kind in sorted(self.done, key=lambda kind: kind.text):
-                self.publish(kind)
 
     @contextlib.contextmanager
     def on_slot(self) -> Iterator[None]:
@@ -156,9 +146,7 @@ class Warmer:
             self.release(slot)
 
     def warm(self, cell: Cell) -> None:
-        """Run ``cell`` (each grade on its own slot so requests wait behind at most one grade); publish torch cells
-        periodically by kind.
-        """
+        """Run ``cell`` (each grade on its own slot so requests wait behind at most one grade)."""
         if cell.kind is None:
             plan = prepare.Plan(self.language, self.preset, self.datatype, None)
             for protocol in cell.protocols:  # a raise skips the later grades
@@ -167,22 +155,10 @@ class Warmer:
             return
         with self.on_slot():
             reason = torch_baseline.warm_cell(cell.kernel, cell.kind, self.preset, self.datatype, cell.params)
-        with self.lock:
-            if reason:
-                self.refused.add(cell.kernel)
-            self.done[cell.kind] = count = self.done.get(cell.kind, 0) + 1
         if reason:
+            with self.lock:
+                self.refused.add(cell.kernel)
             print(f"warmup: {cell.kernel} has no {cell.kind.text} denominator: {reason}", file=sys.stderr, flush=True)
-        if count % torch_baseline.WARM_PUBLISH_EVERY == 0:
-            self.publish(cell.kind)
-
-    @staticmethod
-    def publish(kind: Baseline) -> None:
-        """Publish the warm ``kind`` baseline; a failure is printed."""
-        try:
-            torch_baseline.publish_warm(kind)
-        except RuntimeError as exc:
-            print(f"warmup: {exc}", file=sys.stderr, flush=True)
 
 
 def start_from_config(
