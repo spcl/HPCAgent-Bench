@@ -58,8 +58,11 @@ freeze_code_tree() {
             echo "freezing ${sha} into ${tree}" >&2
             git -C "${checkout}" worktree add -q --detach "${tree}" "${sha}" >&2 || exit 2
             frozen_submodules "${checkout}" "${tree}" >&2 || exit 2
-            # Ignore the caller's venv; copy instead of hardlinking (many hardlinks break capstor).
+            # Ignore the caller's venv; copy instead of hardlinking (many hardlinks break capstor). uv caches in HOME by
+            # default, which has a small quota: the site's cache root (cache_env.sh) goes first.
+            cache="${UV_CACHE_DIR:-${HPCAGENT_BENCH_CACHE:+${HPCAGENT_BENCH_CACHE}/uv-cache}}"
             (cd -- "${tree}" && env -u VIRTUAL_ENV UV_PROJECT_ENVIRONMENT="${tree}/.venv" UV_LINK_MODE=copy \
+                ${cache:+UV_CACHE_DIR="${cache}"} \
                 uv sync --frozen --extra dace-extended -q) >&2 \
                 || exit 2
         fi

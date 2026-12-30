@@ -2,8 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The one vocabulary of launch_fused.sbatch's events and state.json.
 
-The launcher writes these records, ``fused_health`` reads them, and their tests check both against the sets
-here: a new event kind, drop reason or note has to be named in one place before a reader can rely on it.
+The launcher writes these records and ``fused_health`` reads them.
 """
 
 import enum
@@ -12,10 +11,10 @@ from typing import Self
 from pydantic import BaseModel, ConfigDict, model_validator
 
 __all__ = [
-    "INTENDED_NOTES",
     "DropReason",
     "Event",
     "EventKind",
+    "IntendedNote",
     "LineKind",
     "StateRecord",
     "StateRun",
@@ -38,6 +37,7 @@ class EventKind(enum.Enum):
 class DropReason(enum.Enum):
     """The ``reason`` of a ``dropped`` event: a line that never started fails the job."""
 
+    MALFORMED = "malformed"
     NO_POOL = "no-pool"
     BAD_SERVE = "bad-serve"
     DUPLICATE_POOL = "duplicate-pool"
@@ -51,6 +51,7 @@ class DropReason(enum.Enum):
     UNKNOWN_AFTER = "unknown-after"
     CLAIM_EXHAUSTED = "claim-exhausted"
     UNREADABLE = "unreadable"
+    SERVER_LOST = "server-lost"
 
 
 class WarnReason(enum.Enum):
@@ -70,8 +71,21 @@ class LineKind(enum.Enum):
     SERVER = "server"
 
 
-#: Notes a run leaves in FUSED_NOTE_FILE that make a non-zero (or an immediate) exit what was meant to happen.
-INTENDED_NOTES = frozenset({"claimed", "handed-off", "cancelled", "stopped"})
+class IntendedNote(enum.Enum):
+    """The notes that make a non-zero exit what was meant to happen."""
+
+    #: Left in FUSED_NOTE_FILE by the owner, before stopping the run.
+    CANCELLED = "cancelled"
+    #: Recorded for a server the launcher stopped.
+    STOPPED = "stopped"
+
+
+#: The keys, beside those every event has, that an event of a kind states.
+REQUIRED = {
+    EventKind.START: ("name", "run_id", "nodes", "attempt", "kind", "supersedes"),
+    EventKind.END: ("name", "run_id", "nodes", "status", "note"),
+    EventKind.DROPPED: ("name",),
+}
 
 
 class Event(BaseModel):
@@ -100,6 +114,13 @@ class Event(BaseModel):
         for key, value in (self.model_extra or {}).items():
             if not isinstance(value, str):
                 raise ValueError(f"{key} is not a string: {value!r}")
+        return self
+
+    @model_validator(mode="after")
+    def states_what_its_kind_needs(self) -> Self:
+        stated = self.fields()
+        if missing := [key for key in REQUIRED.get(self.event, ()) if key not in stated]:
+            raise ValueError(f"a {self.event.value} event without {', '.join(missing)}")
         return self
 
     def fields(self) -> dict[str, str]:

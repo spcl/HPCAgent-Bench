@@ -477,21 +477,17 @@ def credited(frame: "pd.DataFrame") -> "pd.Series":
     if not {REDUCTION_COLUMN, DENOMINATOR_COLUMN, "kernel"} <= set(frame.columns):
         return pd.Series(False, index=frame.index)
     rows = zip(
-        frame[REDUCTION_COLUMN].tolist(), frame[DENOMINATOR_COLUMN].tolist(), frame["kernel"].tolist(), strict=False
+        frame[REDUCTION_COLUMN].tolist(),
+        column_or_blank(frame, DENOMINATOR_COLUMN),
+        frame["kernel"].tolist(),
+        column_or_blank(frame, "baseline_policy"),
+        column_or_blank(frame, "baseline"),
+        strict=True,
     )
-    # An ML grade stamps a bare single policy and records no denominator; its one reference (a torch kind) shows it.
-    # Only torch kinds: a CPU row always stamps its kinds, so a bare CPU stamp stays uncredited as before.
-    policies, references = column_or_blank(frame, "baseline_policy"), column_or_blank(frame, "baseline")
-    implied = [
-        named.text
-        if reference in denominator.TORCH_KINDS and (named := denominator.of_grade(policy, (), reference)) is not None
-        else ""
-        for policy, reference in zip(policies, references, strict=True)
-    ]
     credit = functools.lru_cache(maxsize=None, typed=True)(denominator.credited)
     flags = [
-        credit(stamp, value if is_named(value) else derived, str(bench))
-        for (stamp, value, bench), derived in zip(rows, implied, strict=True)
+        credit(stamp, denominator.recorded_or_implied(recorded, policy, [reference]), str(bench))
+        for stamp, recorded, bench, policy, reference in rows
     ]
     return pd.Series(flags, index=frame.index, dtype=bool)
 

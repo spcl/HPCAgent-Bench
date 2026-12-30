@@ -64,6 +64,8 @@ def test_a_workspace_path_pin_is_staged_from_the_pins_file(tmp_path: pathlib.Pat
     pins = write(tmp_path, "cpf-ablations:\n  path: cpf-ablations\n")
     assert user_plugins.checkout(pins, tmp_path / "checkout", []) == str(plugin.resolve())
     assert user_plugins.all_pins(plugin) == {"cpf-ablations": user_plugins.Pin(path=".")}
+    # Reproducer (never remove): a plugin folder named directly was looked for in its parent (submit.sh, run.plugins)
+    assert user_plugins.checkout(plugin, tmp_path / "checkout", []) == str(plugin.resolve())
 
 
 def plugin_repository(folder: pathlib.Path, *texts: str) -> list[str]:

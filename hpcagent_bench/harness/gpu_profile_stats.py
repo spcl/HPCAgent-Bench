@@ -1,28 +1,32 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Readers of what ``nsys stats`` and ``rocprofv3`` wrote, for :mod:`hpcagent_bench.harness.gpu_profiling`: report
-sections, per-kernel shares, memory copies by direction, launch configurations and marker ranges. A field a tool
+"""Readers of what ``nsys stats`` and ``rocprofv3`` wrote, for :mod:`hpcagent_bench.harness.gpu_profiling`:
+per-kernel shares, memory copies by direction, launch configurations and marker ranges. A field a tool
 does not record comes back ``None``, never zero.
 """
 
 import csv
+import enum
 import math
 import re
 from collections.abc import Sequence
 from typing import NotRequired, TypedDict
+
+from hpcagent_agent.coded import Coded
 
 from hpcagent_bench.perf_reports import ProfilerUnavailable
 
 __all__ = [
     "DIRECTIONS",
     "KERNEL_SHARE_COLUMNS",
-    "SECTION",
-    "STATS_NOISE",
+    "ORIGIN_PREFIXES",
     "UNIT",
     "WARP_SIZE",
     "CsvRow",
     "GpuPayload",
     "GpuProfilerUnavailable",
+    "JudgeCopies",
+    "KernelOrigin",
     "KernelStat",
     "LaunchRow",
     "MemoryStat",
@@ -30,6 +34,7 @@ __all__ = [
     "column",
     "direction",
     "find",
+    "kernel_origin",
     "kernel_stats",
     "launch_configs",
     "launch_row",
@@ -39,19 +44,12 @@ __all__ = [
     "parse_csv",
     "range_stats",
     "rocprof_launch_configs",
-    "split_reports",
     "unit_of",
     "wavefront_size",
 ]
 
-#: One ``nsys stats`` section header; the parenthesised report id keys the section.
-SECTION = re.compile(r"^\s*\*\*\s+.*\((?P<report>[a-z0-9_]+)\):\s*$")
-
 #: The unit ``nsys`` carries in a column header, e.g. ``Total Time (ns)`` -> ``ns``.
 UNIT = re.compile(r"\(([^)]+)\)")
-
-#: Progress and "no data" lines ``nsys stats`` interleaves with the CSV; dropped before parsing.
-STATS_NOISE = ("Processing", "SKIPPED", "Generating", "Exporting", "Using")
 
 #: Threads per warp on every NVIDIA architecture; AMD's width is measured (:func:`wavefront_size`).
 WARP_SIZE = 32
@@ -68,10 +66,33 @@ class GpuProfilerUnavailable(ProfilerUnavailable):
 CsvRow = dict[str, str]
 
 
+class KernelOrigin(Coded):
+    """Whose code launched a traced kernel, read off a name nobody else gives."""
+
+    #: The submission, a library it calls included: every name no rule below claims.
+    SUBMISSION = enum.auto()
+    #: The judge's own staging. It uses cupy, which no compiled submission loads.
+    JUDGE = enum.auto()
+    #: The HIP runtime's copy and fill shaders. They serve the judge's copies and the submission's alike,
+    #: and nsys reports the same copies as memory operations.
+    RUNTIME = enum.auto()
+
+
+#: Kernel name prefix -> its origin.
+ORIGIN_PREFIXES = (("cupy", KernelOrigin.JUDGE), ("__amd_rocclr_", KernelOrigin.RUNTIME))
+
+
+def kernel_origin(name: str) -> KernelOrigin:
+    """Who launched the kernel called ``name``."""
+    return next((origin for prefix, origin in ORIGIN_PREFIXES if name.startswith(prefix)), KernelOrigin.SUBMISSION)
+
+
 class KernelStat(TypedDict):
     """One kernel's summary. ``min_ns`` / ``max_ns`` are ``None`` when the report lacks them."""
 
     name: str
+    #: A :class:`KernelOrigin`.
+    origin: str
     instances: int
     total_ns: int
     mean_ns: float
@@ -96,6 +117,8 @@ class LaunchRow(TypedDict):
     """One launch geometry, in the shape both vendors answer in. ``grid`` is BLOCKS on both."""
 
     name: str
+    #: A :class:`KernelOrigin`.
+    origin: str
     grid: list[int]
     block: list[int]
     threads_per_block: int
@@ -105,6 +128,14 @@ class LaunchRow(TypedDict):
     shared_memory: float | None
     shared_memory_unit: str | None
     launches: int
+
+
+class JudgeCopies(TypedDict):
+    """The device memory operations the judge asked for around the calls, per ``memory[]`` direction."""
+
+    h2d: int
+    d2h: int
+    memset: int
 
 
 class RangeStat(TypedDict):
@@ -143,6 +174,7 @@ class GpuPayload(TypedDict):
     kernels: list[KernelStat]
     kernels_omitted: int
     memory: list[MemoryStat]
+    judge_copies: JudgeCopies
     launches: list[LaunchRow]
     ranges: list[RangeStat]
     occupancy_note: str
@@ -176,33 +208,12 @@ def wavefront_size(agent_rows: Sequence[CsvRow]) -> int | None:
     return None
 
 
-def split_reports(stdout: str) -> dict[str, str]:
-    """Split one ``nsys stats`` stdout into ``{report name: its CSV}``."""
-    sections: dict[str, str] = {}
-    name = ""
-    lines: list[str] = []
-    for line in stdout.splitlines():
-        match = SECTION.match(line)
-        if match is None:
-            lines.append(line)
-            continue
-        if name:
-            sections[name] = "\n".join(lines)
-        name, lines = match.group("report"), []
-    if name:
-        sections[name] = "\n".join(lines)
-    return sections
-
-
 def parse_csv(text: str) -> list[CsvRow]:
-    """One report's CSV as ordered row dicts, :data:`STATS_NOISE` lines dropped first."""
-    lines = [ln for ln in text.splitlines() if ln.strip() and not ln.lstrip().startswith(STATS_NOISE)]
-    if len(lines) < 2:
-        return []
+    """One report's CSV as ordered row dicts; an empty report (no such activity) has none."""
     # A short row's missing cells are None; overflow goes under a None key.
     return [
         {header: value or "" for header, value in row.items() if isinstance(header, str)}
-        for row in csv.DictReader(lines)
+        for row in csv.DictReader(line for line in text.splitlines() if line.strip())
     ]
 
 
@@ -251,6 +262,7 @@ def kernel_stats(rows: Sequence[CsvRow], min_percent: float = 0.0) -> tuple[list
     stats: list[KernelStat] = [
         {
             "name": column(row, "Name"),
+            "origin": kernel_origin(column(row, "Name")).text,
             "instances": int(number(column(row, "Instances", "Count", "Calls"))),
             "total_ns": int(number(column(row, "Total Time", "TotalDuration"))),
             "mean_ns": round(number(column(row, "Avg", "Average")), 1),
@@ -320,6 +332,7 @@ def launch_row(
     threads = block[0] * block[1] * block[2]
     return {
         "name": name,
+        "origin": kernel_origin(name).text,
         "grid": list(grid),
         "block": list(block),
         "threads_per_block": threads,

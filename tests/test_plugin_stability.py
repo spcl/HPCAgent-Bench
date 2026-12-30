@@ -80,7 +80,10 @@ def fingerprint(value: object) -> str:
     """A cheap spelling of what a plugin can rely on in ``value``: the kind, and the signature, fields or members."""
     if inspect.isclass(value):
         if issubclass(value, pydantic.BaseModel):
-            return "model:" + ",".join(value.model_fields)
+            # An optional field reads ``name=``, as in a dataclass. A model takes its fields by name, in any order.
+            return "model:" + ",".join(
+                name + ("" if field.is_required() else "=") for name, field in value.model_fields.items()
+            )
         if dataclasses.is_dataclass(value):
             # A defaulted field reads ``name=``: appending one keeps every caller working.
             return "dataclass:" + ",".join(
@@ -141,6 +144,22 @@ def dataclass_grew(before: str, after: str) -> bool:
     return kept and all(field.endswith("=") for field in new[len(old) :])
 
 
+def model_grew(before: str, after: str) -> bool:
+    """Whether pydantic model fingerprint ``after`` keeps every field of ``before`` (none newly required) and adds only
+    optional ones, anywhere: a model is built by field name."""
+    if not (before.startswith("model:") and after.startswith("model:")):
+        return False
+    old, new = (set(text.removeprefix("model:").split(",")) for text in (before, after))
+    return all(field in new or f"{field}=" in new for field in old) and all(field.endswith("=") for field in new - old)
+
+
+def enum_grew(before: str, after: str) -> bool:
+    """Whether enum fingerprint ``after`` keeps every member of ``before``: a plugin names the members it uses."""
+    if not (before.startswith("enum:") and after.startswith("enum:")):
+        return False
+    return set(before.removeprefix("enum:").split(",")) <= set(after.removeprefix("enum:").split(","))
+
+
 def surface_problems(old: dict[str, dict[str, str]], new: dict[str, dict[str, str]]) -> list[str]:
     """What moved between two surface snapshots: a removed or changed name is breaking, an added one needs a regen."""
     problems: list[str] = []
@@ -150,8 +169,10 @@ def surface_problems(old: dict[str, dict[str, str]], new: dict[str, dict[str, st
         for name in sorted(before.keys() & after.keys()):
             if before[name] == after[name]:
                 continue
-            # A dataclass that only appended defaulted fields grew; any other change breaks a plugin.
-            suffix = "added" if dataclass_grew(before[name], after[name]) else f"{before[name]} -> {after[name]}"
+            # A dataclass or model that only gained optional fields, or an enum that only gained members, grew; any other
+            # change breaks a plugin.
+            grew = any(check(before[name], after[name]) for check in (dataclass_grew, model_grew, enum_grew))
+            suffix = "added" if grew else f"{before[name]} -> {after[name]}"
             problems.append(f"{module_name}.{name}: {suffix}")
         problems += [f"{module_name}.{name}: added" for name in sorted(after.keys() - before.keys())]
     return problems
@@ -342,7 +363,7 @@ def test_a_sample_plugin_installs_checks_and_serves_its_tool(tmp_path: pathlib.P
     env_packet = {registry_env: "sample_echo" for registry_env in ("HPCAGENT_BENCH_PACKET_TOOLS",)}
     done = subprocess.run(
         [sys.executable, "-c", script],
-        env={**os.environ, agent_plugins.USER_PLUGIN_DIRS_ENV: str(SAMPLE), **env_packet},
+        env={**os.environ, "LANGUAGE": "c", agent_plugins.USER_PLUGIN_DIRS_ENV: str(SAMPLE), **env_packet},
         cwd=tmp_path,
         capture_output=True,
         text=True,
@@ -386,6 +407,19 @@ async def main():
 
 anyio.run(main)
 """
+
+
+def test_a_model_that_gains_an_optional_field_grew() -> None:
+    assert model_grew("model:name,sizes=", "model:name,by_precision=,sizes=")
+    assert model_grew("model:name,sizes", "model:name,sizes=")
+    assert not model_grew("model:name,sizes=", "model:name,by_precision,sizes=")
+    assert not model_grew("model:name,sizes=", "model:name,sizes")
+    assert not model_grew("model:name,sizes=", "model:name")
+
+
+def test_an_enum_that_gains_a_member_grew() -> None:
+    assert enum_grew("enum:NUMBA,C", "enum:NUMBA,TORCH_FASTEST,C")
+    assert not enum_grew("enum:NUMBA,C", "enum:NUMBA,TORCH_FASTEST")
 
 
 def test_a_dataclass_that_appends_a_defaulted_field_grew() -> None:

@@ -845,6 +845,7 @@ def test_the_end_record_is_written_and_only_a_finish_exits_zero(
         "turns": 7,
         "detail": "why",
         "throttled": False,
+        "invalid": False,
     }
     assert sorted(path.name for path in tmp_path.iterdir()) == ["harness-end.json"]
 
@@ -924,13 +925,24 @@ def test_an_oversized_detail_is_truncated_in_the_end_record(
 
 
 @pytest.mark.parametrize(
-    ("raised", "throttled"),
-    [("RateLimitError", True), ("LLMRateLimitError", True), ("InternalServerError", False)],
+    ("raised", "says"),
+    [
+        ("RateLimitError", ["api_timeout", "throttled"]),
+        ("LLMRateLimitError", ["api_timeout", "throttled"]),
+        ("InternalServerError", ["api_timeout"]),
+        # Reproducer (never remove): a key refused during the run was recorded as the model's own error, never run again
+        # (runner_common.end_reason)
+        ("AuthenticationError", ["api_timeout"]),
+        ("PermissionDeniedError", ["api_timeout"]),
+        ("BadRequestError", ["invalid"]),
+        ("LLMBadRequestError", ["invalid"]),
+    ],
 )
 def test_a_run_a_throttled_request_stopped_says_so_in_its_end_record(
-    harness: types.SimpleNamespace, tmp_path: pathlib.Path, raised: str, throttled: bool
+    harness: types.SimpleNamespace, tmp_path: pathlib.Path, raised: str, says: list[str]
 ) -> None:
-    """The driver waits out a throttled end uncharged; any other lost request spends an attempt."""
+    """The driver waits out a throttled end uncharged; any other lost request spends an attempt. A first request refused as
+    invalid stops the setup."""
     common = harness.common
     args = common.RunnerArgs(
         workdir=tmp_path,
@@ -946,7 +958,8 @@ def test_a_run_a_throttled_request_stopped_says_so_in_its_end_record(
 
     assert common.run_and_record(args, run_episode) == 1
     closing = importlib.import_module("hpcagent_agent.driver.harnesses").end_closing(tmp_path)
-    assert (closing.api_timeout, closing.throttled) == (True, throttled)
+    told = {"api_timeout": closing.api_timeout, "throttled": closing.throttled, "invalid": closing.invalid}
+    assert [name for name, held in told.items() if held] == says
 
 
 def sdk_exception(name: str, message: str, base: type[Exception] = Exception) -> Exception:
@@ -1737,7 +1750,7 @@ def test_an_anthropic_episode_records_one_usage_line_per_call_and_finishes(
     end = json.loads((anthropic_episode.workdir / "harness-end.json").read_text(encoding="utf-8"))
     assert (anthropic_episode.status, end) == (
         0,
-        {"reason": "finished", "turns": 3, "detail": "", "effort": "xhigh", "throttled": False},
+        {"reason": "finished", "turns": 3, "detail": "", "effort": "xhigh", "throttled": False, "invalid": False},
     )
 
 

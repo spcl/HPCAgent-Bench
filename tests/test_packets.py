@@ -257,17 +257,6 @@ def test_a_retired_cpf_key_is_an_unknown_packet_and_its_current_one_is_registere
         assert key in tags.registry().packet_defs
 
 
-def test_has_part_matches_a_bare_packet() -> None:
-    assert packets.has_part("lang-skills", "lang-skills")
-    assert not packets.has_part("cpf-tool-cpu", "lang-skills")
-    assert not packets.has_part("", "lang-skills")
-    # ``llrsingle`` records ``lang-skills+no-score-tool``: a reader finds a part inside the composite.
-    assert packets.has_part("lang-skills+no-score-tool", "lang-skills")
-    assert packets.has_part("lang-skills+no-score-tool", "no-score-tool")
-    assert not packets.has_part("lang-skills+no-score-tool", "cpf-tool-cpu")
-    assert not packets.has_part("no-score-tool", "lang-skills")
-
-
 @pytest.mark.parametrize("key", tags.order("packets"))
 def test_every_registered_key_is_coloured_by_the_part_this_module_leads_it_with(key: str) -> None:
     """This module owns the IDENTITY half of the colour rule -- which part a spec is led by -- and the palette owns

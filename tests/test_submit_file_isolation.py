@@ -12,6 +12,7 @@ import pytest
 
 from hpcagent_bench import paths
 from tests.bash_stub import bash_stub
+from tests.test_submit_waves import run_bash
 
 BASH = shutil.which("bash")
 assert BASH is not None
@@ -297,6 +298,7 @@ def test_the_fused_job_runs_every_setup_on_one_allocation_and_packs_its_runs(tmp
         "SBATCH_ACCOUNT": "project",
         "HPCAGENT_BENCH_JOB_GPUS_PER_NODE": "4",
         "SCRATCH": str(tmp_path),
+        "HPCAGENT_BENCH_SCRATCH": str(tmp_path / "scratch"),
         "EXPERIMENT": "exp",
         "PACK_AFTER": "1",
         "FUSED_MIN_LEFT_SECONDS": "3600",
@@ -322,6 +324,9 @@ def test_the_fused_job_runs_every_setup_on_one_allocation_and_packs_its_runs(tmp
     ]
     assert pack[-5:] == [str(CLUSTER_DIR / "pack.sbatch"), "--remove-loose", "--job", "999000", f"{tmp_path}/runs/exp"]
     assert "--dependency=afterany:999000" in pack
+    # Slurm fails a job whose output folder is missing, and only a prepare job made this one.
+    assert f"--output={tmp_path}/scratch/logs/runs-pack-%j.out" in pack
+    assert (tmp_path / "scratch" / "logs").is_dir()
 
 
 def plan_probe(tmp_path: pathlib.Path, body: str) -> subprocess.CompletedProcess[str]:
@@ -438,6 +443,51 @@ def test_the_mode_region_refuses_an_unknown_mode_a_bad_joint_name_and_a_pool(tmp
     assert pooled.returncode == 2, pooled.stderr
     assert "/runs/pool/qwen" in pooled.stderr and "launch_fused.sbatch" in pooled.stderr
     assert run_mode_region(tmp_path, "waves", []).returncode == 0
+
+
+def joint_setups(tmp_path: pathlib.Path, *setups: tuple[str, str]) -> list[str]:
+    """The staged env of each (setup, model), of two problems on one agent node of two agents."""
+    envs = []
+    for name, model in setups:
+        (tmp_path / f"{name}.jsonl").write_text('{"id": 1, "kernel": "t/k", "task": "x", "request_actions": {}}\n' * 2)
+        envs.append(tmp_path / f".env.{name}")
+        envs[-1].write_text(
+            f"SETUP={name}\nHPCAGENT_BENCH_RECORD_SETUP={name}\nHPCAGENT_BENCH_RECORD_MODEL={model}\n"
+            f"INFERENCE_SERVICE_MODEL={model}\nPROBLEMS_FILE={tmp_path / name}.jsonl\n"
+            "AGENT_TIMEOUT_SECONDS=7200\nAGENT_NODES=1\nAGENTS_PER_NODE=2\nJUDGE_NODES=1\n"
+        )
+    return [str(env) for env in envs]
+
+
+# Reproducer (never remove): a joint launch of several models was refused ("one job holds one value of ..."), and one
+# setup's time limit stood for the problems of all of them (submit_common.sh fuse_by_model)
+def test_a_joint_launch_fuses_the_setups_of_each_model(tmp_path: pathlib.Path) -> None:
+    setups = (
+        ("q-c", "qwen38"),
+        ("k-c", "kimik31"),
+        ("q-c-a+b", "qwen38"),
+        ("d-c", "dsv41flash"),
+        ("k-c-a+b", "kimik31"),
+    )
+    envs = joint_setups(tmp_path, *setups)
+    body = (
+        f"WAVE_ENVS=({' '.join(envs)}) WAVE_SETUPS=({' '.join(name for name, unused in setups)})\n"
+        "WAVE_WALLTIMES=(05:00:00 05:00:00 05:00:00 05:00:00 05:00:00) STAGING_HOURS=3 TIME_LIMIT= JOINT_NAME=mixed\n"
+        'fuse_by_model\nprintf "%s\\n" "${WAVE_SETUPS[@]}" "${WAVE_ENVS[@]}" "${WAVE_WALLTIMES[@]}" >lines'
+    )
+    done = run_bash(tmp_path, body)
+    assert done.returncode == 0, done.stderr
+    lines = (tmp_path / "lines").read_text().split()
+    assert lines[:3] == ["mixed-qwen38", "mixed-kimik31", "d-c"]
+    rendered = tmp_path / ".rendered"
+    assert lines[3:6] == [str(rendered / "mixed-qwen38/job.env"), str(rendered / "mixed-kimik31/job.env"), envs[3]]
+    # Four problems on two agents are two rounds of two hours, after three hours of staging.
+    assert lines[6:] == ["07:00:00", "07:00:00", "05:00:00"]
+    said = [line for line in done.stdout.splitlines() if line.startswith("joint: ")]
+    assert said == [
+        "joint: 2 setups (q-c q-c-a+b) as mixed-qwen38, 07:00:00",
+        "joint: 2 setups (k-c k-c-a+b) as mixed-kimik31, 07:00:00",
+    ]
 
 
 def test_a_slurm_host_without_squeue_warns_once_and_a_local_host_stays_quiet(tmp_path: pathlib.Path) -> None:

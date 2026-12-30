@@ -55,6 +55,7 @@ def initialize(
     nvec,
     uspp=False,
     lrot=False,
+    empty_bands=0,
     datatype=np.float64,
     perturbation: Perturbation | None = None,
     xp: ModuleType = np,
@@ -151,7 +152,8 @@ def initialize(
     s_diag = xp.ascontiguousarray(s_diag.astype(real_dtype))
 
     e = xp.zeros(nvec, dtype=real_dtype)
-    btype = xp.ones(nvec, dtype=np.int32)
+    # QE marks the highest bands as empty when it knows the occupations: they converge to a looser threshold.
+    btype = (xp.arange(nvec) < nvec - int(empty_bands)).astype(np.int32)
     ethr = 1.0e-8
 
     # Positional bind to the kernel's argument order.

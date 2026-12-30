@@ -57,9 +57,9 @@ The HPCAgent-Bench files (`cloudsc.py`, `cloudsc.yaml`, `test_reference.py`,
 All three native backends (C, C++, Fortran) match the numpy reference on every
 output field at fp64 (`tests/test_e2e_numerical.py`).
 
-Two symptoms in the emitted C are NOT translator artifacts and are expected:
-`zka` / `zcons1a` / `zgdcp` are set-but-never-read, and `pdyna` / `pdyni` /
-`pdynl` / `pvfa` are unread parameters. Both hold in `cloudsc_numpy.py` itself,
-so the emitted code is faithful. `zka` computes
+One symptom in the emitted C is NOT a translator artifact and is expected:
+`zka` / `zcons1a` / `zgdcp` are set-but-never-read. It holds in `cloudsc_numpy.py`
+itself, so the emitted code is faithful. The dwarf's arguments `PVFA`, `PDYNA`,
+`PDYNL` and `PDYNI`, which it never reads, are left out. `zka` computes
 a term the `zbeta` formula below it never consumes -- a possible gap in the
 physics port, for a human to review, not something the translator should hide.

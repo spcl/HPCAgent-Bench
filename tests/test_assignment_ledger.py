@@ -674,6 +674,20 @@ def test_an_absence_is_a_failure_unless_infrastructure_lost_it(tmp_path: pathlib
     assert len(found) == 21 and found[case["b"], "rerank"].reason == policy_outcomes.OutcomeReason.NO_CHOICE
 
 
+@pytest.mark.parametrize(("sent", "exported"), [("max", ("max",)), ("", ("",)), (None, ())])
+def test_the_effort_of_a_record_reaches_the_ledger_and_the_outcomes(
+    tmp_path: pathlib.Path, sent: str | None, exported: tuple[str, ...]
+) -> None:
+    db = tmp_path / "study.db"
+    assignments.persist(db, plan(**CASE_PLAN))
+    values = episodes.episode_values(episodes.EpisodeRecord(returncode=0, effort=sent))
+    launch(db, "pilot-on", "a", 1, **recorded(resources=values["resources"]))
+    planned = {row.task: row.assignment_id for row in assignments.expand(plan(**CASE_PLAN))}
+
+    assert [one.effort for one in row_of(ledger_of(db), planned["a"]).launches] == [sent]
+    assert outcomes_of(db)[planned["a"], "delivery"].efforts == exported
+
+
 def test_the_ledger_command_writes_the_requested_outcomes(tmp_path: pathlib.Path) -> None:
     db = tmp_path / "study.db"
     seven_cases(db)

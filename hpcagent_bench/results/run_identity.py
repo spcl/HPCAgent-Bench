@@ -17,9 +17,11 @@ import time
 import uuid
 from collections.abc import Iterator, Mapping, Sequence
 
+import filelock
 import pydantic
 
 from hpcagent_bench import experiments, run_layout
+from hpcagent_bench.cache_files import write_atomic
 from hpcagent_bench.harness import results_schema
 from hpcagent_bench.results import data_guard, inventory
 from hpcagent_bench.support.ordered import OrderedSet
@@ -114,11 +116,10 @@ def read(run_dir: pathlib.Path) -> RunRecord | None:
 
 
 def write(run_dir: pathlib.Path, record: RunRecord) -> None:
-    """Atomically write ``record`` into ``run_dir``."""
-    target = run_dir / run_layout.RUN_RECORD_NAME
-    staged = target.with_name(f"{target.name}.{os.getpid()}.tmp")
-    staged.write_text(record.model_dump_json(indent=2) + "\n", encoding="utf-8")
-    staged.replace(target)
+    """Atomically write ``record`` into the existing folder ``run_dir``."""
+    if not run_dir.is_dir():
+        raise FileNotFoundError(f"no run folder {run_dir}")
+    write_atomic(run_dir / run_layout.RUN_RECORD_NAME, (record.model_dump_json(indent=2) + "\n").encode())
 
 
 def new_record(run_dir: pathlib.Path, environ: Mapping[str, str], *, adopted: bool = False) -> RunRecord:
@@ -240,22 +241,24 @@ def read_index(folder: pathlib.Path) -> list[ArchivedRun]:
 
 
 def index_archive(archive: pathlib.Path) -> list[ArchivedRun]:
-    """Index runs in ``archive`` beside it; returns found runs."""
-    earlier = read_index(archive.parent)
-    given = {entry.member: entry.run_uid for entry in earlier if entry.archive == archive.name}
-    found = [
-        ArchivedRun(
-            run_uid=record.run_uid if record is not None else given.get(member) or uuid.uuid4().hex,
-            archive=archive.name,
-            member=member,
-        )
-        for member, record in archived_records(archive)
-    ]
-    kept = [entry for entry in earlier if entry.archive != archive.name]
-    target = archive.parent / ARCHIVE_INDEX
-    staged = target.with_name(f"{target.name}.{os.getpid()}.tmp")
-    staged.write_text("".join(entry.model_dump_json() + "\n" for entry in (*kept, *found)), encoding="utf-8")
-    staged.replace(target)
+    """Index runs in ``archive`` beside it; returns found runs. The index is read and replaced under a lock, so two
+    archives indexed at once into one folder keep each other's lines."""
+    records = list(archived_records(archive))
+    index = archive.parent / ARCHIVE_INDEX
+    with filelock.FileLock(index.with_name(index.name + ".lock")):
+        earlier = read_index(archive.parent)
+        given = {entry.member: entry.run_uid for entry in earlier if entry.archive == archive.name}
+        found = [
+            ArchivedRun(
+                run_uid=record.run_uid if record is not None else given.get(member) or uuid.uuid4().hex,
+                archive=archive.name,
+                member=member,
+            )
+            for member, record in records
+        ]
+        kept = [entry for entry in earlier if entry.archive != archive.name]
+        lines = "".join(entry.model_dump_json() + "\n" for entry in (*kept, *found))
+        write_atomic(index, lines.encode())
     return found
 
 
@@ -305,7 +308,8 @@ def is_run(folder: pathlib.Path) -> bool:
 
 
 def adopt(roots: Sequence[pathlib.Path], dbs: Sequence[pathlib.Path] = ()) -> list[tuple[pathlib.Path, RunRecord, int]]:
-    """Adopt run folders: create records and fill uids in their DBs and ``dbs``."""
+    """Adopt run folders: create records and fill uids in their DBs and ``dbs``. A canon row names its experiment alone,
+    so it gets a uid only from the one run in its experiment's folder."""
     runs = [root for root in roots if is_run(root)]
     runs += [
         child
@@ -325,13 +329,20 @@ def adopt(roots: Sequence[pathlib.Path], dbs: Sequence[pathlib.Path] = ()) -> li
         per_experiment.setdefault(record.experiment, []).append(record)
     for db in dbs:
         for index, (run_dir, record, filled) in enumerate(adopted):
+            siblings = [folder for folder in run_dir.resolve().parent.iterdir() if is_run(folder)]
             where: dict[str, str] = {}
             if record.run_id.isdigit():
                 job = int(record.run_id)
                 where["episodes"] = f"job = {job}"
                 where["grades"] = f"episode_id IN (SELECT id FROM episodes WHERE job = {job})"
-            if len(per_experiment[record.experiment]) == 1:
+            if len(per_experiment[record.experiment]) == 1 and len(siblings) == 1:
                 where["canon"] = "run = " + sqlite_text(record.experiment)
+            else:
+                print(
+                    f"runs adopt: {record.experiment} has several runs: the canon rows of {db} do not say which one "
+                    f"wrote them and get no uid from {run_dir}",
+                    file=sys.stderr,
+                )
             if where:
                 adopted[index] = (run_dir, record, filled + fill_rows(db, record.run_uid, where))
     return adopted

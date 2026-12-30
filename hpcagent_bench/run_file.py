@@ -26,7 +26,9 @@ from typing import Annotated, Any, ClassVar, Literal, Union, get_args, get_origi
 
 import pydantic
 import yaml
+from hpcagent_agent import plugins as agent_plugins
 from hpcagent_agent import run_config, submission_mode, yaml_file
+from hpcagent_agent.driver.driver_problems import SETUP_ID
 from hpcagent_agent.job_facts import JobFacts
 from pydantic import (
     BaseModel,
@@ -131,6 +133,10 @@ class Scheduler(Strict):
     goldens_min_time: Walltime = "01:00:00"
     #: Nodes of each golden job.
     golden_nodes: Count = 2
+    #: One job per pipeline of a model served by pipelines (``AGENTS_PER_PIPELINE``); false: one job for all of them.
+    split_pipelines: StrictBool = True
+    #: Hours of a computed walltime for image pull, engine start and readiness, before the agents run.
+    staging_hours: Annotated[StrictInt, Field(ge=0)] = 3
     #: Pack the run's episode archives in a job after it.
     pack_after: StrictBool = True
     #: The joint setup's name; empty: joint-<first setup>. No separators or ``..``: it names a folder in .rendered.
@@ -143,7 +149,8 @@ class Scheduler(Strict):
     #: launcher waits for a squeue that fails (``launch.fused.BLIND_ROUNDS``): a line whose floor is its whole walltime
     #: must still start after them.
     fused_start_margin_seconds: Annotated[StrictInt, Field(ge=0)] = 1800
-    fused_poll_seconds: Annotated[StrictInt, Field(ge=1)] = 30
+    #: At most a minute: the launcher counts rounds without squeue, and health calls a ten-minute-old state dead.
+    fused_poll_seconds: Annotated[StrictInt, Field(ge=1, le=60)] = 30
     #: How long free nodes wait for a ``fused_inbox`` file before they go back; without an inbox they go at once.
     fused_release_grace_seconds: Annotated[StrictInt, Field(ge=0)] = 1800
     fused_reassign: StrictBool = False
@@ -166,7 +173,7 @@ class Scheduler(Strict):
     @field_validator("joint_name")
     @classmethod
     def setup_name(cls, value: str) -> str:
-        if value and (not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", value) or ".." in value):
+        if value and (not SETUP_ID.fullmatch(value) or ".." in value):
             raise ValueError(f"must be a setup name (no separators or '..'), got {value!r}")
         return value
 
@@ -391,8 +398,8 @@ def is_secret_ref(text: str) -> bool:
 
 
 #: Keys the launch uses as the key itself, never as the name of a variable, and the one value that is no key: a file may
-#: not set another. The key comes from the environment (``VLLM_API_KEY``, ``LITELLM_MASTER_KEY``).
-LITERAL_KEYS = frozenset({"config.inference.api_key", "config.inference.litellm_key"})
+#: not set another. The key comes from the environment (``VLLM_API_KEY``).
+LITERAL_KEYS = frozenset({"config.inference.api_key"})
 NO_KEY = "EMPTY"
 
 
@@ -507,7 +514,7 @@ class Experiment(Strict):
         if found := secret_fields(data):
             raise ValueError(
                 f"secret value under {', '.join(found)}: give a key-var reference, never key material (the engine's own "
-                "key comes from VLLM_API_KEY or LITELLM_MASTER_KEY in the environment)"
+                "key comes from VLLM_API_KEY in the environment)"
             )
         return data
 
@@ -967,7 +974,11 @@ def main(argv: list[str] | None = None) -> int:
         else:
             args.out.write_text(text, encoding="utf-8")
         return 0
+    from hpcagent_bench.cluster import experiment  # imports this module
+
     try:
+        # As submit.sh: the file's own plugins and never the shell's, so both accept the same packets.
+        os.environ[agent_plugins.USER_PLUGIN_DIRS_ENV] = experiment.checked_out_plugins(args.file)
         load(args.file)
     except ExperimentFileError as exc:
         print(f"experiment: {exc}", file=sys.stderr)

@@ -1,7 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """submit.sh for a pp model: one job per pipeline's agents under the one setup name (``-p<k>`` only in the job name),
-``SPLIT_PIPELINES=0`` for one job."""
+``scheduler.split_pipelines: false`` for one job."""
 
 import datetime
 import pathlib
@@ -27,16 +27,15 @@ def calls(root: pathlib.Path) -> list[str]:
     return [line for line in (root / "sbatch.calls").read_text().splitlines() if "services.sbatch" in line]
 
 
-@pytest.mark.parametrize("split", [None, "0"], ids=["default", "split-pipelines-zero"])
-def test_forty_problems_of_a_pp_model_submit_two_jobs_of_one_pipeline_each(
-    tmp_path: pathlib.Path, split: str | None
-) -> None:
+@pytest.mark.parametrize("split", [True, False])
+def test_forty_problems_of_a_pp_model_submit_two_jobs_of_one_pipeline_each(tmp_path: pathlib.Path, split: bool) -> None:
     root = tree(tmp_path)
-    extra = {} if split is None else {"SPLIT_PIPELINES": split}
-    done = submit(root, run=forty_kernels(root), SUBMIT="1", **ACCOUNT, **extra)
+    run = forty_kernels(root) | {"scheduler": {"split_pipelines": split}}
+    # The experiment file decides, whatever the shell exports.
+    done = submit(root, run=run, SUBMIT="1", **ACCOUNT, SPLIT_PIPELINES=str(int(not split)))
     assert done.returncode == 0, done.stderr
     jobs = calls(root)
-    if split == "0":
+    if not split:
         assert len(jobs) == 1
         assert not list((root / "experiments").glob(".env.*.p*"))
         return

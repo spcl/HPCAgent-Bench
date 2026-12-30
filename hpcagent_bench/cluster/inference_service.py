@@ -7,25 +7,34 @@ key reference (:func:`launcher_env`). Keys travel only by variable or file name.
 import argparse
 import dataclasses
 import enum
+import http.client
+import json
 import os
 import pathlib
 import re
 import shlex
 import sys
 import time
+import urllib.error
 import urllib.parse
-from collections.abc import Callable, Mapping
+import urllib.request
+import uuid
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from http import HTTPStatus
 
 import pydantic
-from hpcagent_agent import network_policy
+from hpcagent_agent import judge_key, network_policy, run_config
 from hpcagent_agent.coded import Coded
-from hpcagent_agent.driver import harnesses
+from hpcagent_agent.driver import effort, harnesses, key_slots
 from hpcagent_agent.driver.driver_problems import PoolServer
+from hpcagent_agent.tools import registry
+from hpcagent_agent.user_agent import USER_AGENT
 
 from hpcagent_bench import config
+from hpcagent_bench.cache_files import write_atomic
+from hpcagent_bench.cluster.site_schema import SHELL_NAMES
 
 __all__ = [
-    "CLAUDE_KEY_VARIABLE",
     "CLAUDE_MODEL_PINS",
     "ENDPOINT_FILE_KEY",
     "POOL_DIR_KEY",
@@ -34,6 +43,7 @@ __all__ = [
     "Api",
     "Auth",
     "EndpointProvenance",
+    "KeyDemand",
     "ModelList",
     "NodeProvenance",
     "PoolProvenance",
@@ -45,19 +55,22 @@ __all__ = [
     "TunerProvenance",
     "check_model",
     "check_network",
-    "claude_key_variable",
+    "credentials",
     "endpoint_launcher_env",
     "expand_key_env",
     "from_environ",
+    "key_demand",
     "launcher_env",
     "main",
     "missing_model",
     "model_list_headers",
+    "overbooked",
     "pool_launcher_env",
     "pool_servers",
     "provenance",
     "record",
     "required_value",
+    "sent_efforts",
     "served_endpoint",
     "service_harnesses",
     "shell_block",
@@ -104,15 +117,11 @@ class Auth(Coded):
 
 
 def service_harnesses(api: Api, environ: Mapping[str, str]) -> tuple[str, ...]:
-    """The harnesses a service of wire format ``api`` may serve (``Harness.service_api``): claude speaks the
-    Anthropic one directly and the OpenAI one through the per-node proxies (:func:`proxied`), a runner the one it
-    declares."""
+    """The harnesses a service of wire format ``api`` may serve (``Harness.service_api``): claude either one, through the
+    per-node proxies (:func:`proxied`), a runner the one it declares."""
     claude = (harnesses.CLAUDE,)
     return (*claude, *(name for name, spec in harnesses.runners(environ).items() if spec.service_api == api.text))
 
-
-#: Which variable the claude CLI's key belongs in, per auth spelling.
-CLAUDE_KEY_VARIABLE: dict[Auth, str] = {Auth.BEARER: "ANTHROPIC_AUTH_TOKEN", Auth.KEY_HEADER: "ANTHROPIC_API_KEY"}
 
 #: What the run records about its inference, beside the judge databases.
 RECORD_NAME = "inference.json"
@@ -127,6 +136,9 @@ CLAUDE_MODEL_PINS = (
     "ANTHROPIC_DEFAULT_OPUS_MODEL",
     "CLAUDE_CODE_SUBAGENT_MODEL",
 )
+
+#: The caps on what one key serves at once (:mod:`hpcagent_agent.driver.key_slots`).
+KEY_CAPS = ("inference.service.key_parallel", "inference.service.key_agents")
 
 #: The block's keys, all required (a missing one is named, not read as "").
 REQUIRED = (
@@ -150,12 +162,19 @@ class Service:
     tier: str
     api: Api
     auth: Auth
-    #: The variable holding the key, or several comma-separated: one key per slot, each slot serving an equal share
-    #: of the agents (:func:`key_envs`).
+    #: The variable holding the key, or several comma-separated: one key per slot (:func:`key_envs`).
     key_env: str
-    #: The loopback port of key slot 0's proxy when the claude harness reaches the service through the per-node
-    #: LiteLLM proxies (:func:`proxied`), slot k on ``proxy_port + k``; 0 when the agents reach it directly.
+    #: The loopback port of key slot 0's proxy on every agent node (:func:`proxied`), slot k on ``proxy_port + k``; 0
+    #: when the agents call the service themselves.
     proxy_port: int = 0
+
+
+def starred_names(entry: str, environ: Mapping[str, str]) -> list[str]:
+    """The set variables ``NAME*`` stands for: ``NAME`` first, then ``NAME_<n>`` by ``n``."""
+    pattern = re.compile(rf"{re.escape(entry[:-1])}(?:_(\d+))?")
+    # The suffix of each set variable the pattern matches: None for the bare NAME, which sorts first.
+    suffix = {name: match[1] for name in environ if (match := pattern.fullmatch(name)) and environ[name].strip()}
+    return sorted(suffix, key=lambda name: -1 if suffix[name] is None else int(suffix[name]))
 
 
 def expand_key_env(key_env: str, environ: Mapping[str, str]) -> str:
@@ -169,13 +188,7 @@ def expand_key_env(key_env: str, environ: Mapping[str, str]) -> str:
             names.append(entry)
             held.add(environ.get(entry, "").strip())
             continue
-        prefix = entry[:-1]
-        pattern = re.compile(rf"{re.escape(prefix)}(?:_(\d+))?")
-        # The suffix of each set variable the pattern matches: None for the bare NAME, which sorts first.
-        suffix = {name: match[1] for name in environ if (match := pattern.fullmatch(name)) and environ[name].strip()}
-        if not suffix:
-            raise SystemExit(f"INFERENCE_SERVICE_KEY_ENV={entry}: no {prefix} or {prefix}_<n> is set")
-        for name in sorted(suffix, key=lambda name: -1 if suffix[name] is None else int(suffix[name])):
+        for name in starred_names(entry, environ):
             value = environ[name].strip()
             if value in held:
                 print(f"{name} holds a key already listed; dropped", file=sys.stderr)
@@ -183,6 +196,27 @@ def expand_key_env(key_env: str, environ: Mapping[str, str]) -> str:
             held.add(value)
             names.append(name)
     return ",".join(names)
+
+
+#: Credentials a role reads from its environment: the engine's weights and the router's web search.
+ROLE_CREDENTIALS = frozenset({"HF_TOKEN", "SERPAPI_API_KEY", "WEBSEARCH_LLM_API_KEY"})
+#: Names that spell a setting or belong to Slurm, never a credential of the submitter.
+NO_CREDENTIALS = ("HPCAGENT_BENCH_", "SLURM", "PMI")
+
+
+def credentials(environ: Mapping[str, str]) -> list[str]:
+    """The set variables run_cluster.sh stops exporting before its first step: what holds a credential by its name but
+    for :data:`ROLE_CREDENTIALS` and settings, and the keys the setup's service names, however they are spelled."""
+    named: list[str] = []
+    for entry in (name.strip() for name in environ.get("INFERENCE_SERVICE_KEY_ENV", "").split(",") if name.strip()):
+        named += starred_names(entry, environ) if entry.endswith("*") else [entry]
+    kept = ROLE_CREDENTIALS.union(SHELL_NAMES.values())
+    return sorted(
+        name
+        for name in environ
+        if name in named
+        or (judge_key.holds_credential(name) and name not in kept and not name.startswith(NO_CREDENTIALS))
+    )
 
 
 def key_envs(service: Service) -> tuple[str, ...]:
@@ -196,13 +230,11 @@ def agent_harness() -> str:
     return str(config.get("agent.harness") or harnesses.CLAUDE)
 
 
-def proxied(api: Api, key_env: str) -> bool:
-    """Whether the claude harness reaches a service through the per-node LiteLLM proxies: an OpenAI-only service
-    (the CLI speaks the Anthropic wire format alone), or several keys (one proxy per key). The proxies hold the keys,
-    so no agent sees one, and an isolated agent reaches them as plain ``http://`` loopback endpoints."""
-    claude = agent_harness() == harnesses.CLAUDE
-    slots = [name for name in key_env.split(",") if name.strip()]
-    return claude and (api is Api.OPENAI or len(slots) > 1)
+def proxied() -> bool:
+    """Whether the agents reach their service through the per-node LiteLLM proxies, one per key: every claude setup. The
+    proxies hold the keys, so no agent sees one, an isolated agent reaches them as plain ``http://`` loopback endpoints,
+    and the caps per key hold. A runner calls the service itself, with its one key."""
+    return agent_harness() == harnesses.CLAUDE
 
 
 #: ``LITELLM_PORT`` when unset (run_cluster.sh's default).
@@ -231,9 +263,24 @@ def required_value(environ: Mapping[str, str], key: str) -> str:
     return value
 
 
+def unset_names(environ: Mapping[str, str]) -> list[str]:
+    """Why the service block or a key it names is not set in ``environ``, every reason at once, by variable name."""
+    config_keys = {name: dotted for dotted, name in SHELL_NAMES.items()}
+    unset = [f"{key} ({config_keys[key]})" for key in REQUIRED if not environ.get(key, "").strip()]
+    reasons = [f"a service setup must set {', '.join(unset)}"] if unset else []
+    for entry in (name.strip() for name in environ.get("INFERENCE_SERVICE_KEY_ENV", "").split(",") if name.strip()):
+        if entry.endswith("*") and not starred_names(entry, environ):
+            reasons.append(f"INFERENCE_SERVICE_KEY_ENV={entry}: no {entry[:-1]} or {entry[:-1]}_<n> is set")
+        elif not entry.endswith("*") and not environ.get(entry, "").strip():
+            reasons.append(f"{entry} is not set in the launching environment; export the service key there")
+    return reasons
+
+
 def from_environ(environ: Mapping[str, str]) -> Service:
     """The setup's service block, fully checked. Raises SystemExit with the offending key."""
-    provider, base_url, model, tier, api, auth, key_env = (required_value(environ, key) for key in REQUIRED)
+    if unset := unset_names(environ):
+        raise SystemExit("; ".join(unset))
+    provider, base_url, model, tier, api, auth, key_env = (environ[key].strip() for key in REQUIRED)
     key_env = expand_key_env(key_env, environ)
     try:
         wire = Api.parse(api)
@@ -243,7 +290,7 @@ def from_environ(environ: Mapping[str, str]) -> Service:
         spelling = Auth.parse(auth)
     except ValueError as exc:
         raise SystemExit(f"INFERENCE_SERVICE_AUTH={auth!r} is not an auth spelling: {exc}") from exc
-    port = int(environ.get("LITELLM_PORT", "").strip() or DEFAULT_PROXY_PORT) if proxied(wire, key_env) else 0
+    port = int(environ.get("LITELLM_PORT", "").strip() or DEFAULT_PROXY_PORT) if proxied() else 0
     resolved = Service(provider, base_url, model, tier, wire, spelling, key_env, port)
     # A service setup must declare zero inference nodes.
     nodes = environ.get("INFERENCE_NODES", "0").strip() or "0"
@@ -260,11 +307,20 @@ def from_environ(environ: Mapping[str, str]) -> Service:
     names = key_envs(resolved)
     if not names:
         raise SystemExit("INFERENCE_SERVICE_KEY_ENV names no variable")
-    if len(names) > 1 and not resolved.proxy_port:
-        raise SystemExit(f"INFERENCE_SERVICE_KEY_ENV names {len(names)} keys; only the claude harness splits keys")
-    for name in names:
-        if not environ.get(name, "").strip():
-            raise SystemExit(f"{name} is not set in the launching environment; export the service key there")
+    if not resolved.proxy_port:
+        # A cap or a second key is held by the proxies' leases (key_slots), which a runner does not take.
+        if len(names) > 1:
+            raise SystemExit(f"INFERENCE_SERVICE_KEY_ENV names {len(names)} keys; only the claude harness splits keys")
+        if capped := [key for key in KEY_CAPS if config.get(key)]:
+            raise SystemExit(f"{', '.join(capped)}: only the claude harness holds a cap per key, not {harness}")
+    if config.get("inference.service.proxies"):
+        raise SystemExit("inference.service.proxies: the launch computes it, one proxy per key")
+    if config.get("inference.temperature") is not None:
+        raise SystemExit("inference.temperature: only a server of ours takes another temperature (run.temperatures)")
+    if "search" in environ.get(registry.PACKET_TOOLS_ENV, "").split(",") and not config.get("websearch.llm.base_url"):
+        raise SystemExit("websearch.llm.base_url: the web search has no key of a hosted service: name its own model")
+    if resolved.api is Api.OPENAI and resolved.auth is not Auth.BEARER:
+        raise SystemExit("INFERENCE_SERVICE_AUTH: an OpenAI-format service takes its key as bearer alone")
     # One key per slot: a name listed twice, or two names holding the same key, would double that key's load.
     holder: dict[str, str] = {}
     for name in names:
@@ -275,27 +331,19 @@ def from_environ(environ: Mapping[str, str]) -> Service:
     return resolved
 
 
-def claude_key_variable(service: Service) -> str:
-    """The environment variable the claude CLI's key belongs in for this service."""
-    return CLAUDE_KEY_VARIABLE[service.auth]
-
-
 def launcher_env(service: Service) -> dict[str, str]:
-    """The endpoint values run_cluster.sh exports, in the names every consumer reads: one replica, and
-    VLLM_MASTER_HOST emptied (no node serves this setup). A proxied service (:func:`proxied`) stripes the agents over
-    its key slots' loopback proxies instead (``INFERENCE_SERVICE_PROXIES`` of them, which run_cluster.sh starts on
-    every agent node); the hosted base URL stays ``VLLM_BASE_URL`` for the judge."""
+    """The endpoint values run_cluster.sh exports, in the names every consumer reads, VLLM_MASTER_HOST emptied (no node
+    serves this setup): a proxied service's replicas are its key slots' loopback proxies
+    (``INFERENCE_SERVICE_PROXIES`` of them, which every agent node starts), a direct one's the service."""
     via_proxy = bool(service.proxy_port)
-    pins = dict.fromkeys(CLAUDE_MODEL_PINS, service.model) if service.api is Api.ANTHROPIC or via_proxy else {}
     replicas = ",".join(proxy_urls(service)) if via_proxy else service.base_url
     return {
-        **pins,
+        **dict.fromkeys(CLAUDE_MODEL_PINS, service.model),
         "VLLM_MASTER_HOST": "",
         "VLLM_BASE_URL": service.base_url,
         "VLLM_REPLICA_URLS": replicas,
         "VLLM_SERVED_MODEL": service.model,
         "INFERENCE_KEY_ENV": service.key_env,
-        "INFERENCE_CLAUDE_KEY_VARIABLE": claude_key_variable(service),
         "INFERENCE_SERVICE_PROXIES": str(len(key_envs(service))) if via_proxy else "0",
     }
 
@@ -432,18 +480,106 @@ def model_list_headers(service: Service, key: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {key}"}
 
 
-#: Waits between model-list attempts a throttled or unreachable service gets, doubling from the first to the last,
-#: seconds: the launch waits it out and never refuses on it (user 12-01: a throttled key is retried over time).
+def sent_efforts(environ: Mapping[str, str]) -> list[str]:
+    """The efforts that the agents of the job send (:func:`effort.current`), "" for none. The setups of a joint job have
+    a run file each (``launch/prepare.py``)."""
+    folder = environ.get("RUN_DIR", "").strip()
+    runs = pathlib.Path(folder, "setups").glob("*.run.json") if folder else ()
+    setups: list[Mapping[str, str]] = [{**environ, run_config.RUN_ENV: str(run)} for run in runs]
+    return sorted({effort.current(setup) for setup in setups or [environ]})
+
+
+def agent_request(service: Service, key: str, rung: str) -> urllib.request.Request:
+    """The smallest request that an agent of the setup could send: a reply of a few tokens at effort ``rung``."""
+    headers = {**USER_AGENT, **model_list_headers(service, key), "Content-Type": "application/json"}
+    body: dict[str, object] = {
+        "model": service.model,
+        "max_tokens": 16,
+        "messages": [{"role": "user", "content": "Reply with ok."}],
+    }
+    if service.api is Api.ANTHROPIC:
+        # The names a key goes under (hpcagent_agent.node.service_config) and the session, which some gateways ask for.
+        headers |= {"x-api-key": key, "anthropic-version": "2023-06-01", "x-claude-code-session-id": str(uuid.uuid4())}
+        body |= {"output_config": {"effort": rung}} if rung else {}
+    else:
+        body |= {"reasoning_effort": rung} if rung else {}
+    route = "messages" if service.api is Api.ANTHROPIC else "chat/completions"
+    return urllib.request.Request(f"{service.base_url.rstrip('/')}/{route}", json.dumps(body).encode(), headers)
+
+
+#: Waits between the attempts a throttled or unreachable service gets, doubling from the first to the last, seconds: the
+#: launch waits it out and never refuses on it (user 12-01: a throttled key is retried over time).
 CHECK_WAITS = (30.0, 600.0)
+#: How long the service has for the first request of an agent, which may start a model or wait in its queue.
+REPLY_TIMEOUT_S = 300.0
+#: What a service says of an account that has nothing left, whatever the status.
+OUT_OF_CREDIT = re.compile(r"\bcredits?\b|\bbilling\b|insufficient[ _](balance|quota|funds)", re.IGNORECASE)
+#: How much of a service's answer a message quotes.
+QUOTED_CHARS = 500
 
 
-def transient(exc: Exception) -> bool:
-    """Whether a model-list failure may pass with time: a 429, a 5xx, or a lost or refused connection."""
-    import urllib.error
+class Answer(pydantic.BaseModel):
+    """What a service answered a request of the launch check."""
 
-    if isinstance(exc, urllib.error.HTTPError):
-        return exc.code == 429 or exc.code >= 500
-    return isinstance(exc, OSError)
+    model_config = pydantic.ConfigDict(frozen=True)
+
+    status: int
+    #: Without the key, which a service may repeat.
+    text: str
+
+    @property
+    def refused(self) -> bool:
+        return self.status >= HTTPStatus.BAD_REQUEST
+
+    @property
+    def out_of_credit(self) -> bool:
+        return self.status == HTTPStatus.PAYMENT_REQUIRED or bool(self.refused and OUT_OF_CREDIT.search(self.text))
+
+    def said(self) -> str:
+        """The refusal in the service's words."""
+        account = "the account is out of credit: " if self.out_of_credit else ""
+        return f"{account}HTTP {self.status}: {' '.join(self.text.split())[:QUOTED_CHARS]}"
+
+
+def ask(request: urllib.request.Request, key: str, timeout: float) -> Answer:
+    """What the service answers ``request``. What may pass with time raises :class:`OSError`: a 429, a 5xx, or a lost or
+    refused connection."""
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            status, body = response.status, response.read()
+    except urllib.error.HTTPError as exc:
+        with exc:
+            status, body = exc.code, exc.read()
+    except http.client.HTTPException as exc:
+        raise ConnectionError(f"the reply broke off: {exc}") from exc
+    answer = Answer(status=status, text=body.decode("utf-8", "replace").replace(key, "<key>"))
+    if status == HTTPStatus.TOO_MANY_REQUESTS or status >= HTTPStatus.INTERNAL_SERVER_ERROR:
+        raise ConnectionError(answer.said())
+    return answer
+
+
+def key_refusal(service: Service, key: str, efforts: Sequence[str], timeout: float) -> str:
+    """Why ``service`` does not serve the setup's model to ``key``, "" when it does: it lists the model and answers an
+    agent's request at each of ``efforts``. A failure that may pass with time raises (:func:`ask`). A request that it
+    refuses as invalid ends the launch, since every agent would send the same."""
+    url = f"{service.base_url.rstrip('/')}/models"
+    listed = ask(urllib.request.Request(url, headers={**USER_AGENT, **model_list_headers(service, key)}), key, timeout)
+    if listed.refused:
+        return f"cannot list the models of {url}: {listed.said()}"
+    try:
+        listing = ModelList.model_validate_json(listed.text)
+    except ValueError as exc:
+        return f"cannot list the models of {url}: {exc}"
+    if missing := missing_model(listing, service.model):
+        return missing
+    for rung in efforts:
+        answer = ask(agent_request(service, key, rung), key, REPLY_TIMEOUT_S)
+        if answer.status == HTTPStatus.BAD_REQUEST and not answer.out_of_credit:
+            sent = f"at effort {rung} (agent.effort, agent.effort_ladder)" if rung else "without an effort"
+            raise SystemExit(f"{service.model} refuses an agent's request {sent}: {answer.said()}; refusing to launch")
+        if answer.refused:
+            return f"no reply from {service.model}: {answer.said()}"
+    return ""
 
 
 def check_model(
@@ -451,36 +587,91 @@ def check_model(
     environ: Mapping[str, str],
     timeout: float = 30.0,
     sleep: Callable[[float], None] = time.sleep,
-) -> None:
-    """Refuse the launch unless the service lists the setup's exact model to every key the setup names: a model or
-    endpoint that is gone, or a key without access, ends the job before any node starts. A throttled, failing (5xx)
-    or unreachable service is asked again after a doubling wait (:data:`CHECK_WAITS`) for as long as the job runs.
-    The key is read by variable name and never printed."""
-    import urllib.request
-
-    url = f"{service.base_url.rstrip('/')}/models"
+) -> Service:
+    """``service`` with the keys it accepts: each is asked for the model list and one reply (:func:`key_refusal`), and one
+    it refuses, or that does not see the setup's exact model, is left out by name. The launch is refused when no key is
+    left, or when the service takes no such request. A key that is throttled, or
+    asked while the service fails (5xx) or is unreachable, stays: with no accepted key beside it, the service is asked
+    again after a doubling wait (:data:`CHECK_WAITS`) for as long as the job runs. No key is printed."""
     first, last = CHECK_WAITS
-    for name in key_envs(service):
-        request = urllib.request.Request(url, headers=model_list_headers(service, environ[name]))
-        waits = 0
-        while True:
+    efforts = sent_efforts(environ)
+    accepted: list[str] = []
+    refused: dict[str, str] = {}
+    waits = 0
+    while True:
+        waiting = {}
+        for name in key_envs(service):
+            if name in accepted or name in refused:
+                continue
             try:
-                with urllib.request.urlopen(request, timeout=timeout) as response:
-                    listing = ModelList.model_validate_json(response.read())
-                break
-            except (OSError, ValueError) as exc:
-                if not transient(exc):
-                    raise SystemExit(f"cannot list the models of {url} with the key in {name}: {exc}") from exc
-                wait = min(last, first * 2.0 ** min(waits, 16))
-                print(
-                    f"inference_service: {url} with the key in {name}: {exc}; asking again in {wait:.0f} s",
-                    file=sys.stderr,
-                    flush=True,
-                )
-                sleep(wait)
-                waits += 1
-        if (reason := missing_model(listing, service.model)) is not None:
-            raise SystemExit(f"{reason} (key {name}); refusing to launch")
+                refusal = key_refusal(service, environ[name], efforts, timeout)
+            except OSError as exc:
+                waiting[name] = exc
+                continue
+            if refusal:
+                refused[name] = refusal
+                print(f"inference_service: the key in {name} is left out: {refusal}", file=sys.stderr, flush=True)
+            else:
+                accepted.append(name)
+        if accepted or not waiting:
+            break
+        wait = min(last, first * 2.0 ** min(waits, 16))
+        for name, failure in waiting.items():
+            again = f"asking again in {wait:.0f} s"
+            print(f"inference_service: the key in {name}: {failure}; {again}", file=sys.stderr, flush=True)
+        sleep(wait)
+        waits += 1
+    kept = [name for name in key_envs(service) if name not in refused]
+    if not kept:
+        reasons = "; ".join(f"{name}: {why}" for name, why in refused.items())
+        raise SystemExit(f"no key opens {service.model} ({reasons}); refusing to launch")
+    return dataclasses.replace(service, key_env=",".join(kept))
+
+
+class KeyDemand(pydantic.BaseModel):
+    """What one job asks of its service's keys. A key is named by its digest, as its leases are."""
+
+    model_config = pydantic.ConfigDict(extra="forbid", frozen=True)
+
+    setup: str
+    #: The agents it runs at once.
+    agents: int
+    #: ``inference.service.key_parallel``.
+    parallel: int
+    keys: frozenset[str]
+
+
+def key_demand(service: Service, environ: Mapping[str, str]) -> KeyDemand | None:
+    """The demand of the setup of ``environ`` on its keys, None when they have no cap (a runner has none either)."""
+    parallel = config.current().inference.service.key_parallel
+    if not parallel:
+        return None
+    return KeyDemand(
+        setup=required_value(environ, "SETUP"),
+        agents=int(required_value(environ, "AGENT_NODES")) * int(required_value(environ, "AGENTS_PER_NODE")),
+        parallel=parallel,
+        keys=frozenset(key_slots.digest(environ[name]) for name in key_envs(service)),
+    )
+
+
+def overbooked(demands: Iterable[KeyDemand]) -> list[str]:
+    """A line for each group of ``demands`` that share keys and start more agents at once than those keys serve."""
+    groups: list[list[KeyDemand]] = []
+    for demand in demands:
+        sharing = [group for group in groups if any(demand.keys & other.keys for other in group)]
+        groups = [group for group in groups if group not in sharing]
+        groups.append([*(other for group in sharing for other in group), demand])
+    lines = []
+    for group in groups:
+        # Every setup holds its own cap on the same lease files, so the largest one is what a key serves.
+        served = len(frozenset().union(*(demand.keys for demand in group))) * max(demand.parallel for demand in group)
+        agents = sum(demand.agents for demand in group)
+        if agents > served:
+            lines.append(
+                f"keys: {', '.join(demand.setup for demand in group)} start {agents} agents at once on keys that serve "
+                f"{served} (inference.service.key_parallel): {agents - served} hold their nodes and wait"
+            )
+    return lines
 
 
 def check_network(service: Service, environ: Mapping[str, str]) -> None:
@@ -511,12 +702,8 @@ def write_pool_server(pool: pathlib.Path, environ: Mapping[str, str]) -> pathlib
         ce_env=required_value(environ, "INFERENCE_CE_ENV"),
         run_id=run_id,
     )
-    servers = pool / "servers"
-    servers.mkdir(parents=True, exist_ok=True)
-    path = servers / f"{run_id}.json"
-    staged = servers / f".{run_id}.{os.getpid()}"
-    staged.write_text(server.model_dump_json() + "\n", encoding="utf-8")
-    staged.replace(path)
+    path = pool / "servers" / f"{run_id}.json"
+    write_atomic(path, (server.model_dump_json() + "\n").encode())
     return path
 
 
@@ -631,9 +818,9 @@ class TunerProvenance(pydantic.BaseModel):
 Provenance = NodeProvenance | ServiceProvenance | EndpointProvenance | PoolProvenance | TunerProvenance
 
 
-def provenance(environ: Mapping[str, str]) -> Provenance:
+def provenance(environ: Mapping[str, str], checked: Service | None = None) -> Provenance:
     """What produced this run's tokens: engine, image and checkpoint, or provider, model id and TIER (unrecoverable
-    afterwards)."""
+    afterwards). ``checked`` is the setup's service with the keys it accepts (:func:`check_model`)."""
     declared = source(environ)
     if declared is Source.NONE:
         return TunerProvenance(tuner=environ.get("TUNER", "").strip())
@@ -662,7 +849,7 @@ def provenance(environ: Mapping[str, str]) -> Provenance:
             model=environ.get("VLLM_MODEL", "").strip(),
             pool=pool,
         )
-    service = from_environ(environ)
+    service = checked or from_environ(environ)
     return ServiceProvenance(
         provider=service.provider,
         model=service.model,
@@ -673,9 +860,9 @@ def provenance(environ: Mapping[str, str]) -> Provenance:
     )
 
 
-def record(run_dir: pathlib.Path, environ: Mapping[str, str]) -> Provenance:
-    """Write the run's inference provenance and return it (holds no key by construction)."""
-    written = provenance(environ)
+def record(run_dir: pathlib.Path, environ: Mapping[str, str], checked: Service | None = None) -> Provenance:
+    """Write the run's inference provenance (:func:`provenance`) and return it (holds no key by construction)."""
+    written = provenance(environ, checked)
     run_dir.mkdir(parents=True, exist_ok=True)
     (run_dir / RECORD_NAME).write_text(written.model_dump_json(indent=2) + "\n", encoding="utf-8")
     return written
@@ -685,42 +872,57 @@ def main(argv: list[str]) -> int:
     """Command line: resolve a setup's inference source, or check that its model is listed and reachable."""
     parser = argparse.ArgumentParser(description="Resolve a setup's inference source.")
     parser.add_argument("--export", action="store_true", help="print the endpoint block for the launcher to eval")
-    parser.add_argument(
-        "--check-model",
-        action="store_true",
-        help="fail unless a service setup's endpoint lists its exact model to every key",
-    )
+    parser.add_argument("--check-model", action="store_true", help="keep the keys that open the model")
     parser.add_argument(
         "--check-network",
         action="store_true",
         help="fail when a service setup's agent network policy cannot reach its endpoint",
     )
     parser.add_argument("--record", type=pathlib.Path, help="write the run's inference provenance into this directory")
+    parser.add_argument("--credentials", action="store_true", help="print the set variables no step may inherit")
+    parser.add_argument("--key-demand", action="store_true", help="print what a service setup asks of its keys")
+    parser.add_argument(
+        "--report-key-demand", action="store_true", help="name the overbooked keys of the jobs on stdin"
+    )
     parser.add_argument(
         "--write-endpoint", type=pathlib.Path, help="publish this serving job's keyed endpoint as this endpoint.json"
     )
     parser.add_argument("--write-pool", type=pathlib.Path, help="publish this serving run's replicas into this pool")
     args = parser.parse_args(argv)
+    if args.credentials:
+        print(" ".join(credentials(os.environ)))
+        return 0
+    if args.report_key_demand:
+        for line in overbooked(KeyDemand.model_validate_json(row) for row in sys.stdin):
+            print(line)
+        return 0
     if args.write_endpoint is not None:
         write_endpoint(args.write_endpoint, os.environ)
         return 0
     if args.write_pool is not None:
         print(write_pool_server(args.write_pool, os.environ))
         return 0
-    if args.check_model and source(os.environ) is Source.SERVICE:
-        check_model(from_environ(os.environ), os.environ)
-    if args.check_network and source(os.environ) is Source.SERVICE:
-        check_network(from_environ(os.environ), os.environ)
+    declared = source(os.environ)
+    service = None
+    if declared is Source.SERVICE:
+        service = from_environ(os.environ)
+        if args.check_network:
+            check_network(service, os.environ)
+        if args.check_model:
+            service = check_model(service, os.environ)
+        if args.key_demand and (demand := key_demand(service, os.environ)) is not None:
+            print(demand.model_dump_json())
     if args.record is not None:
-        record(args.record, os.environ)
+        record(args.record, os.environ, service)
     if args.export:
-        declared = source(os.environ)
-        if declared is Source.ENDPOINT:
+        if service is not None:
+            exported = launcher_env(service)
+        elif declared is Source.ENDPOINT:
             exported = endpoint_launcher_env(served_endpoint(os.environ))
         elif declared is Source.POOL:
             exported = pool_launcher_env(os.environ)
         else:
-            exported = launcher_env(from_environ(os.environ))
+            raise SystemExit(f"--export: a {declared.text} setup resolves no endpoint here")
         print(shell_block(exported))
     return 0
 

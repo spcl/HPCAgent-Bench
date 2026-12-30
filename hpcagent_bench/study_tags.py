@@ -174,7 +174,7 @@ class Registry:
     lightness_step: float
     studies: Names
     models: dict[str, ModelEntry]
-    #: Standalone optimizers (DaCe, CPF): shapes after the models, see :func:`optimizer_name`.
+    #: Standalone optimizers (DaCe, CPF): shapes after the models.
     optimizers: Names
     packets: Names
     packet_defs: dict[str, PacketDef]
@@ -190,7 +190,7 @@ class Registry:
     study_baselines: dict[str, "BaselineSpec"]
     #: kind -> {spelling: the tag it names}, so an alias never takes its own colour slot.
     aliases: dict[str, Names]
-    #: study -> the run-root prefixes its fused owed waves write (:func:`owed_run_roots_of`).
+    #: study -> the run-root prefixes its fused owed waves write.
     owed_run_roots: dict[str, tuple[str, ...]] = dataclasses.field(default_factory=dict[str, tuple[str, ...]])
 
 

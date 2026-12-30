@@ -96,7 +96,8 @@ def call(setup: str, kernel: str, tokens: float, job: str = "j1", ts: int = 1000
 
 
 def frame(rows: list[dict[str, object]]) -> pd.DataFrame:
-    return pd.DataFrame(rows)
+    """``rows`` as an extract holds them; a row that names no slot ran outside a designed repeat, in slot 1."""
+    return pd.DataFrame([{"slot": 1, **row} for row in rows])
 
 
 def observations(rows: list[dict[str, object]], tmp_path: pathlib.Path) -> pathlib.Path:

@@ -10,7 +10,7 @@ import pathlib
 import pytest
 
 from hpcagent_bench.harness import artifacts
-from hpcagent_bench.results import bundle, transcripts
+from hpcagent_bench.results import bundle, collect, transcripts
 from tests import test_artifacts
 
 #: The transcript files of the packed episode, in its worker directory.
@@ -33,7 +33,7 @@ def sha(path: pathlib.Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def index_rows(out: pathlib.Path) -> dict[str, list[str]]:
+def index_rows(out: pathlib.Path) -> dict[str, bundle.IndexRow]:
     return bundle.read_index(out)
 
 
@@ -147,6 +147,49 @@ def test_an_earlier_tar_with_copy_false_is_indexed_where_it_is(tmp_path: pathlib
     assert bundle.bundle(manifest, out) == []
     assert not (out / "paper").exists()
     (row,) = index_rows(out).values()
-    assert row[4:] == ["paper/runs.tar.zst", "256", sha(earlier), str(earlier)]
+    assert (row.tar, row.bytes, row.sha256, row.location) == ("paper/runs.tar.zst", 256, sha(earlier), str(earlier))
     assert (out / bundle.SUMS).read_text() == f"{sha(earlier)}  {earlier}\n"
     assert "(in place: " in (out / bundle.README).read_text()
+
+
+def removing(tmp_path: pathlib.Path, *names: str) -> bundle.Manifest:
+    """The manifest of the run roots ``names`` under ``tmp_path``, each to be removed."""
+    entry = '[[source]]\nphase = "p"\nname = "{0}"\nruns = "{1}/{0}"\nremove = true\n'
+    text = "".join(entry.format(name, tmp_path) for name in names)
+    return bundle.load(write_manifest(tmp_path / "m.toml", text))
+
+
+def test_a_root_is_removed_only_when_its_tar_is_placed_and_indexed(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """# Reproducer: the root went first, and a bundle killed after it left the only copy in ``.staging``, in no index.
+    A root that stays is named by the next bundle, whose tar may be older than it."""
+    run = test_artifacts.run_dir(tmp_path / "r", "900")
+    artifacts.pack_run(run, remove_loose=True)
+    out = tmp_path / "bundle"
+
+    def killed(copy: pathlib.Path, *, threads: int) -> None:
+        (row,) = index_rows(out).values()
+        assert sha(out / row.location) == row.sha256
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch, pytest.raises(KeyboardInterrupt):
+        patch.setattr(collect, "remove_sources", killed)
+        bundle.bundle(removing(tmp_path, "r"), out)
+    assert run.is_dir()
+    (failure,) = bundle.bundle(removing(tmp_path, "r"), out)
+    assert "bundled before" in failure and run.is_dir()
+    (out / bundle.INDEX).unlink()
+    assert bundle.bundle(removing(tmp_path, "r"), out) == []
+    assert not run.exists() and not (out / bundle.STAGING).exists()
+
+
+def test_a_source_with_a_malformed_file_stops_no_other(tmp_path: pathlib.Path) -> None:
+    """# Reproducer: a truncated ``tokens.json`` ended the bundle with a ValidationError."""
+    bad = test_artifacts.run_dir(tmp_path / "bad", "900")
+    (bad / test_artifacts.WORKER / "tokens.json").write_text("{")
+    artifacts.pack_run(test_artifacts.run_dir(tmp_path / "good", "901"))
+    (failure,) = bundle.bundle(removing(tmp_path, "bad", "good"), tmp_path / "bundle")
+    assert failure.startswith("p/bad.tar.zst: ")
+    assert set(index_rows(tmp_path / "bundle")) == {"p/good.tar.zst"}
+    assert bad.is_dir() and not (tmp_path / "good").exists()

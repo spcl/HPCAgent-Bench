@@ -331,7 +331,7 @@ def test_skills_are_read_off_the_recorded_packet_not_the_setup_name(
     rows = [{**row, **spent(0.0)} for row in rows]
     if via_csv:
         path = tmp_path / "observations.csv"
-        pd.DataFrame(rows).to_csv(path, index=False)
+        pd.DataFrame(rows).assign(slot=1).to_csv(path, index=False)
         frame_all = studies.setup_rows(path, prefix="", card=PACKET_ONLY)
     else:
         frame_all = pd.DataFrame(rows)
@@ -354,7 +354,7 @@ def test_control_rows_is_exactly_the_no_packet_setup(tmp_path: pathlib.Path) -> 
         {"setup": "llr40-qwen38-c-lang-skills", "packet": "lang-skills"},
         {"setup": "llr40-qwen38-c", "packet": ""},
     ]
-    pd.DataFrame([{**row, **spent(0.0)} for row in rows]).to_csv(path, index=False)
+    pd.DataFrame([{**row, **spent(0.0)} for row in rows]).assign(slot=1).to_csv(path, index=False)
 
     frame_all = studies.setup_rows(path, prefix="", card=PACKET_ONLY)
     control = plot.control_rows(frame_all)
@@ -406,7 +406,7 @@ def test_a_treatment_setup_pairs_against_its_control_by_model_and_language(
                 "native_ns": 1000.0 / speedup
             })  # fmt: skip
             rows.append({**base, "row_kind": "episode", "speedup": None, **spent(1000.0)})
-    pd.DataFrame(rows).to_csv(path, index=False)
+    pd.DataFrame(rows).assign(slot=1).to_csv(path, index=False)
 
     frame_all = studies.setup_rows(path, prefix="")
     treated = frame_all[frame_all.setup == "llr40-oss120b-c-cpf-tool"]
@@ -873,7 +873,7 @@ def one_setup_observations_csv(tmp_path: pathlib.Path) -> pathlib.Path:
                 {**row, "language": "c", "packet": packet} for row in observation_rows(setup, base * factor, 1000.0 / factor)
             ]  # fmt: skip
     path = tmp_path / "observations.csv"
-    pd.DataFrame(rows).to_csv(path, index=False)
+    pd.DataFrame(rows).assign(slot=1).to_csv(path, index=False)
     return path
 
 
@@ -927,8 +927,8 @@ def test_the_experiment_route_reads_every_observations_file(
         {**row, "language": "c", "packet": "skills"} for row in observation_rows("exp-qwen38-c-skills", 2.4, 900.0)
     ]
     blind, scored = tmp_path / "blind.csv", tmp_path / "scored.csv"
-    pd.DataFrame(control).to_csv(blind, index=False)
-    pd.DataFrame(treated).to_csv(scored, index=False)
+    pd.DataFrame(control).assign(slot=1).to_csv(blind, index=False)
+    pd.DataFrame(treated).assign(slot=1).to_csv(scored, index=False)
 
     options = plot.build_parser().parse_args(
         [
@@ -1572,7 +1572,7 @@ def test_a_pair_without_a_common_solve_keeps_its_row_its_rates_and_its_cost(
 def test_a_treatment_that_solves_nothing_is_drawn(tmp_path: pathlib.Path) -> None:
     """The command route, end to end: the figure and the table with its 0 of 8."""
     obs = tmp_path / "obs.csv"
-    experiment_frame({CONTROL: (2.0,) * 8, TREATED: (None,) * 8}).to_csv(obs, index=False)
+    experiment_frame({CONTROL: (2.0,) * 8, TREATED: (None,) * 8}).assign(slot=1).to_csv(obs, index=False)
     out = tmp_path / "fig.pdf"
     plot.plot(plot.Options(observations=[obs], experiment="exp", treatment=["lang-skills"], out=out))
     assert out.exists()

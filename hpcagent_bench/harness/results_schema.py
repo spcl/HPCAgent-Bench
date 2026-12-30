@@ -9,6 +9,7 @@ import functools
 import pathlib
 import sqlite3
 import threading
+import time
 
 from relayout.ops import Action
 
@@ -21,6 +22,7 @@ __all__ = [
     "GRADE_KEY",
     "GRADE_REQUEST_KINDS",
     "GRID_KIND",
+    "JOURNAL_RETRY_S",
     "LAZY_TABLES",
     "LIBRARY_KIND",
     "LOCAL_JOB",
@@ -46,6 +48,7 @@ __all__ = [
     "lazy_table_sql",
     "open_db",
     "schema_version",
+    "set_journal",
     "table_names",
 ]
 
@@ -53,7 +56,7 @@ __all__ = [
 SCHEMA_PATH = paths.PACKAGE / "harness" / "schema.sql"
 #: The schema's name, and its ``PRAGMA user_version``.
 SCHEMA_NAME = "hb-results-v1.0"
-SCHEMA_VERSION = 47
+SCHEMA_VERSION = 50
 #: ``episodes.job`` of a run outside Slurm.
 LOCAL_JOB = 0
 #: The uid of the run a process writes rows for (results.run_identity; run_cluster.sh exports it).
@@ -64,9 +67,10 @@ UNKNOWN_RUN_UID = "0"
 #: exclusively through a checkpoint, as long as the filesystem stalls it: wait, never fail, on a lock. A recording
 #: that gives up loses its grade, so this is the judge's own limit on one call.
 BUSY_TIMEOUT_S = 1800.0
-#: Switching a new file to WAL takes it exclusively and SQLite does not wait on that lock, so threads opening one file
-#: at once (a judge's first handlers) set up the journal and the schema one at a time.
+#: Threads opening one file at once (a judge's first handlers) set up the journal and the schema one at a time.
 OPEN_LOCK = threading.Lock()
+#: Seconds between two tries of :func:`set_journal`.
+JOURNAL_RETRY_S = 0.05
 #: The harness of a setup that names none: Claude Code.
 DEFAULT_HARNESS = "claude"
 #: The study tables (ICML B6, :mod:`hpcagent_bench.harness.study_rows`): the planned assignments and the evidence
@@ -198,6 +202,21 @@ def create_schema(conn: sqlite3.Connection, where: str) -> None:
                 statement = ""
 
 
+def set_journal(conn: sqlite3.Connection, journal: str) -> None:
+    """Put the file of ``conn`` in ``journal`` mode. A switch takes the file exclusively and SQLite does not wait on that
+    lock, whatever the busy timeout, so this waits as long: the workers of a job open one file at once."""
+    deadline = time.monotonic() + BUSY_TIMEOUT_S
+    while True:
+        try:
+            conn.execute(f"PRAGMA journal_mode = {journal}")
+        except sqlite3.OperationalError as exc:
+            if exc.sqlite_errorcode != sqlite3.SQLITE_BUSY or time.monotonic() >= deadline:
+                raise
+            time.sleep(JOURNAL_RETRY_S)
+        else:
+            return
+
+
 def open_db(path: str | pathlib.Path, journal: str = "WAL") -> sqlite3.Connection:
     """Open ``path`` for writing (``journal`` mode, busy timeout, foreign keys), creating schema in a new file and
     missing :data:`LAZY_TABLES`. WAL keeps lock state in shared memory of one host, so multi-node writers pass
@@ -209,7 +228,7 @@ def open_db(path: str | pathlib.Path, journal: str = "WAL") -> sqlite3.Connectio
     conn = sqlite3.connect(target.as_uri(), uri=True, timeout=BUSY_TIMEOUT_S)
     try:
         with OPEN_LOCK:
-            conn.execute(f"PRAGMA journal_mode = {journal}")
+            set_journal(conn, journal)
             if not check_schema(conn, str(target)):
                 create_schema(conn, str(target))
             elif missing := [table for table in LAZY_TABLES if table not in table_names(conn)]:

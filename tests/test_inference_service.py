@@ -224,11 +224,13 @@ def test_meta_serves_both_shapes_so_the_setup_chooses(service: types.ModuleType,
     assert service.from_environ(muse_setup(INFERENCE_SERVICE_API="openai")).api == service.Api.OPENAI
 
 
-def test_a_first_party_anthropic_service_authenticates_with_x_api_key_alone(service: types.ModuleType) -> None:
-    """The claude CLI sends Authorization: Bearer whenever ANTHROPIC_AUTH_TOKEN is set, and api.anthropic.com answers
-    a bearer-plus-key pairing with 401."""
-    assert service.claude_key_variable(service.from_environ(anthropic_setup())) == "ANTHROPIC_API_KEY"
-    assert service.claude_key_variable(service.from_environ(muse_setup())) == "ANTHROPIC_AUTH_TOKEN"
+@pytest.mark.parametrize(("auth", "sent"), [("x-api-key", None), ("bearer", {"Authorization", "x-api-key"})])
+def test_a_proxy_authenticates_as_its_anthropic_service_takes_the_key(auth: str, sent: set[str] | None) -> None:
+    """LiteLLM knows an Anthropic key as x-api-key alone, a gateway that takes a bearer key refuses that, and
+    api.anthropic.com answers a bearer-plus-key pairing with 401."""
+    written = yaml.safe_load(node.service_config("m", "anthropic", "https://gw/v1", 0, auth))
+    headers = written["model_list"][0]["litellm_params"].get("extra_headers")
+    assert (headers if headers is None else set(headers)) == sent
 
 
 # the key travels by NAME, never by value
@@ -288,12 +290,13 @@ def test_a_tls_service_under_a_closed_agent_network_is_refused_at_launch_with_th
 
 def test_the_launcher_checks_the_agent_network_before_it_exports_the_service(service: types.ModuleType) -> None:
     """Static: ``eval "$(... --export)"`` does not stop the script when the command fails, so the refusal has to be
-    on the line that ends in ``|| exit 1``."""
-    script = (CLUSTER_DIR / "run_cluster.sh").read_text(encoding="utf-8")
+    on a line that ends in ``|| exit 1``."""
+    script = (CLUSTER_DIR / "run_cluster.sh").read_text(encoding="utf-8").replace("\\\n", " ")
     checks = [line for line in script.splitlines() if "--check-network" in line and "inference_service.py" in line]
     assert len(checks) == 1
     assert checks[0].rstrip().endswith("|| exit 1")
-    assert script.index("--check-network") < script.index("--export)")
+    assert "--check-model" in checks[0]
+    assert "--export)" in checks[0]
 
 
 # provenance
@@ -479,7 +482,6 @@ def test_an_anthropic_service_setup_sends_the_key_header_the_launcher_chose(
         10.0,
         "fake service unreachable",
     )
-    assert service.claude_key_variable(resolved) == "ANTHROPIC_API_KEY"
     assert handler.seen["headers"]["x-api-key"] == SECRET
     assert handler.seen["payload"]["model"] == "claude-fable-5-1"
     # The Messages API reports the prompt as three disjoint counts; the fold must keep all three.
@@ -535,9 +537,8 @@ def test_every_example_setup_resolves_when_its_key_is_set(
     resolved = service.from_environ(setup)
     assert resolved.tier
     assert SECRET not in service.shell_block(service.launcher_env(resolved))
-    # A hosted example launches as shipped: its https endpoint passes the agent-network check under its own policy.
-    policy = {"agent.network": setup[config.env_name("agent.network")]}
-    service.check_network(resolved, {**setup, config.RUN_ENV: str(run_config(policy))})
+    # A hosted example launches as shipped: isolated agents reach its https endpoint through the proxies.
+    service.check_network(resolved, {**setup, config.RUN_ENV: str(run_config({"agent.network": "none"}))})
 
 
 def test_a_service_setup_never_leaks_its_key_into_the_staged_setup_env() -> None:
@@ -545,9 +546,6 @@ def test_a_service_setup_never_leaks_its_key_into_the_staged_setup_env() -> None
     so rotating it never means editing a committed file."""
     text = rendered("experiment:oss120bgateway")
     assert "GATEWAY_API_KEY=" not in text.replace("INFERENCE_SERVICE_KEY_ENV=GATEWAY_API_KEY", "")
-    # The LiteLLM proxy config outlives the job, so it names the variable for LiteLLM to read, never its value.
-    config = yaml.safe_load(node.replica_config("alias", "served", ["http://n0:8000/v1"], keyed=True))
-    assert config["model_list"][0]["litellm_params"]["api_key"] == "os.environ/VLLM_API_KEY"
 
 
 @pytest.mark.usefixtures("miniswe")
@@ -589,13 +587,11 @@ def test_every_model_the_claude_cli_picks_itself_is_pinned_to_the_setup_model(se
     )
 
 
-def test_the_launcher_exports_every_pinned_model_variable_after_the_model_check(service: types.ModuleType) -> None:
-    """Static: an assigned-but-unexported pin never reaches the agents, and a check placed after the export block
-    would launch a paid model before refusing it."""
+def test_the_launcher_exports_every_pinned_model_variable(service: types.ModuleType) -> None:
+    """Static: an assigned-but-unexported pin never reaches the agents."""
     script = (CLUSTER_DIR / "run_cluster.sh").read_text(encoding="utf-8")
     branch = script[script.index('if [[ "${INFERENCE_SOURCE}" == "service" ]]; then') :]
-    branch = branch[: branch.index("else")]
-    assert branch.index("--check-model") < branch.index("--export)")
+    branch = branch[: branch.index("\nelif ")]
     exports = " ".join(line for line in branch.replace("\\\n", " ").splitlines() if "export" in line)
     for name in service.CLAUDE_MODEL_PINS:
         assert name in exports, name
@@ -659,6 +655,10 @@ def test_a_throttled_service_is_asked_again_and_a_refused_key_ends_the_launch(
             self.end_headers()
             self.wfile.write(body)
 
+        def do_POST(self) -> None:  # noqa: N802  # the stdlib's handler name
+            self.send_response(200)
+            self.end_headers()
+
         def log_message(self, *args: object) -> None:
             del args
 
@@ -668,7 +668,7 @@ def test_a_throttled_service_is_asked_again_and_a_refused_key_ends_the_launch(
     setup = openai_setup(INFERENCE_SERVICE_BASE_URL=f"http://127.0.0.1:{server.server_port}/v1")
     try:
         if refused:
-            with pytest.raises(SystemExit, match="cannot list the models"):
+            with pytest.raises(SystemExit, match="no key opens gpt-6-astra .*OPENAI_API_KEY: cannot list the models"):
                 service.check_model(service.from_environ(setup), setup, sleep=waits.append)
         else:
             service.check_model(service.from_environ(setup), setup, sleep=waits.append)

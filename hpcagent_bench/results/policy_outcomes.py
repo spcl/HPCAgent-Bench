@@ -123,6 +123,9 @@ class PolicyOutcome(Strict):
     None while unknown."""
 
     assignment_id: str
+    #: The reasoning efforts its launches got from the model, distinct and sorted: one unless a launch changed it, '' for
+    #: requests without one, none when no launch recorded it.
+    efforts: tuple[str, ...]
     policy_id: str
     policy_version: str | None
     event_id: str | None
@@ -229,6 +232,7 @@ def outcome(
         decision, success, reason = settled(measured)
     return PolicyOutcome(
         assignment_id=row.assignment_id,
+        efforts=tuple(sorted({launch.effort for launch in row.launches if launch.effort is not None})),
         policy_id=policy,
         policy_version=None if choice is None else str(choice["policy_version"]),
         event_id=None if choice is None else str(choice["event_id"]) or None,

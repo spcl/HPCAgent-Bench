@@ -119,6 +119,8 @@ def cloudsc_kernel(
     nlev,
     levels,
     cw,
+    iwarmrain,
+    laerosol,
     BLOCK: tl.constexpr,
 ):
     lane = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
@@ -1179,28 +1181,31 @@ def cloudsc_kernel(
         w_zsolqa_11 = tl.where(c236, (w_zsolqa_11 + w_zfallsrce_1), w_zsolqa_11)
         w_zqxfg_1 = tl.where(c236, (w_zqxfg_1 + w_zfallsrce_1), w_zqxfg_1)
         w_zqpretot = tl.where(c236, (w_zqpretot + w_zqxfg_1), w_zqpretot)
-        zfall = 0.13 * w_zrho
+        c238 = laerosol != 0
+        pre_ice_v239 = tl.load(pre_ice + (jk - 1) * klon + col, mask=m & c238, other=0.0)
+        zfall = (0.002 * pre_ice_v239) * w_zrho
+        zfall = tl.where((~c238), (0.13 * w_zrho), zfall)
         w_zfallsink_1 = w_zdtgdp * zfall
-        c238 = jk > 15
-        zpfplsx_2_v239 = tl.load(we + (12 * levels + (jk - 1)) * cw + lane, mask=m & c238, other=0.0)
-        w_zfallsrce_2 = tl.where(c238, (zpfplsx_2_v239 * w_zdtgdp), w_zfallsrce_2)
-        w_zsolqa_22 = tl.where(c238, (w_zsolqa_22 + w_zfallsrce_2), w_zsolqa_22)
-        w_zqxfg_2 = tl.where(c238, (w_zqxfg_2 + w_zfallsrce_2), w_zqxfg_2)
-        w_zqpretot = tl.where(c238, (w_zqpretot + w_zqxfg_2), w_zqpretot)
+        c240 = jk > 15
+        zpfplsx_2_v241 = tl.load(we + (12 * levels + (jk - 1)) * cw + lane, mask=m & c240, other=0.0)
+        w_zfallsrce_2 = tl.where(c240, (zpfplsx_2_v241 * w_zdtgdp), w_zfallsrce_2)
+        w_zsolqa_22 = tl.where(c240, (w_zsolqa_22 + w_zfallsrce_2), w_zsolqa_22)
+        w_zqxfg_2 = tl.where(c240, (w_zqxfg_2 + w_zfallsrce_2), w_zqxfg_2)
+        w_zqpretot = tl.where(c240, (w_zqpretot + w_zqxfg_2), w_zqpretot)
         zfall = 4.0 * w_zrho
         w_zfallsink_2 = w_zdtgdp * zfall
-        c240 = jk > 15
-        zpfplsx_3_v241 = tl.load(we + (13 * levels + (jk - 1)) * cw + lane, mask=m & c240, other=0.0)
-        w_zfallsrce_3 = tl.where(c240, (zpfplsx_3_v241 * w_zdtgdp), w_zfallsrce_3)
-        w_zsolqa_33 = tl.where(c240, (w_zsolqa_33 + w_zfallsrce_3), w_zsolqa_33)
-        w_zqxfg_3 = tl.where(c240, (w_zqxfg_3 + w_zfallsrce_3), w_zqxfg_3)
-        w_zqpretot = tl.where(c240, (w_zqpretot + w_zqxfg_3), w_zqpretot)
+        c242 = jk > 15
+        zpfplsx_3_v243 = tl.load(we + (13 * levels + (jk - 1)) * cw + lane, mask=m & c242, other=0.0)
+        w_zfallsrce_3 = tl.where(c242, (zpfplsx_3_v243 * w_zdtgdp), w_zfallsrce_3)
+        w_zsolqa_33 = tl.where(c242, (w_zsolqa_33 + w_zfallsrce_3), w_zsolqa_33)
+        w_zqxfg_3 = tl.where(c242, (w_zqxfg_3 + w_zfallsrce_3), w_zqxfg_3)
+        w_zqpretot = tl.where(c242, (w_zqpretot + w_zqxfg_3), w_zqpretot)
         zfall = 1.0 * w_zrho
         w_zfallsink_3 = w_zdtgdp * zfall
         # level_7
-        c242 = w_zqpretot > f64(1e-14)
+        c244 = w_zqpretot > f64(1e-14)
         w_zcovptot = tl.where(
-            c242,
+            c244,
             (
                 1.0
                 - (
@@ -1210,156 +1215,203 @@ def cloudsc_kernel(
             ),
             w_zcovptot,
         )
-        w_zcovptot = tl.where(c242, tl.maximum(w_zcovptot, f64(0.1)), w_zcovptot)
-        w_zcovpclr = tl.where(c242, tl.maximum(f64(0.0), (w_zcovptot - za_v133)), w_zcovpclr)
-        w_zraincld = tl.where(c242, (w_zqxfg_2 / w_zcovptot), w_zraincld)
-        w_zsnowcld = tl.where(c242, (w_zqxfg_3 / w_zcovptot), w_zsnowcld)
-        w_zcovpmax = tl.where(c242, tl.maximum(w_zcovptot, w_zcovpmax), w_zcovpmax)
-        w_zraincld = tl.where((~c242), tl.full([BLOCK], 0.0, tl.float64), w_zraincld)
-        w_zsnowcld = tl.where((~c242), tl.full([BLOCK], 0.0, tl.float64), w_zsnowcld)
-        w_zcovptot = tl.where((~c242), tl.full([BLOCK], 0.0, tl.float64), w_zcovptot)
-        w_zcovpclr = tl.where((~c242), tl.full([BLOCK], 0.0, tl.float64), w_zcovpclr)
-        w_zcovpmax = tl.where((~c242), tl.full([BLOCK], 0.0, tl.float64), w_zcovpmax)
-        c243 = (ztp1_v121 <= f64(273.16)) & (w_zicecld > f64(1e-14))
+        w_zcovptot = tl.where(c244, tl.maximum(w_zcovptot, f64(0.1)), w_zcovptot)
+        w_zcovpclr = tl.where(c244, tl.maximum(f64(0.0), (w_zcovptot - za_v133)), w_zcovpclr)
+        w_zraincld = tl.where(c244, (w_zqxfg_2 / w_zcovptot), w_zraincld)
+        w_zsnowcld = tl.where(c244, (w_zqxfg_3 / w_zcovptot), w_zsnowcld)
+        w_zcovpmax = tl.where(c244, tl.maximum(w_zcovptot, w_zcovpmax), w_zcovpmax)
+        w_zraincld = tl.where((~c244), tl.full([BLOCK], 0.0, tl.float64), w_zraincld)
+        w_zsnowcld = tl.where((~c244), tl.full([BLOCK], 0.0, tl.float64), w_zsnowcld)
+        w_zcovptot = tl.where((~c244), tl.full([BLOCK], 0.0, tl.float64), w_zcovptot)
+        w_zcovpclr = tl.where((~c244), tl.full([BLOCK], 0.0, tl.float64), w_zcovpclr)
+        w_zcovpmax = tl.where((~c244), tl.full([BLOCK], 0.0, tl.float64), w_zcovpmax)
+        c245 = (ztp1_v121 <= f64(273.16)) & (w_zicecld > f64(1e-14))
         zzco = (ptsphy * 0.001) * tl.exp((0.03 * (ztp1_v121 - 273.16)))
-        zlcrit = tl.full([BLOCK], 3e-05, tl.float64)
+        c246 = laerosol != 0
+        p247 = c245 & c246
+        picrit_aer_v248 = tl.load(picrit_aer + (jk - 1) * klon + col, mask=m & p247, other=0.0)
+        zlcrit = picrit_aer_v248
+        pnice_v249 = tl.load(pnice + (jk - 1) * klon + col, mask=m & p247, other=0.0)
+        zzco = tl.where(p247, (zzco * power((0.027 / pnice_v249), f64(0.333))), zzco)
+        p250 = c245 & (~c246)
+        zlcrit = tl.where(p250, tl.full([BLOCK], 3e-05, tl.float64), zlcrit)
         pow_base4 = w_zicecld / zlcrit
-        w_zsnowaut = tl.where(c243, (zzco * (1.0 - tl.exp((-(pow_base4 * pow_base4))))), w_zsnowaut)
-        w_zsolqb_13 = tl.where(c243, (w_zsolqb_13 + w_zsnowaut), w_zsolqb_13)
-        c244 = w_zliqcld > f64(1e-14)
-        plsm_v245 = tl.load(plsm + col, mask=m & c244, other=0.0)
-        c246 = plsm_v245 > f64(0.5)
-        p247 = c244 & c246
+        w_zsnowaut = tl.where(c245, (zzco * (1.0 - tl.exp((-(pow_base4 * pow_base4))))), w_zsnowaut)
+        w_zsolqb_13 = tl.where(c245, (w_zsolqb_13 + w_zsnowaut), w_zsolqb_13)
+        c251 = w_zliqcld > f64(1e-14)
+        c252 = iwarmrain == 1
+        p253 = c251 & c252
+        zzco = tl.where(p253, (0.00016666666666666666 * ptsphy), zzco)
+        c254 = laerosol != 0
+        p255 = p253 & c254
+        plcrit_aer_v256 = tl.load(plcrit_aer + (jk - 1) * klon + col, mask=m & p255, other=0.0)
+        zlcrit = tl.where(p255, plcrit_aer_v256, zlcrit)
+        pccn_v257 = tl.load(pccn + (jk - 1) * klon + col, mask=m & p255, other=0.0)
+        zzco = tl.where(p255, (zzco * power((125.0 / pccn_v257), f64(0.333))), zzco)
+        p258 = p253 & (~c254)
+        plsm_v259 = tl.load(plsm + col, mask=m & p258, other=0.0)
+        c260 = plsm_v259 > f64(0.5)
+        p261 = p258 & c260
+        zlcrit = tl.where(p261, tl.full([BLOCK], 0.00055, tl.float64), zlcrit)
+        p262 = p258 & (~c260)
+        zlcrit = tl.where(p262, tl.full([BLOCK], 0.00025, tl.float64), zlcrit)
+        zpfplsx_3_v263 = tl.load(we + (13 * levels + (jk - 1)) * cw + lane, mask=m & p253, other=0.0)
+        zpfplsx_2_v264 = tl.load(we + (12 * levels + (jk - 1)) * cw + lane, mask=m & p253, other=0.0)
+        zprecip = (zpfplsx_3_v263 + zpfplsx_2_v264) / tl.maximum(f64(1e-14), w_zcovptot)
+        zcfpr = 1.0 + (100.0 * tl.sqrt(tl.maximum(zprecip, f64(0.0))))
+        c265 = laerosol != 0
+        p266 = p253 & c265
+        pccn_v267 = tl.load(pccn + (jk - 1) * klon + col, mask=m & p266, other=0.0)
+        zcfpr = tl.where(p266, (zcfpr * power((125.0 / pccn_v267), f64(0.333))), zcfpr)
+        zzco = tl.where(p253, (zzco * zcfpr), zzco)
+        zlcrit = tl.where(p253, (zlcrit / tl.maximum(zcfpr, f64(1e-14))), zlcrit)
+        c268 = (w_zliqcld / zlcrit) < f64(20.0)
+        p269 = p253 & c268
+        pow_base5 = w_zliqcld / zlcrit
+        w_zrainaut = tl.where(p269, (zzco * (1.0 - tl.exp((-(pow_base5 * pow_base5))))), w_zrainaut)
+        p270 = p253 & (~c268)
+        w_zrainaut = tl.where(p270, zzco, w_zrainaut)
+        c271 = ztp1_v121 <= f64(273.16)
+        p272 = p253 & c271
+        w_zsolqb_03 = tl.where(p272, (w_zsolqb_03 + w_zrainaut), w_zsolqb_03)
+        p273 = p253 & (~c271)
+        w_zsolqb_02 = tl.where(p273, (w_zsolqb_02 + w_zrainaut), w_zsolqb_02)
+        p274 = c251 & (~c252)
+        c275 = iwarmrain == 2
+        p276 = p274 & c275
+        plsm_v277 = tl.load(plsm + col, mask=m & p276, other=0.0)
+        c278 = plsm_v277 > f64(0.5)
+        p279 = p276 & c278
         zconst = tl.full([BLOCK], 300.0, tl.float64)
-        zlcrit = tl.where(p247, tl.full([BLOCK], 0.00055, tl.float64), zlcrit)
-        p248 = c244 & (~c246)
-        zconst = tl.where(p248, tl.full([BLOCK], 50.0, tl.float64), zconst)
-        zlcrit = tl.where(p248, tl.full([BLOCK], 0.00025, tl.float64), zlcrit)
-        c249 = w_zliqcld > zlcrit
-        p250 = c244 & c249
+        zlcrit = tl.where(p279, tl.full([BLOCK], 0.00055, tl.float64), zlcrit)
+        p280 = p276 & (~c278)
+        zconst = tl.where(p280, tl.full([BLOCK], 50.0, tl.float64), zconst)
+        zlcrit = tl.where(p280, tl.full([BLOCK], 0.00025, tl.float64), zlcrit)
+        c281 = w_zliqcld > zlcrit
+        p282 = p276 & c281
         w_zrainaut = tl.where(
-            p250,
+            p282,
             (((((1.5 * za_v133) * ptsphy) * 1350.0) * power(w_zliqcld, f64(2.47))) * power(zconst, f64(-1.79))),
             w_zrainaut,
         )
-        w_zrainaut = tl.where(p250, tl.minimum(w_zrainaut, w_zqxfg_0), w_zrainaut)
-        c251 = w_zrainaut < f64(1e-14)
-        p252 = p250 & c251
-        w_zrainaut = tl.where(p252, tl.full([BLOCK], 0.0, tl.float64), w_zrainaut)
+        w_zrainaut = tl.where(p282, tl.minimum(w_zrainaut, w_zqxfg_0), w_zrainaut)
+        c283 = w_zrainaut < f64(1e-14)
+        p284 = p282 & c283
+        w_zrainaut = tl.where(p284, tl.full([BLOCK], 0.0, tl.float64), w_zrainaut)
         w_zrainacc = tl.where(
-            p250, ((((2.0 * za_v133) * ptsphy) * 67.0) * power((w_zliqcld * w_zraincld), f64(1.15))), w_zrainacc
+            p282, ((((2.0 * za_v133) * ptsphy) * 67.0) * power((w_zliqcld * w_zraincld), f64(1.15))), w_zrainacc
         )
-        w_zrainacc = tl.where(p250, tl.minimum(w_zrainacc, w_zqxfg_0), w_zrainacc)
-        c253 = w_zrainacc < f64(1e-14)
-        p254 = p250 & c253
-        w_zrainacc = tl.where(p254, tl.full([BLOCK], 0.0, tl.float64), w_zrainacc)
-        p255 = c244 & (~c249)
-        w_zrainaut = tl.where(p255, tl.full([BLOCK], 0.0, tl.float64), w_zrainaut)
-        w_zrainacc = tl.where(p255, tl.full([BLOCK], 0.0, tl.float64), w_zrainacc)
-        c256 = ztp1_v121 <= f64(273.16)
-        p257 = c244 & c256
-        w_zsolqa_03 = tl.where(p257, (w_zsolqa_03 + w_zrainaut), w_zsolqa_03)
-        w_zsolqa_03 = tl.where(p257, (w_zsolqa_03 + w_zrainacc), w_zsolqa_03)
-        w_zsolqa_30 = tl.where(p257, (w_zsolqa_30 - w_zrainaut), w_zsolqa_30)
-        w_zsolqa_30 = tl.where(p257, (w_zsolqa_30 - w_zrainacc), w_zsolqa_30)
-        p258 = c244 & (~c256)
-        w_zsolqa_02 = tl.where(p258, (w_zsolqa_02 + w_zrainaut), w_zsolqa_02)
-        w_zsolqa_02 = tl.where(p258, (w_zsolqa_02 + w_zrainacc), w_zsolqa_02)
-        w_zsolqa_20 = tl.where(p258, (w_zsolqa_20 - w_zrainaut), w_zsolqa_20)
-        w_zsolqa_20 = tl.where(p258, (w_zsolqa_20 - w_zrainacc), w_zsolqa_20)
+        w_zrainacc = tl.where(p282, tl.minimum(w_zrainacc, w_zqxfg_0), w_zrainacc)
+        c285 = w_zrainacc < f64(1e-14)
+        p286 = p282 & c285
+        w_zrainacc = tl.where(p286, tl.full([BLOCK], 0.0, tl.float64), w_zrainacc)
+        p287 = p276 & (~c281)
+        w_zrainaut = tl.where(p287, tl.full([BLOCK], 0.0, tl.float64), w_zrainaut)
+        w_zrainacc = tl.where(p287, tl.full([BLOCK], 0.0, tl.float64), w_zrainacc)
+        c288 = ztp1_v121 <= f64(273.16)
+        p289 = p276 & c288
+        w_zsolqa_03 = tl.where(p289, (w_zsolqa_03 + w_zrainaut), w_zsolqa_03)
+        w_zsolqa_03 = tl.where(p289, (w_zsolqa_03 + w_zrainacc), w_zsolqa_03)
+        w_zsolqa_30 = tl.where(p289, (w_zsolqa_30 - w_zrainaut), w_zsolqa_30)
+        w_zsolqa_30 = tl.where(p289, (w_zsolqa_30 - w_zrainacc), w_zsolqa_30)
+        p290 = p276 & (~c288)
+        w_zsolqa_02 = tl.where(p290, (w_zsolqa_02 + w_zrainaut), w_zsolqa_02)
+        w_zsolqa_02 = tl.where(p290, (w_zsolqa_02 + w_zrainacc), w_zsolqa_02)
+        w_zsolqa_20 = tl.where(p290, (w_zsolqa_20 - w_zrainaut), w_zsolqa_20)
+        w_zsolqa_20 = tl.where(p290, (w_zsolqa_20 - w_zrainacc), w_zsolqa_20)
         # level_8
-        c259 = (ztp1_v121 <= f64(273.16)) & (w_zliqcld > f64(1e-14))
+        c291 = (iwarmrain > 1) & (ztp1_v121 <= f64(273.16)) & (w_zliqcld > f64(1e-14))
         zfallcorr = power((1.0 / w_zrho), f64(0.4))
-        c260 = (w_zsnowcld > f64(1e-14)) & (w_zcovptot > f64(0.01))
-        p261 = c259 & c260
+        c292 = (w_zsnowcld > f64(1e-14)) & (w_zcovptot > f64(0.01))
+        p293 = c291 & c292
         w_zsnowrime = tl.where(
-            p261,
+            p293,
             (
                 ((((0.3 * w_zcovptot) * ptsphy) * 90363515.76351073) * zfallcorr)
                 * power(((w_zrho * w_zsnowcld) * 3.6231880115136998e-06), f64(1.1756666666666666))
             ),
             w_zsnowrime,
         )
-        w_zsnowrime = tl.where(p261, tl.minimum(w_zsnowrime, f64(1.0)), w_zsnowrime)
-        w_zsolqb_03 = tl.where(p261, (w_zsolqb_03 + w_zsnowrime), w_zsolqb_03)
+        w_zsnowrime = tl.where(p293, tl.minimum(w_zsnowrime, f64(1.0)), w_zsnowrime)
+        w_zsolqb_03 = tl.where(p293, (w_zsolqb_03 + w_zsnowrime), w_zsolqb_03)
         w_zicetot = w_zqxfg_1 + w_zqxfg_3
         w_zmeltmax = tl.full([BLOCK], 0.0, tl.float64)
-        c262 = (w_zicetot > f64(1e-14)) & (ztp1_v121 > f64(273.16))
+        c294 = (w_zicetot > f64(1e-14)) & (ztp1_v121 > f64(273.16))
         zsubsat = tl.maximum((zqsice_v127 - zqx_4_v117), f64(0.0))
         ztdmtw0 = (ztp1_v121 - 273.16) - (
             zsubsat * ((1329.31 + (0.0074615 * (pap_v120 - 85000.0))) - (40.637 * (ztp1_v121 - 275.0)))
         )
         zcons1 = tl.abs(((ptsphy * (1.0 + (0.5 * ztdmtw0))) / 7200.0))
-        w_zmeltmax = tl.where(c262, tl.maximum(((ztdmtw0 * zcons1) * 0.003010814677354116), f64(0.0)), w_zmeltmax)
-        c263 = (w_zmeltmax > f64(1e-14)) & (w_zicetot > f64(1e-14))
+        w_zmeltmax = tl.where(c294, tl.maximum(((ztdmtw0 * zcons1) * 0.003010814677354116), f64(0.0)), w_zmeltmax)
+        c295 = (w_zmeltmax > f64(1e-14)) & (w_zicetot > f64(1e-14))
         zalfa2 = w_zqxfg_1 / w_zicetot
         zmelt = tl.minimum(w_zqxfg_1, (zalfa2 * w_zmeltmax))
-        w_zqxfg_1 = tl.where(c263, (w_zqxfg_1 - zmelt), w_zqxfg_1)
-        w_zqxfg_2 = tl.where(c263, (w_zqxfg_2 + zmelt), w_zqxfg_2)
-        w_zsolqa_12 = tl.where(c263, (w_zsolqa_12 + zmelt), w_zsolqa_12)
-        w_zsolqa_21 = tl.where(c263, (w_zsolqa_21 - zmelt), w_zsolqa_21)
-        c264 = (w_zmeltmax > f64(1e-14)) & (w_zicetot > f64(1e-14))
-        zalfa2 = tl.where(c264, (w_zqxfg_3 / w_zicetot), zalfa2)
-        zmelt = tl.where(c264, tl.minimum(w_zqxfg_3, (zalfa2 * w_zmeltmax)), zmelt)
-        w_zqxfg_3 = tl.where(c264, (w_zqxfg_3 - zmelt), w_zqxfg_3)
-        w_zqxfg_2 = tl.where(c264, (w_zqxfg_2 + zmelt), w_zqxfg_2)
-        w_zsolqa_32 = tl.where(c264, (w_zsolqa_32 + zmelt), w_zsolqa_32)
-        w_zsolqa_23 = tl.where(c264, (w_zsolqa_23 - zmelt), w_zsolqa_23)
-        c265 = zqx_2_v115 > f64(1e-14)
-        ztp1_v266 = tl.load(wb + (1 * levels + ((jk - 1) - 1)) * cw + lane, mask=m & c265, other=0.0)
-        c267 = (ztp1_v121 <= f64(273.16)) & (ztp1_v266 > f64(273.16))
-        p268 = c265 & c267
-        w_zqpretot = tl.where(p268, tl.maximum((zqx_3_v116 + zqx_2_v115), f64(1e-14)), w_zqpretot)
-        prainfrac_toprfz_v269 = zqx_2_v115 / w_zqpretot
-        tl.store(prainfrac_toprfz + col, prainfrac_toprfz_v269, mask=m & p268)
-        c270 = prainfrac_toprfz_v269 > f64(0.8)
-        p271 = p268 & c270
-        p272 = p268 & (~c270)
-        c273 = ztp1_v121 < f64(273.16)
-        p274 = c265 & c273
-        prainfrac_toprfz_v275 = tl.load(prainfrac_toprfz + col, mask=m & p274, other=0.0)
-        c276 = prainfrac_toprfz_v275 > f64(0.8)
-        p277 = p274 & c276
+        w_zqxfg_1 = tl.where(c295, (w_zqxfg_1 - zmelt), w_zqxfg_1)
+        w_zqxfg_2 = tl.where(c295, (w_zqxfg_2 + zmelt), w_zqxfg_2)
+        w_zsolqa_12 = tl.where(c295, (w_zsolqa_12 + zmelt), w_zsolqa_12)
+        w_zsolqa_21 = tl.where(c295, (w_zsolqa_21 - zmelt), w_zsolqa_21)
+        c296 = (w_zmeltmax > f64(1e-14)) & (w_zicetot > f64(1e-14))
+        zalfa2 = tl.where(c296, (w_zqxfg_3 / w_zicetot), zalfa2)
+        zmelt = tl.where(c296, tl.minimum(w_zqxfg_3, (zalfa2 * w_zmeltmax)), zmelt)
+        w_zqxfg_3 = tl.where(c296, (w_zqxfg_3 - zmelt), w_zqxfg_3)
+        w_zqxfg_2 = tl.where(c296, (w_zqxfg_2 + zmelt), w_zqxfg_2)
+        w_zsolqa_32 = tl.where(c296, (w_zsolqa_32 + zmelt), w_zsolqa_32)
+        w_zsolqa_23 = tl.where(c296, (w_zsolqa_23 - zmelt), w_zsolqa_23)
+        c297 = zqx_2_v115 > f64(1e-14)
+        ztp1_v298 = tl.load(wb + (1 * levels + ((jk - 1) - 1)) * cw + lane, mask=m & c297, other=0.0)
+        c299 = (ztp1_v121 <= f64(273.16)) & (ztp1_v298 > f64(273.16))
+        p300 = c297 & c299
+        w_zqpretot = tl.where(p300, tl.maximum((zqx_3_v116 + zqx_2_v115), f64(1e-14)), w_zqpretot)
+        prainfrac_toprfz_v301 = zqx_2_v115 / w_zqpretot
+        tl.store(prainfrac_toprfz + col, prainfrac_toprfz_v301, mask=m & p300)
+        c302 = prainfrac_toprfz_v301 > f64(0.8)
+        p303 = p300 & c302
+        p304 = p300 & (~c302)
+        c305 = ztp1_v121 < f64(273.16)
+        p306 = c297 & c305
+        prainfrac_toprfz_v307 = tl.load(prainfrac_toprfz + col, mask=m & p306, other=0.0)
+        c308 = prainfrac_toprfz_v307 > f64(0.8)
+        p309 = p306 & c308
         zlambda = power((4146.902789847063 / (w_zrho * zqx_2_v115)), f64(0.5555555555555556))
         ztemp = -0.66 * (ztp1_v121 - 273.16)
         zfrz = ((ptsphy * (8685252.965082133 / w_zrho)) * (tl.exp(ztemp) - 1.0)) * power(zlambda, f64(-4.8))
-        w_zfrzmax = tl.where(p277, tl.maximum(zfrz, f64(0.0)), w_zfrzmax)
-        p278 = p274 & (~c276)
-        zcons1 = tl.where(p278, tl.abs(((ptsphy * (1.0 + (0.5 * (273.16 - ztp1_v121)))) / 7200.0)), zcons1)
+        w_zfrzmax = tl.where(p309, tl.maximum(zfrz, f64(0.0)), w_zfrzmax)
+        p310 = p306 & (~c308)
+        zcons1 = tl.where(p310, tl.abs(((ptsphy * (1.0 + (0.5 * (273.16 - ztp1_v121)))) / 7200.0)), zcons1)
         w_zfrzmax = tl.where(
-            p278, tl.maximum((((273.16 - ztp1_v121) * zcons1) * 0.003010814677354116), f64(0.0)), w_zfrzmax
+            p310, tl.maximum((((273.16 - ztp1_v121) * zcons1) * 0.003010814677354116), f64(0.0)), w_zfrzmax
         )
-        c279 = w_zfrzmax > f64(1e-14)
-        p280 = p274 & c279
-        zfrz = tl.where(p280, tl.minimum(zqx_2_v115, w_zfrzmax), zfrz)
-        w_zsolqa_23 = tl.where(p280, (w_zsolqa_23 + zfrz), w_zsolqa_23)
-        w_zsolqa_32 = tl.where(p280, (w_zsolqa_32 - zfrz), w_zsolqa_32)
+        c311 = w_zfrzmax > f64(1e-14)
+        p312 = p306 & c311
+        zfrz = tl.where(p312, tl.minimum(zqx_2_v115, w_zfrzmax), zfrz)
+        w_zsolqa_23 = tl.where(p312, (w_zsolqa_23 + zfrz), w_zsolqa_23)
+        w_zsolqa_32 = tl.where(p312, (w_zsolqa_32 - zfrz), w_zsolqa_32)
         w_zfrzmax = tl.maximum(((235.16000000000003 - ztp1_v121) * 0.003010814677354116), f64(0.0))
-        c281 = (w_zfrzmax > f64(1e-14)) & (w_zqxfg_0 > f64(1e-14))
-        zfrz = tl.where(c281, tl.minimum(w_zqxfg_0, w_zfrzmax), zfrz)
-        w_zsolqa_01 = tl.where(c281, (w_zsolqa_01 + zfrz), w_zsolqa_01)
-        w_zsolqa_10 = tl.where(c281, (w_zsolqa_10 - zfrz), w_zsolqa_10)
+        c313 = (w_zfrzmax > f64(1e-14)) & (w_zqxfg_0 > f64(1e-14))
+        zfrz = tl.where(c313, tl.minimum(w_zqxfg_0, w_zfrzmax), zfrz)
+        w_zsolqa_01 = tl.where(c313, (w_zsolqa_01 + zfrz), w_zsolqa_01)
+        w_zsolqa_10 = tl.where(c313, (w_zsolqa_10 - zfrz), w_zsolqa_10)
         # level_9
         zzrh = 0.7 + ((0.30000000000000004 * w_zcovpmax) / tl.maximum(f64(1e-14), (1.0 - za_v133)))
         zzrh = tl.minimum(tl.maximum(zzrh, f64(0.7)), f64(1.0))
         zzrh = tl.minimum(f64(0.8), zzrh)
         zqe = tl.maximum(f64(0.0), tl.minimum(zqx_4_v117, zqsliq_v125))
         llo1 = (w_zcovpclr > f64(1e-14)) & (w_zqxfg_2 > f64(1e-14)) & (zqe < (zzrh * zqsliq_v125))
-        c282 = llo1
+        c314 = llo1
         zpreclr = w_zqxfg_2 / w_zcovptot
-        zfallcorr = tl.where(c282, power((1.0 / w_zrho), f64(0.4)), zfallcorr)
+        zfallcorr = tl.where(c314, power((1.0 / w_zrho), f64(0.4)), zfallcorr)
         zesatliq = 1.6077667316114637 * (
             380.1608703442847 * tl.exp(((17.502 * (ztp1_v121 - 273.16)) / (ztp1_v121 - 32.19)))
         )
-        zlambda = tl.where(c282, power((4146.902789847063 / (w_zrho * zpreclr)), f64(0.5555555555555556)), zlambda)
+        zlambda = tl.where(c314, power((4146.902789847063 / (w_zrho * zpreclr)), f64(0.5555555555555556)), zlambda)
         zevap_denom = ((557000000000.0 * zesatliq) - ((103000000.0 * ztp1_v121) * zesatliq)) + (
             (204.0 * (ztp1_v121 * ztp1_v121 * ztp1_v121)) * pap_v120
         )
         zcorr2 = (power((ztp1_v121 / 273.0), f64(1.5)) * 393.0) / (ztp1_v121 + 120.0)
-        zsubsat = tl.where(c282, tl.maximum(((zzrh * zqsliq_v125) - zqe), f64(0.0)), zsubsat)
-        sq283 = ztp1_v121
+        zsubsat = tl.where(c314, tl.maximum(((zzrh * zqsliq_v125) - zqe), f64(0.0)), zsubsat)
+        sq315 = ztp1_v121
         zbeta = (
-            ((((0.5 / zqsliq_v125) * (sq283 * sq283)) * zesatliq) * 1.382300767579509) * (zcorr2 / zevap_denom)
+            ((((0.5 / zqsliq_v125) * (sq315 * sq315)) * zesatliq) * 1.382300767579509) * (zcorr2 / zevap_denom)
         ) * (
             (0.78 / power(zlambda, f64(-0.20000000000000018)))
             + (
@@ -1369,56 +1421,56 @@ def cloudsc_kernel(
         )
         zdenom = 1.0 + (zbeta * ptsphy)
         zdpevap = (((w_zcovpclr * zbeta) * ptsphy) * zsubsat) / zdenom
-        zevap = tl.where(c282, tl.minimum(zdpevap, w_zqxfg_2), zevap)
-        w_zsolqa_24 = tl.where(c282, (w_zsolqa_24 + zevap), w_zsolqa_24)
-        w_zsolqa_42 = tl.where(c282, (w_zsolqa_42 - zevap), w_zsolqa_42)
+        zevap = tl.where(c314, tl.minimum(zdpevap, w_zqxfg_2), zevap)
+        w_zsolqa_24 = tl.where(c314, (w_zsolqa_24 + zevap), w_zsolqa_24)
+        w_zsolqa_42 = tl.where(c314, (w_zsolqa_42 - zevap), w_zsolqa_42)
         w_zcovptot = tl.where(
-            c282,
+            c314,
             tl.maximum(f64(0.1), (w_zcovptot - tl.maximum(f64(0.0), (((w_zcovptot - za_v133) * zevap) / w_zqxfg_2)))),
             w_zcovptot,
         )
-        w_zqxfg_2 = tl.where(c282, (w_zqxfg_2 - zevap), w_zqxfg_2)
+        w_zqxfg_2 = tl.where(c314, (w_zqxfg_2 - zevap), w_zqxfg_2)
         # level_10
         zzrh = 0.7 + ((0.30000000000000004 * w_zcovpmax) / tl.maximum(f64(1e-14), (1.0 - za_v133)))
         zzrh = tl.minimum(tl.maximum(zzrh, f64(0.7)), f64(1.0))
         zqe = (zqx_4_v117 - (za_v133 * zqsice_v127)) / tl.maximum(f64(1e-14), (1.0 - za_v133))
         zqe = tl.maximum(f64(0.0), tl.minimum(zqe, zqsice_v127))
         llo1 = (w_zcovpclr > f64(1e-14)) & (w_zqxfg_3 > f64(1e-14)) & (zqe < (zzrh * zqsice_v127))
-        c284 = llo1
-        sgn285 = w_zcovptot * w_zdtgdp
+        c316 = llo1
+        sgn317 = w_zcovptot * w_zdtgdp
         zpreclr = tl.where(
-            c284,
-            ((w_zqxfg_3 * w_zcovpclr) / (tl.maximum(tl.abs((w_zcovptot * w_zdtgdp)), f64(1e-14)) * sign(sgn285))),
+            c316,
+            ((w_zqxfg_3 * w_zcovpclr) / (tl.maximum(tl.abs((w_zcovptot * w_zdtgdp)), f64(1e-14)) * sign(sgn317))),
             zpreclr,
         )
-        paph_v286 = tl.load(paph + ((nlev + 1) - 1) * klon + col, mask=m & c284, other=0.0)
-        zbeta1 = ((tl.sqrt((pap_v120 / paph_v286)) / 0.00509) * zpreclr) / tl.maximum(w_zcovpclr, f64(1e-14))
-        zbeta = tl.where(c284, (0.000544 * power(zbeta1, f64(0.5777))), zbeta)
-        zdenom = tl.where(c284, (1.0 + ((zbeta * ptsphy) * w_zcorqsice)), zdenom)
+        paph_v318 = tl.load(paph + ((nlev + 1) - 1) * klon + col, mask=m & c316, other=0.0)
+        zbeta1 = ((tl.sqrt((pap_v120 / paph_v318)) / 0.00509) * zpreclr) / tl.maximum(w_zcovpclr, f64(1e-14))
+        zbeta = tl.where(c316, (0.000544 * power(zbeta1, f64(0.5777))), zbeta)
+        zdenom = tl.where(c316, (1.0 + ((zbeta * ptsphy) * w_zcorqsice)), zdenom)
         zdpr = ((((w_zcovpclr * zbeta) * (zqsice_v127 - zqe)) / zdenom) * w_zdp) * 0.10197162129779283
-        zdpevap = tl.where(c284, (zdpr * w_zdtgdp), zdpevap)
-        zevap = tl.where(c284, tl.minimum(zdpevap, w_zqxfg_3), zevap)
-        w_zsolqa_34 = tl.where(c284, (w_zsolqa_34 + zevap), w_zsolqa_34)
-        w_zsolqa_43 = tl.where(c284, (w_zsolqa_43 - zevap), w_zsolqa_43)
+        zdpevap = tl.where(c316, (zdpr * w_zdtgdp), zdpevap)
+        zevap = tl.where(c316, tl.minimum(zdpevap, w_zqxfg_3), zevap)
+        w_zsolqa_34 = tl.where(c316, (w_zsolqa_34 + zevap), w_zsolqa_34)
+        w_zsolqa_43 = tl.where(c316, (w_zsolqa_43 - zevap), w_zsolqa_43)
         w_zcovptot = tl.where(
-            c284,
+            c316,
             tl.maximum(f64(0.1), (w_zcovptot - tl.maximum(f64(0.0), (((w_zcovptot - za_v133) * zevap) / w_zqxfg_3)))),
             w_zcovptot,
         )
-        w_zqxfg_3 = tl.where(c284, (w_zqxfg_3 - zevap), w_zqxfg_3)
-        c287 = w_zqxfg_2 < f64(1e-08)
-        w_zsolqa_24 = tl.where(c287, (w_zsolqa_24 + w_zqxfg_2), w_zsolqa_24)
-        w_zsolqa_42 = tl.where(c287, (w_zsolqa_42 - w_zqxfg_2), w_zsolqa_42)
-        c288 = w_zqxfg_3 < f64(1e-08)
-        w_zsolqa_34 = tl.where(c288, (w_zsolqa_34 + w_zqxfg_3), w_zsolqa_34)
-        w_zsolqa_43 = tl.where(c288, (w_zsolqa_43 - w_zqxfg_3), w_zsolqa_43)
+        w_zqxfg_3 = tl.where(c316, (w_zqxfg_3 - zevap), w_zqxfg_3)
+        c319 = w_zqxfg_2 < f64(1e-08)
+        w_zsolqa_24 = tl.where(c319, (w_zsolqa_24 + w_zqxfg_2), w_zsolqa_24)
+        w_zsolqa_42 = tl.where(c319, (w_zsolqa_42 - w_zqxfg_2), w_zsolqa_42)
+        c320 = w_zqxfg_3 < f64(1e-08)
+        w_zsolqa_34 = tl.where(c320, (w_zsolqa_34 + w_zqxfg_3), w_zsolqa_34)
+        w_zsolqa_43 = tl.where(c320, (w_zsolqa_43 - w_zqxfg_3), w_zsolqa_43)
         # level_11
         zanew = (za_v133 + w_zsolac) / (1.0 + w_zsolab)
         zanew = tl.minimum(zanew, f64(1.0))
-        c289 = zanew < f64(1e-08)
-        zanew = tl.where(c289, tl.full([BLOCK], 0.0, tl.float64), zanew)
-        zaorig_v290 = tl.load(wb + (4 * levels + (jk - 1)) * cw + lane, mask=m, other=0.0)
-        w_zda = zanew - zaorig_v290
+        c321 = zanew < f64(1e-08)
+        zanew = tl.where(c321, tl.full([BLOCK], 0.0, tl.float64), zanew)
+        zaorig_v322 = tl.load(wb + (4 * levels + (jk - 1)) * cw + lane, mask=m, other=0.0)
+        w_zda = zanew - zaorig_v322
         w_zanewm1 = zanew
         w_zsinksum_0 = tl.full([BLOCK], 0.0, tl.float64)
         w_zsinksum_1 = tl.full([BLOCK], 0.0, tl.float64)
@@ -1481,21 +1533,21 @@ def cloudsc_kernel(
         zrr = tl.maximum(w_zsinksum_0, zmm)
         w_zratio_0 = zmm / zrr
         zzratio = w_zratio_0
-        c291 = w_zsolqa_00 < f64(0.0)
-        w_zsolqa_00 = tl.where(c291, (w_zsolqa_00 * zzratio), w_zsolqa_00)
-        w_zsolqa_00 = tl.where(c291, (w_zsolqa_00 * zzratio), w_zsolqa_00)
-        c292 = w_zsolqa_10 < f64(0.0)
-        w_zsolqa_10 = tl.where(c292, (w_zsolqa_10 * zzratio), w_zsolqa_10)
-        w_zsolqa_01 = tl.where(c292, (w_zsolqa_01 * zzratio), w_zsolqa_01)
-        c293 = w_zsolqa_20 < f64(0.0)
-        w_zsolqa_20 = tl.where(c293, (w_zsolqa_20 * zzratio), w_zsolqa_20)
-        w_zsolqa_02 = tl.where(c293, (w_zsolqa_02 * zzratio), w_zsolqa_02)
-        c294 = w_zsolqa_30 < f64(0.0)
-        w_zsolqa_30 = tl.where(c294, (w_zsolqa_30 * zzratio), w_zsolqa_30)
-        w_zsolqa_03 = tl.where(c294, (w_zsolqa_03 * zzratio), w_zsolqa_03)
-        c295 = w_zsolqa_40 < f64(0.0)
-        w_zsolqa_40 = tl.where(c295, (w_zsolqa_40 * zzratio), w_zsolqa_40)
-        w_zsolqa_04 = tl.where(c295, (w_zsolqa_04 * zzratio), w_zsolqa_04)
+        c323 = w_zsolqa_00 < f64(0.0)
+        w_zsolqa_00 = tl.where(c323, (w_zsolqa_00 * zzratio), w_zsolqa_00)
+        w_zsolqa_00 = tl.where(c323, (w_zsolqa_00 * zzratio), w_zsolqa_00)
+        c324 = w_zsolqa_10 < f64(0.0)
+        w_zsolqa_10 = tl.where(c324, (w_zsolqa_10 * zzratio), w_zsolqa_10)
+        w_zsolqa_01 = tl.where(c324, (w_zsolqa_01 * zzratio), w_zsolqa_01)
+        c325 = w_zsolqa_20 < f64(0.0)
+        w_zsolqa_20 = tl.where(c325, (w_zsolqa_20 * zzratio), w_zsolqa_20)
+        w_zsolqa_02 = tl.where(c325, (w_zsolqa_02 * zzratio), w_zsolqa_02)
+        c326 = w_zsolqa_30 < f64(0.0)
+        w_zsolqa_30 = tl.where(c326, (w_zsolqa_30 * zzratio), w_zsolqa_30)
+        w_zsolqa_03 = tl.where(c326, (w_zsolqa_03 * zzratio), w_zsolqa_03)
+        c327 = w_zsolqa_40 < f64(0.0)
+        w_zsolqa_40 = tl.where(c327, (w_zsolqa_40 * zzratio), w_zsolqa_40)
+        w_zsolqa_04 = tl.where(c327, (w_zsolqa_04 * zzratio), w_zsolqa_04)
         w_psum_solqa = tl.full([BLOCK], 0.0, tl.float64)
         w_psum_solqa = w_psum_solqa + w_zsolqa_01
         w_psum_solqa = w_psum_solqa + w_zsolqa_11
@@ -1507,21 +1559,21 @@ def cloudsc_kernel(
         zrr = tl.maximum(w_zsinksum_1, zmm)
         w_zratio_1 = zmm / zrr
         zzratio = w_zratio_1
-        c296 = w_zsolqa_01 < f64(0.0)
-        w_zsolqa_01 = tl.where(c296, (w_zsolqa_01 * zzratio), w_zsolqa_01)
-        w_zsolqa_10 = tl.where(c296, (w_zsolqa_10 * zzratio), w_zsolqa_10)
-        c297 = w_zsolqa_11 < f64(0.0)
-        w_zsolqa_11 = tl.where(c297, (w_zsolqa_11 * zzratio), w_zsolqa_11)
-        w_zsolqa_11 = tl.where(c297, (w_zsolqa_11 * zzratio), w_zsolqa_11)
-        c298 = w_zsolqa_21 < f64(0.0)
-        w_zsolqa_21 = tl.where(c298, (w_zsolqa_21 * zzratio), w_zsolqa_21)
-        w_zsolqa_12 = tl.where(c298, (w_zsolqa_12 * zzratio), w_zsolqa_12)
-        c299 = w_zsolqa_31 < f64(0.0)
-        w_zsolqa_31 = tl.where(c299, (w_zsolqa_31 * zzratio), w_zsolqa_31)
-        w_zsolqa_13 = tl.where(c299, (w_zsolqa_13 * zzratio), w_zsolqa_13)
-        c300 = w_zsolqa_41 < f64(0.0)
-        w_zsolqa_41 = tl.where(c300, (w_zsolqa_41 * zzratio), w_zsolqa_41)
-        w_zsolqa_14 = tl.where(c300, (w_zsolqa_14 * zzratio), w_zsolqa_14)
+        c328 = w_zsolqa_01 < f64(0.0)
+        w_zsolqa_01 = tl.where(c328, (w_zsolqa_01 * zzratio), w_zsolqa_01)
+        w_zsolqa_10 = tl.where(c328, (w_zsolqa_10 * zzratio), w_zsolqa_10)
+        c329 = w_zsolqa_11 < f64(0.0)
+        w_zsolqa_11 = tl.where(c329, (w_zsolqa_11 * zzratio), w_zsolqa_11)
+        w_zsolqa_11 = tl.where(c329, (w_zsolqa_11 * zzratio), w_zsolqa_11)
+        c330 = w_zsolqa_21 < f64(0.0)
+        w_zsolqa_21 = tl.where(c330, (w_zsolqa_21 * zzratio), w_zsolqa_21)
+        w_zsolqa_12 = tl.where(c330, (w_zsolqa_12 * zzratio), w_zsolqa_12)
+        c331 = w_zsolqa_31 < f64(0.0)
+        w_zsolqa_31 = tl.where(c331, (w_zsolqa_31 * zzratio), w_zsolqa_31)
+        w_zsolqa_13 = tl.where(c331, (w_zsolqa_13 * zzratio), w_zsolqa_13)
+        c332 = w_zsolqa_41 < f64(0.0)
+        w_zsolqa_41 = tl.where(c332, (w_zsolqa_41 * zzratio), w_zsolqa_41)
+        w_zsolqa_14 = tl.where(c332, (w_zsolqa_14 * zzratio), w_zsolqa_14)
         w_psum_solqa = tl.full([BLOCK], 0.0, tl.float64)
         w_psum_solqa = w_psum_solqa + w_zsolqa_02
         w_psum_solqa = w_psum_solqa + w_zsolqa_12
@@ -1533,21 +1585,21 @@ def cloudsc_kernel(
         zrr = tl.maximum(w_zsinksum_2, zmm)
         w_zratio_2 = zmm / zrr
         zzratio = w_zratio_2
-        c301 = w_zsolqa_02 < f64(0.0)
-        w_zsolqa_02 = tl.where(c301, (w_zsolqa_02 * zzratio), w_zsolqa_02)
-        w_zsolqa_20 = tl.where(c301, (w_zsolqa_20 * zzratio), w_zsolqa_20)
-        c302 = w_zsolqa_12 < f64(0.0)
-        w_zsolqa_12 = tl.where(c302, (w_zsolqa_12 * zzratio), w_zsolqa_12)
-        w_zsolqa_21 = tl.where(c302, (w_zsolqa_21 * zzratio), w_zsolqa_21)
-        c303 = w_zsolqa_22 < f64(0.0)
-        w_zsolqa_22 = tl.where(c303, (w_zsolqa_22 * zzratio), w_zsolqa_22)
-        w_zsolqa_22 = tl.where(c303, (w_zsolqa_22 * zzratio), w_zsolqa_22)
-        c304 = w_zsolqa_32 < f64(0.0)
-        w_zsolqa_32 = tl.where(c304, (w_zsolqa_32 * zzratio), w_zsolqa_32)
-        w_zsolqa_23 = tl.where(c304, (w_zsolqa_23 * zzratio), w_zsolqa_23)
-        c305 = w_zsolqa_42 < f64(0.0)
-        w_zsolqa_42 = tl.where(c305, (w_zsolqa_42 * zzratio), w_zsolqa_42)
-        w_zsolqa_24 = tl.where(c305, (w_zsolqa_24 * zzratio), w_zsolqa_24)
+        c333 = w_zsolqa_02 < f64(0.0)
+        w_zsolqa_02 = tl.where(c333, (w_zsolqa_02 * zzratio), w_zsolqa_02)
+        w_zsolqa_20 = tl.where(c333, (w_zsolqa_20 * zzratio), w_zsolqa_20)
+        c334 = w_zsolqa_12 < f64(0.0)
+        w_zsolqa_12 = tl.where(c334, (w_zsolqa_12 * zzratio), w_zsolqa_12)
+        w_zsolqa_21 = tl.where(c334, (w_zsolqa_21 * zzratio), w_zsolqa_21)
+        c335 = w_zsolqa_22 < f64(0.0)
+        w_zsolqa_22 = tl.where(c335, (w_zsolqa_22 * zzratio), w_zsolqa_22)
+        w_zsolqa_22 = tl.where(c335, (w_zsolqa_22 * zzratio), w_zsolqa_22)
+        c336 = w_zsolqa_32 < f64(0.0)
+        w_zsolqa_32 = tl.where(c336, (w_zsolqa_32 * zzratio), w_zsolqa_32)
+        w_zsolqa_23 = tl.where(c336, (w_zsolqa_23 * zzratio), w_zsolqa_23)
+        c337 = w_zsolqa_42 < f64(0.0)
+        w_zsolqa_42 = tl.where(c337, (w_zsolqa_42 * zzratio), w_zsolqa_42)
+        w_zsolqa_24 = tl.where(c337, (w_zsolqa_24 * zzratio), w_zsolqa_24)
         w_psum_solqa = tl.full([BLOCK], 0.0, tl.float64)
         w_psum_solqa = w_psum_solqa + w_zsolqa_03
         w_psum_solqa = w_psum_solqa + w_zsolqa_13
@@ -1559,21 +1611,21 @@ def cloudsc_kernel(
         zrr = tl.maximum(w_zsinksum_3, zmm)
         w_zratio_3 = zmm / zrr
         zzratio = w_zratio_3
-        c306 = w_zsolqa_03 < f64(0.0)
-        w_zsolqa_03 = tl.where(c306, (w_zsolqa_03 * zzratio), w_zsolqa_03)
-        w_zsolqa_30 = tl.where(c306, (w_zsolqa_30 * zzratio), w_zsolqa_30)
-        c307 = w_zsolqa_13 < f64(0.0)
-        w_zsolqa_13 = tl.where(c307, (w_zsolqa_13 * zzratio), w_zsolqa_13)
-        w_zsolqa_31 = tl.where(c307, (w_zsolqa_31 * zzratio), w_zsolqa_31)
-        c308 = w_zsolqa_23 < f64(0.0)
-        w_zsolqa_23 = tl.where(c308, (w_zsolqa_23 * zzratio), w_zsolqa_23)
-        w_zsolqa_32 = tl.where(c308, (w_zsolqa_32 * zzratio), w_zsolqa_32)
-        c309 = w_zsolqa_33 < f64(0.0)
-        w_zsolqa_33 = tl.where(c309, (w_zsolqa_33 * zzratio), w_zsolqa_33)
-        w_zsolqa_33 = tl.where(c309, (w_zsolqa_33 * zzratio), w_zsolqa_33)
-        c310 = w_zsolqa_43 < f64(0.0)
-        w_zsolqa_43 = tl.where(c310, (w_zsolqa_43 * zzratio), w_zsolqa_43)
-        w_zsolqa_34 = tl.where(c310, (w_zsolqa_34 * zzratio), w_zsolqa_34)
+        c338 = w_zsolqa_03 < f64(0.0)
+        w_zsolqa_03 = tl.where(c338, (w_zsolqa_03 * zzratio), w_zsolqa_03)
+        w_zsolqa_30 = tl.where(c338, (w_zsolqa_30 * zzratio), w_zsolqa_30)
+        c339 = w_zsolqa_13 < f64(0.0)
+        w_zsolqa_13 = tl.where(c339, (w_zsolqa_13 * zzratio), w_zsolqa_13)
+        w_zsolqa_31 = tl.where(c339, (w_zsolqa_31 * zzratio), w_zsolqa_31)
+        c340 = w_zsolqa_23 < f64(0.0)
+        w_zsolqa_23 = tl.where(c340, (w_zsolqa_23 * zzratio), w_zsolqa_23)
+        w_zsolqa_32 = tl.where(c340, (w_zsolqa_32 * zzratio), w_zsolqa_32)
+        c341 = w_zsolqa_33 < f64(0.0)
+        w_zsolqa_33 = tl.where(c341, (w_zsolqa_33 * zzratio), w_zsolqa_33)
+        w_zsolqa_33 = tl.where(c341, (w_zsolqa_33 * zzratio), w_zsolqa_33)
+        c342 = w_zsolqa_43 < f64(0.0)
+        w_zsolqa_43 = tl.where(c342, (w_zsolqa_43 * zzratio), w_zsolqa_43)
+        w_zsolqa_34 = tl.where(c342, (w_zsolqa_34 * zzratio), w_zsolqa_34)
         w_psum_solqa = tl.full([BLOCK], 0.0, tl.float64)
         w_psum_solqa = w_psum_solqa + w_zsolqa_04
         w_psum_solqa = w_psum_solqa + w_zsolqa_14
@@ -1585,21 +1637,21 @@ def cloudsc_kernel(
         zrr = tl.maximum(w_zsinksum_4, zmm)
         w_zratio_4 = zmm / zrr
         zzratio = w_zratio_4
-        c311 = w_zsolqa_04 < f64(0.0)
-        w_zsolqa_04 = tl.where(c311, (w_zsolqa_04 * zzratio), w_zsolqa_04)
-        w_zsolqa_40 = tl.where(c311, (w_zsolqa_40 * zzratio), w_zsolqa_40)
-        c312 = w_zsolqa_14 < f64(0.0)
-        w_zsolqa_14 = tl.where(c312, (w_zsolqa_14 * zzratio), w_zsolqa_14)
-        w_zsolqa_41 = tl.where(c312, (w_zsolqa_41 * zzratio), w_zsolqa_41)
-        c313 = w_zsolqa_24 < f64(0.0)
-        w_zsolqa_24 = tl.where(c313, (w_zsolqa_24 * zzratio), w_zsolqa_24)
-        w_zsolqa_42 = tl.where(c313, (w_zsolqa_42 * zzratio), w_zsolqa_42)
-        c314 = w_zsolqa_34 < f64(0.0)
-        w_zsolqa_34 = tl.where(c314, (w_zsolqa_34 * zzratio), w_zsolqa_34)
-        w_zsolqa_43 = tl.where(c314, (w_zsolqa_43 * zzratio), w_zsolqa_43)
-        c315 = w_zsolqa_44 < f64(0.0)
-        w_zsolqa_44 = tl.where(c315, (w_zsolqa_44 * zzratio), w_zsolqa_44)
-        w_zsolqa_44 = tl.where(c315, (w_zsolqa_44 * zzratio), w_zsolqa_44)
+        c343 = w_zsolqa_04 < f64(0.0)
+        w_zsolqa_04 = tl.where(c343, (w_zsolqa_04 * zzratio), w_zsolqa_04)
+        w_zsolqa_40 = tl.where(c343, (w_zsolqa_40 * zzratio), w_zsolqa_40)
+        c344 = w_zsolqa_14 < f64(0.0)
+        w_zsolqa_14 = tl.where(c344, (w_zsolqa_14 * zzratio), w_zsolqa_14)
+        w_zsolqa_41 = tl.where(c344, (w_zsolqa_41 * zzratio), w_zsolqa_41)
+        c345 = w_zsolqa_24 < f64(0.0)
+        w_zsolqa_24 = tl.where(c345, (w_zsolqa_24 * zzratio), w_zsolqa_24)
+        w_zsolqa_42 = tl.where(c345, (w_zsolqa_42 * zzratio), w_zsolqa_42)
+        c346 = w_zsolqa_34 < f64(0.0)
+        w_zsolqa_34 = tl.where(c346, (w_zsolqa_34 * zzratio), w_zsolqa_34)
+        w_zsolqa_43 = tl.where(c346, (w_zsolqa_43 * zzratio), w_zsolqa_43)
+        c347 = w_zsolqa_44 < f64(0.0)
+        w_zsolqa_44 = tl.where(c347, (w_zsolqa_44 * zzratio), w_zsolqa_44)
+        w_zsolqa_44 = tl.where(c347, (w_zsolqa_44 * zzratio), w_zsolqa_44)
         w_zqlhs_00 = 1.0 + w_zfallsink_0
         w_zqlhs_00 = w_zqlhs_00 + w_zsolqb_00
         w_zqlhs_00 = w_zqlhs_00 + w_zsolqb_01
@@ -1750,199 +1802,199 @@ def cloudsc_kernel(
         w_zqxn_0 = w_zqxn_0 - (w_zqlhs_30 * w_zqxn_3)
         w_zqxn_0 = w_zqxn_0 - (w_zqlhs_40 * w_zqxn_4)
         w_zqxn_0 = w_zqxn_0 / w_zqlhs_00
-        c316 = w_zqxn_0 < f64(1e-14)
-        w_zqxn_4 = tl.where(c316, (w_zqxn_4 + w_zqxn_0), w_zqxn_4)
-        w_zqxn_0 = tl.where(c316, tl.full([BLOCK], 0.0, tl.float64), w_zqxn_0)
-        c317 = w_zqxn_1 < f64(1e-14)
-        w_zqxn_4 = tl.where(c317, (w_zqxn_4 + w_zqxn_1), w_zqxn_4)
-        w_zqxn_1 = tl.where(c317, tl.full([BLOCK], 0.0, tl.float64), w_zqxn_1)
-        c318 = w_zqxn_2 < f64(1e-14)
-        w_zqxn_4 = tl.where(c318, (w_zqxn_4 + w_zqxn_2), w_zqxn_4)
-        w_zqxn_2 = tl.where(c318, tl.full([BLOCK], 0.0, tl.float64), w_zqxn_2)
-        c319 = w_zqxn_3 < f64(1e-14)
-        w_zqxn_4 = tl.where(c319, (w_zqxn_4 + w_zqxn_3), w_zqxn_4)
-        w_zqxn_3 = tl.where(c319, tl.full([BLOCK], 0.0, tl.float64), w_zqxn_3)
+        c348 = w_zqxn_0 < f64(1e-14)
+        w_zqxn_4 = tl.where(c348, (w_zqxn_4 + w_zqxn_0), w_zqxn_4)
+        w_zqxn_0 = tl.where(c348, tl.full([BLOCK], 0.0, tl.float64), w_zqxn_0)
+        c349 = w_zqxn_1 < f64(1e-14)
+        w_zqxn_4 = tl.where(c349, (w_zqxn_4 + w_zqxn_1), w_zqxn_4)
+        w_zqxn_1 = tl.where(c349, tl.full([BLOCK], 0.0, tl.float64), w_zqxn_1)
+        c350 = w_zqxn_2 < f64(1e-14)
+        w_zqxn_4 = tl.where(c350, (w_zqxn_4 + w_zqxn_2), w_zqxn_4)
+        w_zqxn_2 = tl.where(c350, tl.full([BLOCK], 0.0, tl.float64), w_zqxn_2)
+        c351 = w_zqxn_3 < f64(1e-14)
+        w_zqxn_4 = tl.where(c351, (w_zqxn_4 + w_zqxn_3), w_zqxn_4)
+        w_zqxn_3 = tl.where(c351, tl.full([BLOCK], 0.0, tl.float64), w_zqxn_3)
         w_zqxnm1_0 = w_zqxn_0
-        zqxn2d_0_v320 = w_zqxn_0
-        tl.store(we + (20 * levels + (jk - 1)) * cw + lane, zqxn2d_0_v320, mask=m)
+        zqxn2d_0_v352 = w_zqxn_0
+        tl.store(we + (20 * levels + (jk - 1)) * cw + lane, zqxn2d_0_v352, mask=m)
         w_zqxnm1_1 = w_zqxn_1
-        zqxn2d_1_v321 = w_zqxn_1
-        tl.store(we + (21 * levels + (jk - 1)) * cw + lane, zqxn2d_1_v321, mask=m)
-        zqxn2d_2_v322 = w_zqxn_2
-        tl.store(we + (22 * levels + (jk - 1)) * cw + lane, zqxn2d_2_v322, mask=m)
-        zqxn2d_3_v323 = w_zqxn_3
-        tl.store(we + (23 * levels + (jk - 1)) * cw + lane, zqxn2d_3_v323, mask=m)
-        zqxn2d_4_v324 = w_zqxn_4
-        tl.store(we + (24 * levels + (jk - 1)) * cw + lane, zqxn2d_4_v324, mask=m)
-        zpfplsx_0_v325 = (w_zfallsink_0 * w_zqxn_0) * w_zrdtgdp
-        tl.store(we + (10 * levels + ((jk + 1) - 1)) * cw + lane, zpfplsx_0_v325, mask=m)
-        zpfplsx_1_v326 = (w_zfallsink_1 * w_zqxn_1) * w_zrdtgdp
-        tl.store(we + (11 * levels + ((jk + 1) - 1)) * cw + lane, zpfplsx_1_v326, mask=m)
-        zpfplsx_2_v327 = (w_zfallsink_2 * w_zqxn_2) * w_zrdtgdp
-        tl.store(we + (12 * levels + ((jk + 1) - 1)) * cw + lane, zpfplsx_2_v327, mask=m)
-        zpfplsx_3_v328 = (w_zfallsink_3 * w_zqxn_3) * w_zrdtgdp
-        tl.store(we + (13 * levels + ((jk + 1) - 1)) * cw + lane, zpfplsx_3_v328, mask=m)
-        zpfplsx_4_v329 = (w_zfallsink_4 * w_zqxn_4) * w_zrdtgdp
-        tl.store(we + (14 * levels + ((jk + 1) - 1)) * cw + lane, zpfplsx_4_v329, mask=m)
-        w_zqpretot = zpfplsx_3_v328 + zpfplsx_2_v327
-        c330 = w_zqpretot < f64(1e-14)
-        w_zcovptot = tl.where(c330, tl.full([BLOCK], 0.0, tl.float64), w_zcovptot)
+        zqxn2d_1_v353 = w_zqxn_1
+        tl.store(we + (21 * levels + (jk - 1)) * cw + lane, zqxn2d_1_v353, mask=m)
+        zqxn2d_2_v354 = w_zqxn_2
+        tl.store(we + (22 * levels + (jk - 1)) * cw + lane, zqxn2d_2_v354, mask=m)
+        zqxn2d_3_v355 = w_zqxn_3
+        tl.store(we + (23 * levels + (jk - 1)) * cw + lane, zqxn2d_3_v355, mask=m)
+        zqxn2d_4_v356 = w_zqxn_4
+        tl.store(we + (24 * levels + (jk - 1)) * cw + lane, zqxn2d_4_v356, mask=m)
+        zpfplsx_0_v357 = (w_zfallsink_0 * w_zqxn_0) * w_zrdtgdp
+        tl.store(we + (10 * levels + ((jk + 1) - 1)) * cw + lane, zpfplsx_0_v357, mask=m)
+        zpfplsx_1_v358 = (w_zfallsink_1 * w_zqxn_1) * w_zrdtgdp
+        tl.store(we + (11 * levels + ((jk + 1) - 1)) * cw + lane, zpfplsx_1_v358, mask=m)
+        zpfplsx_2_v359 = (w_zfallsink_2 * w_zqxn_2) * w_zrdtgdp
+        tl.store(we + (12 * levels + ((jk + 1) - 1)) * cw + lane, zpfplsx_2_v359, mask=m)
+        zpfplsx_3_v360 = (w_zfallsink_3 * w_zqxn_3) * w_zrdtgdp
+        tl.store(we + (13 * levels + ((jk + 1) - 1)) * cw + lane, zpfplsx_3_v360, mask=m)
+        zpfplsx_4_v361 = (w_zfallsink_4 * w_zqxn_4) * w_zrdtgdp
+        tl.store(we + (14 * levels + ((jk + 1) - 1)) * cw + lane, zpfplsx_4_v361, mask=m)
+        w_zqpretot = zpfplsx_3_v360 + zpfplsx_2_v359
+        c362 = w_zqpretot < f64(1e-14)
+        w_zcovptot = tl.where(c362, tl.full([BLOCK], 0.0, tl.float64), w_zcovptot)
         # level_12
         zqtmst = 1.0 / ptsphy
         w_zfluxq_0 = ((w_zpsupsatsrce_0 + w_zconvsrce_0) + w_zfallsrce_0) - ((w_zfallsink_0 + w_zconvsink_0) * w_zqxn_0)
-        tendency_loc_t_v331 = tl.load(tendency_loc_t + (jk - 1) * klon + col, mask=m, other=0.0)
-        tendency_loc_t_v331 = tendency_loc_t_v331 + (
+        tendency_loc_t_v363 = tl.load(tendency_loc_t + (jk - 1) * klon + col, mask=m, other=0.0)
+        tendency_loc_t_v363 = tendency_loc_t_v363 + (
             (2489.0792795374246 * ((w_zqxn_0 - zqx_0_v113) - w_zfluxq_0)) * zqtmst
         )
-        tl.store(tendency_loc_t + (jk - 1) * klon + col, tendency_loc_t_v331, mask=m)
-        tendency_loc_cld_v332 = tl.load(tendency_loc_cld + (0 * nlev + (jk - 1)) * klon + col, mask=m, other=0.0)
-        zqx0_0_v333 = tl.load(we + (5 * levels + (jk - 1)) * cw + lane, mask=m, other=0.0)
-        tendency_loc_cld_v332 = tendency_loc_cld_v332 + ((w_zqxn_0 - zqx0_0_v333) * zqtmst)
-        tl.store(tendency_loc_cld + (0 * nlev + (jk - 1)) * klon + col, tendency_loc_cld_v332, mask=m)
+        tl.store(tendency_loc_t + (jk - 1) * klon + col, tendency_loc_t_v363, mask=m)
+        tendency_loc_cld_v364 = tl.load(tendency_loc_cld + (0 * nlev + (jk - 1)) * klon + col, mask=m, other=0.0)
+        zqx0_0_v365 = tl.load(we + (5 * levels + (jk - 1)) * cw + lane, mask=m, other=0.0)
+        tendency_loc_cld_v364 = tendency_loc_cld_v364 + ((w_zqxn_0 - zqx0_0_v365) * zqtmst)
+        tl.store(tendency_loc_cld + (0 * nlev + (jk - 1)) * klon + col, tendency_loc_cld_v364, mask=m)
         w_zfluxq_1 = ((w_zpsupsatsrce_1 + w_zconvsrce_1) + w_zfallsrce_1) - ((w_zfallsink_1 + w_zconvsink_1) * w_zqxn_1)
-        tendency_loc_t_v331 = tendency_loc_t_v331 + (
+        tendency_loc_t_v363 = tendency_loc_t_v363 + (
             (2821.2152982440934 * ((w_zqxn_1 - zqx_1_v114) - w_zfluxq_1)) * zqtmst
         )
-        tl.store(tendency_loc_t + (jk - 1) * klon + col, tendency_loc_t_v331, mask=m)
-        tendency_loc_cld_v334 = tl.load(tendency_loc_cld + (1 * nlev + (jk - 1)) * klon + col, mask=m, other=0.0)
-        zqx0_1_v335 = tl.load(we + (6 * levels + (jk - 1)) * cw + lane, mask=m, other=0.0)
-        tendency_loc_cld_v334 = tendency_loc_cld_v334 + ((w_zqxn_1 - zqx0_1_v335) * zqtmst)
-        tl.store(tendency_loc_cld + (1 * nlev + (jk - 1)) * klon + col, tendency_loc_cld_v334, mask=m)
+        tl.store(tendency_loc_t + (jk - 1) * klon + col, tendency_loc_t_v363, mask=m)
+        tendency_loc_cld_v366 = tl.load(tendency_loc_cld + (1 * nlev + (jk - 1)) * klon + col, mask=m, other=0.0)
+        zqx0_1_v367 = tl.load(we + (6 * levels + (jk - 1)) * cw + lane, mask=m, other=0.0)
+        tendency_loc_cld_v366 = tendency_loc_cld_v366 + ((w_zqxn_1 - zqx0_1_v367) * zqtmst)
+        tl.store(tendency_loc_cld + (1 * nlev + (jk - 1)) * klon + col, tendency_loc_cld_v366, mask=m)
         w_zfluxq_2 = ((w_zpsupsatsrce_2 + w_zconvsrce_2) + w_zfallsrce_2) - ((w_zfallsink_2 + w_zconvsink_2) * w_zqxn_2)
-        tendency_loc_t_v331 = tendency_loc_t_v331 + (
+        tendency_loc_t_v363 = tendency_loc_t_v363 + (
             (2489.0792795374246 * ((w_zqxn_2 - zqx_2_v115) - w_zfluxq_2)) * zqtmst
         )
-        tl.store(tendency_loc_t + (jk - 1) * klon + col, tendency_loc_t_v331, mask=m)
-        tendency_loc_cld_v336 = tl.load(tendency_loc_cld + (2 * nlev + (jk - 1)) * klon + col, mask=m, other=0.0)
-        zqx0_2_v337 = tl.load(we + (7 * levels + (jk - 1)) * cw + lane, mask=m, other=0.0)
-        tendency_loc_cld_v336 = tendency_loc_cld_v336 + ((w_zqxn_2 - zqx0_2_v337) * zqtmst)
-        tl.store(tendency_loc_cld + (2 * nlev + (jk - 1)) * klon + col, tendency_loc_cld_v336, mask=m)
+        tl.store(tendency_loc_t + (jk - 1) * klon + col, tendency_loc_t_v363, mask=m)
+        tendency_loc_cld_v368 = tl.load(tendency_loc_cld + (2 * nlev + (jk - 1)) * klon + col, mask=m, other=0.0)
+        zqx0_2_v369 = tl.load(we + (7 * levels + (jk - 1)) * cw + lane, mask=m, other=0.0)
+        tendency_loc_cld_v368 = tendency_loc_cld_v368 + ((w_zqxn_2 - zqx0_2_v369) * zqtmst)
+        tl.store(tendency_loc_cld + (2 * nlev + (jk - 1)) * klon + col, tendency_loc_cld_v368, mask=m)
         w_zfluxq_3 = ((w_zpsupsatsrce_3 + w_zconvsrce_3) + w_zfallsrce_3) - ((w_zfallsink_3 + w_zconvsink_3) * w_zqxn_3)
-        tendency_loc_t_v331 = tendency_loc_t_v331 + (
+        tendency_loc_t_v363 = tendency_loc_t_v363 + (
             (2821.2152982440934 * ((w_zqxn_3 - zqx_3_v116) - w_zfluxq_3)) * zqtmst
         )
-        tl.store(tendency_loc_t + (jk - 1) * klon + col, tendency_loc_t_v331, mask=m)
-        tendency_loc_cld_v338 = tl.load(tendency_loc_cld + (3 * nlev + (jk - 1)) * klon + col, mask=m, other=0.0)
-        zqx0_3_v339 = tl.load(we + (8 * levels + (jk - 1)) * cw + lane, mask=m, other=0.0)
-        tendency_loc_cld_v338 = tendency_loc_cld_v338 + ((w_zqxn_3 - zqx0_3_v339) * zqtmst)
-        tl.store(tendency_loc_cld + (3 * nlev + (jk - 1)) * klon + col, tendency_loc_cld_v338, mask=m)
-        tendency_loc_q_v340 = tl.load(tendency_loc_q + (jk - 1) * klon + col, mask=m, other=0.0)
-        tendency_loc_q_v340 = tendency_loc_q_v340 + ((w_zqxn_4 - zqx_4_v117) * zqtmst)
-        tl.store(tendency_loc_q + (jk - 1) * klon + col, tendency_loc_q_v340, mask=m)
-        tendency_loc_a_v341 = tl.load(tendency_loc_a + (jk - 1) * klon + col, mask=m, other=0.0)
-        tendency_loc_a_v341 = tendency_loc_a_v341 + (w_zda * zqtmst)
-        tl.store(tendency_loc_a + (jk - 1) * klon + col, tendency_loc_a_v341, mask=m)
-        pcovptot_v342 = w_zcovptot
-        tl.store(pcovptot + (jk - 1) * klon + col, pcovptot_v342, mask=m)
+        tl.store(tendency_loc_t + (jk - 1) * klon + col, tendency_loc_t_v363, mask=m)
+        tendency_loc_cld_v370 = tl.load(tendency_loc_cld + (3 * nlev + (jk - 1)) * klon + col, mask=m, other=0.0)
+        zqx0_3_v371 = tl.load(we + (8 * levels + (jk - 1)) * cw + lane, mask=m, other=0.0)
+        tendency_loc_cld_v370 = tendency_loc_cld_v370 + ((w_zqxn_3 - zqx0_3_v371) * zqtmst)
+        tl.store(tendency_loc_cld + (3 * nlev + (jk - 1)) * klon + col, tendency_loc_cld_v370, mask=m)
+        tendency_loc_q_v372 = tl.load(tendency_loc_q + (jk - 1) * klon + col, mask=m, other=0.0)
+        tendency_loc_q_v372 = tendency_loc_q_v372 + ((w_zqxn_4 - zqx_4_v117) * zqtmst)
+        tl.store(tendency_loc_q + (jk - 1) * klon + col, tendency_loc_q_v372, mask=m)
+        tendency_loc_a_v373 = tl.load(tendency_loc_a + (jk - 1) * klon + col, mask=m, other=0.0)
+        tendency_loc_a_v373 = tendency_loc_a_v373 + (w_zda * zqtmst)
+        tl.store(tendency_loc_a + (jk - 1) * klon + col, tendency_loc_a_v373, mask=m)
+        pcovptot_v374 = w_zcovptot
+        tl.store(pcovptot + (jk - 1) * klon + col, pcovptot_v374, mask=m)
     # epilogue_0
     zqtmst = 1.0 / ptsphy
     for jk in range(1, ((nlev + 1) + 1)):
-        zpfplsx_2_v343 = tl.load(we + (12 * levels + (jk - 1)) * cw + lane, mask=m, other=0.0)
-        zpfplsx_0_v344 = tl.load(we + (10 * levels + (jk - 1)) * cw + lane, mask=m, other=0.0)
-        pfplsl_v345 = zpfplsx_2_v343 + zpfplsx_0_v344
-        tl.store(pfplsl + (jk - 1) * klon + col, pfplsl_v345, mask=m)
-        zpfplsx_3_v346 = tl.load(we + (13 * levels + (jk - 1)) * cw + lane, mask=m, other=0.0)
-        zpfplsx_1_v347 = tl.load(we + (11 * levels + (jk - 1)) * cw + lane, mask=m, other=0.0)
-        pfplsn_v348 = zpfplsx_3_v346 + zpfplsx_1_v347
-        tl.store(pfplsn + (jk - 1) * klon + col, pfplsn_v348, mask=m)
-    pfsqlf_v349 = tl.full([BLOCK], 0.0, tl.float64)
-    tl.store(pfsqlf + (0) * klon + col, pfsqlf_v349, mask=m)
-    pfsqif_v350 = tl.full([BLOCK], 0.0, tl.float64)
-    tl.store(pfsqif + (0) * klon + col, pfsqif_v350, mask=m)
-    pfsqrf_v351 = tl.full([BLOCK], 0.0, tl.float64)
-    tl.store(pfsqrf + (0) * klon + col, pfsqrf_v351, mask=m)
-    pfsqsf_v352 = tl.full([BLOCK], 0.0, tl.float64)
-    tl.store(pfsqsf + (0) * klon + col, pfsqsf_v352, mask=m)
-    pfcqlng_v353 = tl.full([BLOCK], 0.0, tl.float64)
-    tl.store(pfcqlng + (0) * klon + col, pfcqlng_v353, mask=m)
-    pfcqnng_v354 = tl.full([BLOCK], 0.0, tl.float64)
-    tl.store(pfcqnng + (0) * klon + col, pfcqnng_v354, mask=m)
-    pfcqrng_v355 = tl.full([BLOCK], 0.0, tl.float64)
-    tl.store(pfcqrng + (0) * klon + col, pfcqrng_v355, mask=m)
-    pfcqsng_v356 = tl.full([BLOCK], 0.0, tl.float64)
-    tl.store(pfcqsng + (0) * klon + col, pfcqsng_v356, mask=m)
-    pfsqltur_v357 = tl.full([BLOCK], 0.0, tl.float64)
-    tl.store(pfsqltur + (0) * klon + col, pfsqltur_v357, mask=m)
-    pfsqitur_v358 = tl.full([BLOCK], 0.0, tl.float64)
-    tl.store(pfsqitur + (0) * klon + col, pfsqitur_v358, mask=m)
+        zpfplsx_2_v375 = tl.load(we + (12 * levels + (jk - 1)) * cw + lane, mask=m, other=0.0)
+        zpfplsx_0_v376 = tl.load(we + (10 * levels + (jk - 1)) * cw + lane, mask=m, other=0.0)
+        pfplsl_v377 = zpfplsx_2_v375 + zpfplsx_0_v376
+        tl.store(pfplsl + (jk - 1) * klon + col, pfplsl_v377, mask=m)
+        zpfplsx_3_v378 = tl.load(we + (13 * levels + (jk - 1)) * cw + lane, mask=m, other=0.0)
+        zpfplsx_1_v379 = tl.load(we + (11 * levels + (jk - 1)) * cw + lane, mask=m, other=0.0)
+        pfplsn_v380 = zpfplsx_3_v378 + zpfplsx_1_v379
+        tl.store(pfplsn + (jk - 1) * klon + col, pfplsn_v380, mask=m)
+    pfsqlf_v381 = tl.full([BLOCK], 0.0, tl.float64)
+    tl.store(pfsqlf + (0) * klon + col, pfsqlf_v381, mask=m)
+    pfsqif_v382 = tl.full([BLOCK], 0.0, tl.float64)
+    tl.store(pfsqif + (0) * klon + col, pfsqif_v382, mask=m)
+    pfsqrf_v383 = tl.full([BLOCK], 0.0, tl.float64)
+    tl.store(pfsqrf + (0) * klon + col, pfsqrf_v383, mask=m)
+    pfsqsf_v384 = tl.full([BLOCK], 0.0, tl.float64)
+    tl.store(pfsqsf + (0) * klon + col, pfsqsf_v384, mask=m)
+    pfcqlng_v385 = tl.full([BLOCK], 0.0, tl.float64)
+    tl.store(pfcqlng + (0) * klon + col, pfcqlng_v385, mask=m)
+    pfcqnng_v386 = tl.full([BLOCK], 0.0, tl.float64)
+    tl.store(pfcqnng + (0) * klon + col, pfcqnng_v386, mask=m)
+    pfcqrng_v387 = tl.full([BLOCK], 0.0, tl.float64)
+    tl.store(pfcqrng + (0) * klon + col, pfcqrng_v387, mask=m)
+    pfcqsng_v388 = tl.full([BLOCK], 0.0, tl.float64)
+    tl.store(pfcqsng + (0) * klon + col, pfcqsng_v388, mask=m)
+    pfsqltur_v389 = tl.full([BLOCK], 0.0, tl.float64)
+    tl.store(pfsqltur + (0) * klon + col, pfsqltur_v389, mask=m)
+    pfsqitur_v390 = tl.full([BLOCK], 0.0, tl.float64)
+    tl.store(pfsqitur + (0) * klon + col, pfsqitur_v390, mask=m)
     for jk in range(1, (nlev + 1)):
-        paph_v359 = tl.load(paph + ((jk + 1) - 1) * klon + col, mask=m, other=0.0)
-        paph_v360 = tl.load(paph + (jk - 1) * klon + col, mask=m, other=0.0)
-        zgdph_r = (-0.10197162129779283 * (paph_v359 - paph_v360)) * zqtmst
-        pfsqlf_v361 = tl.load(pfsqlf + (jk - 1) * klon + col, mask=m, other=0.0)
-        pfsqlf_v362 = pfsqlf_v361
-        tl.store(pfsqlf + ((jk + 1) - 1) * klon + col, pfsqlf_v362, mask=m)
-        pfsqif_v363 = tl.load(pfsqif + (jk - 1) * klon + col, mask=m, other=0.0)
-        pfsqif_v364 = pfsqif_v363
-        tl.store(pfsqif + ((jk + 1) - 1) * klon + col, pfsqif_v364, mask=m)
-        pfsqrf_v365 = pfsqlf_v361
-        tl.store(pfsqrf + ((jk + 1) - 1) * klon + col, pfsqrf_v365, mask=m)
-        pfsqsf_v366 = pfsqif_v363
-        tl.store(pfsqsf + ((jk + 1) - 1) * klon + col, pfsqsf_v366, mask=m)
-        pfcqlng_v367 = tl.load(pfcqlng + (jk - 1) * klon + col, mask=m, other=0.0)
-        pfcqlng_v368 = pfcqlng_v367
-        tl.store(pfcqlng + ((jk + 1) - 1) * klon + col, pfcqlng_v368, mask=m)
-        pfcqnng_v369 = tl.load(pfcqnng + (jk - 1) * klon + col, mask=m, other=0.0)
-        pfcqnng_v370 = pfcqnng_v369
-        tl.store(pfcqnng + ((jk + 1) - 1) * klon + col, pfcqnng_v370, mask=m)
-        pfcqrng_v371 = pfcqlng_v367
-        tl.store(pfcqrng + ((jk + 1) - 1) * klon + col, pfcqrng_v371, mask=m)
-        pfcqsng_v372 = pfcqnng_v369
-        tl.store(pfcqsng + ((jk + 1) - 1) * klon + col, pfcqsng_v372, mask=m)
-        pfsqltur_v373 = tl.load(pfsqltur + (jk - 1) * klon + col, mask=m, other=0.0)
-        pfsqltur_v374 = pfsqltur_v373
-        tl.store(pfsqltur + ((jk + 1) - 1) * klon + col, pfsqltur_v374, mask=m)
-        pfsqitur_v375 = tl.load(pfsqitur + (jk - 1) * klon + col, mask=m, other=0.0)
-        pfsqitur_v376 = pfsqitur_v375
-        tl.store(pfsqitur + ((jk + 1) - 1) * klon + col, pfsqitur_v376, mask=m)
-        zfoealfa_v377 = tl.load(wb + (0 * levels + (jk - 1)) * cw + lane, mask=m, other=0.0)
-        zalfaw = zfoealfa_v377
-        zqxn2d_0_v378 = tl.load(we + (20 * levels + (jk - 1)) * cw + lane, mask=m, other=0.0)
-        zqx0_0_v379 = tl.load(we + (5 * levels + (jk - 1)) * cw + lane, mask=m, other=0.0)
-        pvfl_v380 = tl.load(pvfl + (jk - 1) * klon + col, mask=m, other=0.0)
-        plude_v381 = tl.load(plude + (jk - 1) * klon + col, mask=m, other=0.0)
-        pfsqlf_v362 = pfsqlf_v362 + (
-            (((zqxn2d_0_v378 - zqx0_0_v379) + (pvfl_v380 * ptsphy)) - (zalfaw * plude_v381)) * zgdph_r
+        paph_v391 = tl.load(paph + ((jk + 1) - 1) * klon + col, mask=m, other=0.0)
+        paph_v392 = tl.load(paph + (jk - 1) * klon + col, mask=m, other=0.0)
+        zgdph_r = (-0.10197162129779283 * (paph_v391 - paph_v392)) * zqtmst
+        pfsqlf_v393 = tl.load(pfsqlf + (jk - 1) * klon + col, mask=m, other=0.0)
+        pfsqlf_v394 = pfsqlf_v393
+        tl.store(pfsqlf + ((jk + 1) - 1) * klon + col, pfsqlf_v394, mask=m)
+        pfsqif_v395 = tl.load(pfsqif + (jk - 1) * klon + col, mask=m, other=0.0)
+        pfsqif_v396 = pfsqif_v395
+        tl.store(pfsqif + ((jk + 1) - 1) * klon + col, pfsqif_v396, mask=m)
+        pfsqrf_v397 = pfsqlf_v393
+        tl.store(pfsqrf + ((jk + 1) - 1) * klon + col, pfsqrf_v397, mask=m)
+        pfsqsf_v398 = pfsqif_v395
+        tl.store(pfsqsf + ((jk + 1) - 1) * klon + col, pfsqsf_v398, mask=m)
+        pfcqlng_v399 = tl.load(pfcqlng + (jk - 1) * klon + col, mask=m, other=0.0)
+        pfcqlng_v400 = pfcqlng_v399
+        tl.store(pfcqlng + ((jk + 1) - 1) * klon + col, pfcqlng_v400, mask=m)
+        pfcqnng_v401 = tl.load(pfcqnng + (jk - 1) * klon + col, mask=m, other=0.0)
+        pfcqnng_v402 = pfcqnng_v401
+        tl.store(pfcqnng + ((jk + 1) - 1) * klon + col, pfcqnng_v402, mask=m)
+        pfcqrng_v403 = pfcqlng_v399
+        tl.store(pfcqrng + ((jk + 1) - 1) * klon + col, pfcqrng_v403, mask=m)
+        pfcqsng_v404 = pfcqnng_v401
+        tl.store(pfcqsng + ((jk + 1) - 1) * klon + col, pfcqsng_v404, mask=m)
+        pfsqltur_v405 = tl.load(pfsqltur + (jk - 1) * klon + col, mask=m, other=0.0)
+        pfsqltur_v406 = pfsqltur_v405
+        tl.store(pfsqltur + ((jk + 1) - 1) * klon + col, pfsqltur_v406, mask=m)
+        pfsqitur_v407 = tl.load(pfsqitur + (jk - 1) * klon + col, mask=m, other=0.0)
+        pfsqitur_v408 = pfsqitur_v407
+        tl.store(pfsqitur + ((jk + 1) - 1) * klon + col, pfsqitur_v408, mask=m)
+        zfoealfa_v409 = tl.load(wb + (0 * levels + (jk - 1)) * cw + lane, mask=m, other=0.0)
+        zalfaw = zfoealfa_v409
+        zqxn2d_0_v410 = tl.load(we + (20 * levels + (jk - 1)) * cw + lane, mask=m, other=0.0)
+        zqx0_0_v411 = tl.load(we + (5 * levels + (jk - 1)) * cw + lane, mask=m, other=0.0)
+        pvfl_v412 = tl.load(pvfl + (jk - 1) * klon + col, mask=m, other=0.0)
+        plude_v413 = tl.load(plude + (jk - 1) * klon + col, mask=m, other=0.0)
+        pfsqlf_v394 = pfsqlf_v394 + (
+            (((zqxn2d_0_v410 - zqx0_0_v411) + (pvfl_v412 * ptsphy)) - (zalfaw * plude_v413)) * zgdph_r
         )
-        tl.store(pfsqlf + ((jk + 1) - 1) * klon + col, pfsqlf_v362, mask=m)
-        zlneg_0_v382 = tl.load(we + (15 * levels + (jk - 1)) * cw + lane, mask=m, other=0.0)
-        pfcqlng_v368 = pfcqlng_v368 + (zlneg_0_v382 * zgdph_r)
-        tl.store(pfcqlng + ((jk + 1) - 1) * klon + col, pfcqlng_v368, mask=m)
-        pfsqltur_v374 = pfsqltur_v374 + ((pvfl_v380 * ptsphy) * zgdph_r)
-        tl.store(pfsqltur + ((jk + 1) - 1) * klon + col, pfsqltur_v374, mask=m)
-        zqxn2d_2_v383 = tl.load(we + (22 * levels + (jk - 1)) * cw + lane, mask=m, other=0.0)
-        zqx0_2_v384 = tl.load(we + (7 * levels + (jk - 1)) * cw + lane, mask=m, other=0.0)
-        pfsqrf_v365 = pfsqrf_v365 + ((zqxn2d_2_v383 - zqx0_2_v384) * zgdph_r)
-        tl.store(pfsqrf + ((jk + 1) - 1) * klon + col, pfsqrf_v365, mask=m)
-        zlneg_2_v385 = tl.load(we + (17 * levels + (jk - 1)) * cw + lane, mask=m, other=0.0)
-        pfcqrng_v371 = pfcqrng_v371 + (zlneg_2_v385 * zgdph_r)
-        tl.store(pfcqrng + ((jk + 1) - 1) * klon + col, pfcqrng_v371, mask=m)
-        zqxn2d_1_v386 = tl.load(we + (21 * levels + (jk - 1)) * cw + lane, mask=m, other=0.0)
-        zqx0_1_v387 = tl.load(we + (6 * levels + (jk - 1)) * cw + lane, mask=m, other=0.0)
-        pvfi_v388 = tl.load(pvfi + (jk - 1) * klon + col, mask=m, other=0.0)
-        pfsqif_v364 = pfsqif_v364 + (
-            (((zqxn2d_1_v386 - zqx0_1_v387) + (pvfi_v388 * ptsphy)) - ((1.0 - zalfaw) * plude_v381)) * zgdph_r
+        tl.store(pfsqlf + ((jk + 1) - 1) * klon + col, pfsqlf_v394, mask=m)
+        zlneg_0_v414 = tl.load(we + (15 * levels + (jk - 1)) * cw + lane, mask=m, other=0.0)
+        pfcqlng_v400 = pfcqlng_v400 + (zlneg_0_v414 * zgdph_r)
+        tl.store(pfcqlng + ((jk + 1) - 1) * klon + col, pfcqlng_v400, mask=m)
+        pfsqltur_v406 = pfsqltur_v406 + ((pvfl_v412 * ptsphy) * zgdph_r)
+        tl.store(pfsqltur + ((jk + 1) - 1) * klon + col, pfsqltur_v406, mask=m)
+        zqxn2d_2_v415 = tl.load(we + (22 * levels + (jk - 1)) * cw + lane, mask=m, other=0.0)
+        zqx0_2_v416 = tl.load(we + (7 * levels + (jk - 1)) * cw + lane, mask=m, other=0.0)
+        pfsqrf_v397 = pfsqrf_v397 + ((zqxn2d_2_v415 - zqx0_2_v416) * zgdph_r)
+        tl.store(pfsqrf + ((jk + 1) - 1) * klon + col, pfsqrf_v397, mask=m)
+        zlneg_2_v417 = tl.load(we + (17 * levels + (jk - 1)) * cw + lane, mask=m, other=0.0)
+        pfcqrng_v403 = pfcqrng_v403 + (zlneg_2_v417 * zgdph_r)
+        tl.store(pfcqrng + ((jk + 1) - 1) * klon + col, pfcqrng_v403, mask=m)
+        zqxn2d_1_v418 = tl.load(we + (21 * levels + (jk - 1)) * cw + lane, mask=m, other=0.0)
+        zqx0_1_v419 = tl.load(we + (6 * levels + (jk - 1)) * cw + lane, mask=m, other=0.0)
+        pvfi_v420 = tl.load(pvfi + (jk - 1) * klon + col, mask=m, other=0.0)
+        pfsqif_v396 = pfsqif_v396 + (
+            (((zqxn2d_1_v418 - zqx0_1_v419) + (pvfi_v420 * ptsphy)) - ((1.0 - zalfaw) * plude_v413)) * zgdph_r
         )
-        tl.store(pfsqif + ((jk + 1) - 1) * klon + col, pfsqif_v364, mask=m)
-        zlneg_1_v389 = tl.load(we + (16 * levels + (jk - 1)) * cw + lane, mask=m, other=0.0)
-        pfcqnng_v370 = pfcqnng_v370 + (zlneg_1_v389 * zgdph_r)
-        tl.store(pfcqnng + ((jk + 1) - 1) * klon + col, pfcqnng_v370, mask=m)
-        pfsqitur_v376 = pfsqitur_v376 + ((pvfi_v388 * ptsphy) * zgdph_r)
-        tl.store(pfsqitur + ((jk + 1) - 1) * klon + col, pfsqitur_v376, mask=m)
-        zqxn2d_3_v390 = tl.load(we + (23 * levels + (jk - 1)) * cw + lane, mask=m, other=0.0)
-        zqx0_3_v391 = tl.load(we + (8 * levels + (jk - 1)) * cw + lane, mask=m, other=0.0)
-        pfsqsf_v366 = pfsqsf_v366 + ((zqxn2d_3_v390 - zqx0_3_v391) * zgdph_r)
-        tl.store(pfsqsf + ((jk + 1) - 1) * klon + col, pfsqsf_v366, mask=m)
-        zlneg_3_v392 = tl.load(we + (18 * levels + (jk - 1)) * cw + lane, mask=m, other=0.0)
-        pfcqsng_v372 = pfcqsng_v372 + (zlneg_3_v392 * zgdph_r)
-        tl.store(pfcqsng + ((jk + 1) - 1) * klon + col, pfcqsng_v372, mask=m)
+        tl.store(pfsqif + ((jk + 1) - 1) * klon + col, pfsqif_v396, mask=m)
+        zlneg_1_v421 = tl.load(we + (16 * levels + (jk - 1)) * cw + lane, mask=m, other=0.0)
+        pfcqnng_v402 = pfcqnng_v402 + (zlneg_1_v421 * zgdph_r)
+        tl.store(pfcqnng + ((jk + 1) - 1) * klon + col, pfcqnng_v402, mask=m)
+        pfsqitur_v408 = pfsqitur_v408 + ((pvfi_v420 * ptsphy) * zgdph_r)
+        tl.store(pfsqitur + ((jk + 1) - 1) * klon + col, pfsqitur_v408, mask=m)
+        zqxn2d_3_v422 = tl.load(we + (23 * levels + (jk - 1)) * cw + lane, mask=m, other=0.0)
+        zqx0_3_v423 = tl.load(we + (8 * levels + (jk - 1)) * cw + lane, mask=m, other=0.0)
+        pfsqsf_v398 = pfsqsf_v398 + ((zqxn2d_3_v422 - zqx0_3_v423) * zgdph_r)
+        tl.store(pfsqsf + ((jk + 1) - 1) * klon + col, pfsqsf_v398, mask=m)
+        zlneg_3_v424 = tl.load(we + (18 * levels + (jk - 1)) * cw + lane, mask=m, other=0.0)
+        pfcqsng_v404 = pfcqsng_v404 + (zlneg_3_v424 * zgdph_r)
+        tl.store(pfcqsng + ((jk + 1) - 1) * klon + col, pfcqsng_v404, mask=m)
     for jk in range(1, ((nlev + 1) + 1)):
-        pfplsl_v393 = tl.load(pfplsl + (jk - 1) * klon + col, mask=m, other=0.0)
-        pfhpsl_v394 = -2500800.0 * pfplsl_v393
-        tl.store(pfhpsl + (jk - 1) * klon + col, pfhpsl_v394, mask=m)
-        pfplsn_v395 = tl.load(pfplsn + (jk - 1) * klon + col, mask=m, other=0.0)
-        pfhpsn_v396 = -2834500.0 * pfplsn_v395
-        tl.store(pfhpsn + (jk - 1) * klon + col, pfhpsn_v396, mask=m)
+        pfplsl_v425 = tl.load(pfplsl + (jk - 1) * klon + col, mask=m, other=0.0)
+        pfhpsl_v426 = -2500800.0 * pfplsl_v425
+        tl.store(pfhpsl + (jk - 1) * klon + col, pfhpsl_v426, mask=m)
+        pfplsn_v427 = tl.load(pfplsn + (jk - 1) * klon + col, mask=m, other=0.0)
+        pfhpsn_v428 = -2834500.0 * pfplsn_v427
+        tl.store(pfhpsn + (jk - 1) * klon + col, pfhpsn_v428, mask=m)
 
 
 def cloudsc(
@@ -1954,9 +2006,6 @@ def cloudsc(
     pccn: torch.Tensor,
     pclv: torch.Tensor,
     pcovptot: torch.Tensor,
-    pdyna: torch.Tensor,
-    pdyni: torch.Tensor,
-    pdynl: torch.Tensor,
     pfcqlng: torch.Tensor,
     pfcqnng: torch.Tensor,
     pfcqrng: torch.Tensor,
@@ -1988,7 +2037,6 @@ def cloudsc(
     psupsat: torch.Tensor,
     pt: torch.Tensor,
     pvervel: torch.Tensor,
-    pvfa: torch.Tensor,
     pvfi: torch.Tensor,
     pvfl: torch.Tensor,
     tendency_loc_a: torch.Tensor,
@@ -2004,6 +2052,8 @@ def cloudsc(
     klon: int,
     nlev: int,
     ptsphy: float,
+    iwarmrain: int,
+    laerosol: int,
 ) -> None:
     first, last, klon, nlev = int(kidia) - 1, int(kfdia), int(klon), int(nlev)
     levels = nlev + 1
@@ -2073,4 +2123,6 @@ def cloudsc(
             nlev,
             levels,
             cw,
+            iwarmrain,
+            laerosol,
         )

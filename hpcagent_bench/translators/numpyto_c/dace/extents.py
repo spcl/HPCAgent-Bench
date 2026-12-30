@@ -207,40 +207,19 @@ def shape_reaching_names(body: ast.expr, direct: set[str]) -> set[str]:
 
 
 def freeze_pinned_extent_scalars(kir: KernelIR) -> KernelIR:
-    """Substitute the value of every manifest-pinned integer scalar that reaches an EXTENT.
+    """Substitute the value of every manifest-pinned integer scalar that reaches an EXTENT through local assignments.
 
-    A benchmark pins each scalar to ONE value across S/M/L/XL, so a scalar an extent depends on is a
-    compile-time constant however the reference spells it. Promoting it to a dc.symbol instead was
-    measured and does not work: the manifest declares conv2d_instance_norm_divide's output as
-    ``(batch, out_channels, height - kernel_size + 1, width - kernel_size + 1)``, which is the
-    convolution's general extent formula ALREADY EVALUATED at stride 1, padding 0, dilation 1. Left
-    symbolic, the body computes ``int_floor(2*conv_padding - conv_dilation*(kernel_size - 1) +
-    height - 1, conv_stride) + 1`` and nothing can prove the two equal -- the parse refuses the
-    write to ``out``. A symbol only agrees when the declared shapes name that same symbol, which is
-    the case the direct scan already handles.
+    A benchmark pins each scalar to one value across its presets, and the declared shapes are already evaluated at it.
+    Left symbolic, the computed extent (a convolution's ``//`` formula) cannot be proved equal to the declared one and
+    the parse refuses the write. The scalar stays a PARAMETER of the emitted program, so the ABI is unchanged. Floats
+    are excluded: an extent is an integer.
 
-    The scalar stays a PARAMETER of the emitted program, so the binding and the ABI are unchanged;
-    it is simply no longer read. Floats are excluded: an extent is an integer, and a float scalar
-    reached through the chain is a tolerance or a scale, not a size.
+    Never substituted:
 
-    Only a scalar that reaches an extent INDIRECTLY, through a chain of local assignments, is
-    frozen. One the body spells DIRECTLY in a shape or a slice bound is promoted to a dc.symbol by
-    the scan in :func:`emit_dace` instead, and the manifest value is test DATA there, not a
-    compile-time constant: cloudsc's ``za_col = za[jk - 1, kidia - 1:kfdia]`` became
-    ``za[jk - 1, 1 - 1:0]``, an empty range that builds, runs and computes nothing. The measured
-    conv case below needs the fold precisely because it is indirect -- no shape argument names the
-    scalar, only the ``//``-derived locals do, and nothing can fold those back to the declaration.
-
-    Two further names are never substituted, and both were caught as regressions rather than
-    predicted:
-
-    * one a DECLARED ARRAY SHAPE mentions. nbody declares ``KE: (Nt + 1,)`` and also lists ``Nt``
-      under scalars, so ``Nt`` has to be a dc.symbol -- the existing direct scan promotes it. Give
-      the body the literal instead and the declaration still says ``Nt + 1`` while the body says
-      ``1``; the frontend answers "Cannot reassign value to variable KE".
-    * one that IS a declared array. cfd lists ``neigh`` under scalars AND under arrays with shape
-      ``(ncells, 4)``. It is an array; substituting a scalar's value for it replaces the array with
-      an integer, and a local derived from it becomes an undefined name.
+    * a scalar the body spells DIRECTLY in a shape or slice bound: the scan in :func:`emit_dace` promotes it to a
+      dc.symbol, and its manifest value is test data (cloudsc's ``kfdia`` would become an empty range).
+    * a name a DECLARED ARRAY SHAPE mentions: the declaration would keep the symbol while the body has the literal.
+    * a name that IS a declared array (cfd lists ``neigh`` under both).
     """
     scalars = {s.name: s for s in kir.scalars}
     if not scalars:
@@ -275,26 +254,15 @@ def freeze_pinned_extent_scalars(kir: KernelIR) -> KernelIR:
 def freeze_shape_only_parameters(kir: KernelIR) -> KernelIR:
     """Spell every :attr:`KernelIR.shape_only_consts` name as its literal in the declared shapes.
 
-    Such a name reaches the emitted program through one declared extent and nowhere else, so the
-    scan in :func:`emit_dace` mints a free dc.symbol for it -- a symbol the body can never mention,
-    and therefore one no write to that array can ever be proved against. conv_depthwise_separable_2d
-    declares ``out`` through ``dilation`` and computes it through the pinned scalar
-    ``depthwise_dilation``, which :func:`freeze_pinned_extent_scalars` has already turned into ``1``:
-    the frontend is then asked to broadcast ``height - kernel_size + 1`` into
-    ``height - dilation * (kernel_size - 1)`` and refuses. Freezing the one spelling and not the
-    other is what makes the two extents unprovable, so both are frozen.
-
-    Shapes only. The body never names one of these, the signature never takes one, and the
-    manifest binds it to the same value for every preset -- so the ABI and the numbers are the
-    same either way, and only the proof obligation changes.
+    Such a name reaches the emitted program through a declared extent alone, so the scan in :func:`emit_dace` would
+    mint a dc.symbol the body never mentions, and no write to that array could be proved against it. The manifest binds
+    it to one value for every preset, so the ABI and the numbers stay the same.
     """
     if not kir.shape_only_consts:
         return kir
     values = {name: int(value) for name, value in kir.shape_only_consts.items()}
     arrays = [dataclasses.replace(a, shape=tuple(frozen_extent(s, values) for s in a.shape)) for a in kir.arrays]
-    # The body too: once helpers are kept, the buffer the kernel allocates for a helper argument is
-    # spelled off the same declared extent, and freezing only the declaration left mlp's ``w1`` at
-    # ``[C_in, 30000]`` against a ``[N, S0]`` argument buffer dace could not relate to it.
+    # The body too: a buffer allocated for a helper argument is spelled off the same declared extent.
     tree = ast.fix_missing_locations(literal_loads(values).visit(copy.deepcopy(kir.tree)))
     return dataclasses.replace(kir, arrays=arrays, tree=tree)
 

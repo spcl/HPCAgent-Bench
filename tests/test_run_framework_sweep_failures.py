@@ -47,6 +47,18 @@ def test_the_sweep_returns_every_kernel_whose_child_failed(
     assert failed == expected, failed
 
 
+# Reproducer (never remove): the default schedule was recorded as the tvm column's tuned time (HPCAGENT_BENCH_TVM_NOTUNE)
+def test_an_untuned_tvm_column_is_not_recorded(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path) -> None:
+    monkeypatch.setattr(sweep, "KERNELS", FixedSelection(["gemm"]))
+    monkeypatch.setattr(sweep, "run_forked", lambda *a, **k: RunResult(ok=True, result={}))
+    monkeypatch.setenv("HPCAGENT_BENCH_TVM_NOTUNE", "1")
+    canon = sweep.CanonTarget(tmp_path / "canon.db", "test")
+    with pytest.raises(ValueError, match="without tuning"):
+        sweep.run_framework_sweep("gemm", "tvm_cpu", Preset.S, True, 1, 1.0, False, None, canon=canon)
+    assert not canon.db.exists()
+    assert sweep.run_framework_sweep("gemm", "numba", Preset.S, True, 1, 1.0, False, None, canon=canon) == []
+
+
 def timing(median: float | None, validated: bool) -> dict[str, object]:
     """One impl's ``Test.run`` entry, as :func:`sweep.sweep_rows` consumes it."""
     return {

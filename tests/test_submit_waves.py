@@ -15,6 +15,7 @@ import pytest
 
 from hpcagent_bench import paths
 from tests.bash_stub import bash_stub
+from tests.test_code_tree import git
 from tests.test_submit import submit, tree
 
 BASH = shutil.which("bash")
@@ -171,7 +172,11 @@ def test_the_wave_waits_on_one_prepare_job_rendering_what_its_setups_read(tmp_pa
     done = submit(
         root,
         SBATCH_ACCOUNT="project",
-        run={"kernels": {"file": "subset.txt"}, "languages": ["c", "hip"]},
+        run={
+            "kernels": {"file": "subset.txt"},
+            "languages": ["c", "hip"],
+            "config": {"service": {"datatype": "float32"}},
+        },
         PREPARE="1",
         EDF_PATH=str(edf),
         DEPEND_ON="77",
@@ -192,11 +197,16 @@ def test_the_wave_waits_on_one_prepare_job_rendering_what_its_setups_read(tmp_pa
     prep = [line for line in calls if "prepare.sbatch" in line]
     assert len(prep) == 3, calls
     assert all(line.endswith(" PLUGIN_DIRS=") and " REPO=unset" not in line for line in prep), prep
-    run_file = pathlib.Path(prep[0].split(" env:RUN=")[1].split(" ")[0])
-    config = json.loads(run_file.read_text())["config"]
-    assert config["references"]["generated_cache_dir"] == str(cache), (
-        "the prepare job renders into the cache the setups read"
-    )
+    for line in prep:
+        config = json.loads(pathlib.Path(line.split(" env:RUN=")[1].split(" ")[0]).read_text())["config"]
+        assert config["references"]["generated_cache_dir"] == str(cache), "the prep jobs fill the cache the setups read"
+        # Reproducer (never remove): the prep jobs ran the default configuration, so a float32 run found no golden.
+        assert config["service"]["datatype"] == "float32"
+        # Reproducer (never remove): the kernel list lay in /tmp of the submitting node, and every shard failed.
+        words = line.split()
+        assert words[words.index("--kernels-file") + 1].startswith(f"{root / 'experiments'}/"), line
+        (output,) = [word.removeprefix("--output=") for word in words if word.startswith("--output=")]
+        assert pathlib.Path(output).parent.is_dir()
     assert not [line for line in calls if "--export" in line], calls
 
 
@@ -205,6 +215,9 @@ def test_the_wave_waits_on_one_prepare_job_rendering_what_its_setups_read(tmp_pa
 QUEUED_SQUEUE = """name=""
 while [ $# -gt 0 ]; do [ "$1" = -n ] && name="$2"; shift; done
 commit=$(git -C "${OPT}" rev-parse --short=9 HEAD 2>/dev/null || echo unknown)
+run=$(echo "${OPT}"/experiments/.rendered/prep-*.run.json) config="${run##*/prep-}"
+[ -z "${OTHER_CONFIG:-}" ] || config=other
+commit="${commit};config=${config%.run.json}"
 case "${name}" in
     prepare-wave) echo "55 renders=numba,c;kernels=subset.txt;commit=${commit}" ;;
     goldens-wave-c) echo "56 goldens;kernels=subset.txt;commit=${commit}" ;;
@@ -234,6 +247,60 @@ def test_a_second_submit_waits_on_the_prep_jobs_the_first_queued(tmp_path: pathl
     ]
     chain = [line.split() for line in (root / "sbatch.chain").read_text().splitlines()]
     assert {dependency for _, _, dependency in chain} == {"afterany:77:55:56:101"}
+
+
+def test_a_queued_prep_job_of_another_configuration_is_not_reused(tmp_path: pathlib.Path) -> None:
+    root = tree(tmp_path)
+    bash_stub(root / "bin", "sbatch", CHAIN_SBATCH)
+    bash_stub(root / "bin", "squeue", QUEUED_SQUEUE)
+    stub_git(root)
+    (root / "edf").mkdir()
+    (root / "edf" / "hpcagent-bench-judge-mi300-latest.toml").write_text('image = "judge.sqsh"\n')
+    done = submit(
+        root,
+        SBATCH_ACCOUNT="project",
+        run={"kernels": {"file": "subset.txt"}, "languages": ["c"]},
+        PREPARE="1",
+        EDF_PATH=str(root / "edf"),
+        SUBMIT="1",
+        OTHER_CONFIG="1",
+    )
+    assert done.returncode == 0, done.stderr
+    assert "(reused)" not in done.stdout
+
+
+def test_prep_jobs_run_the_frozen_tree_of_the_setups(tmp_path: pathlib.Path) -> None:
+    """A checkout that moves while they are queued would have them prepare another commit."""
+    root = tree(tmp_path)
+    bash_stub(root / "bin", "sbatch", CHAIN_SBATCH)
+    bash_stub(root / "bin", "squeue", "exit 0")
+    bash_stub(
+        root / "bin",
+        "uv",
+        'mkdir -p "${UV_PROJECT_ENVIRONMENT}/bin"\n'
+        f'printf \'#!/bin/sh\\nexec {sys.executable} "$@"\\n\' > "${{UV_PROJECT_ENVIRONMENT}}/bin/python"\n'
+        'chmod +x "${UV_PROJECT_ENVIRONMENT}/bin/python"',
+    )
+    git(root, "init", "-q")
+    git(root, "add", "-A")
+    git(root, "commit", "-q", "-m", "staged")
+    (root / "edf").mkdir()
+    (root / "edf" / "hpcagent-bench-judge-mi300-latest.toml").write_text('image = "judge.sqsh"\n')
+    done = submit(
+        root,
+        SBATCH_ACCOUNT="project",
+        run={"kernels": {"file": "subset.txt"}, "languages": ["c"]},
+        PREPARE="1",
+        EDF_PATH=str(root / "edf"),
+        SUBMIT="1",
+    )
+    assert done.returncode == 0, done.stderr
+    code = f"{root / '.scratch' / 'code'}/{git(root, 'rev-parse', 'HEAD')}"
+    prep = [line for line in (root / "sbatch.calls").read_text().splitlines() if "prepare.sbatch" in line]
+    assert len(prep) == 2
+    for line in prep:
+        assert f" {code}/hpcagent_bench/cluster/prepare.sbatch " in line
+        assert f" REPO={code} " in line
 
 
 def slurm_outcome(dependency: str, states: dict[str, str]) -> str:

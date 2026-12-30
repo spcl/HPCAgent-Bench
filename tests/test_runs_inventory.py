@@ -188,6 +188,10 @@ def test_the_python_launch_stamp_writer_reads_back_and_a_malformed_stamp_raises(
     (tmp_path / run_layout.LAUNCH_STAMP_NAME).write_text('{"slurm_job_id": "752845"}\n', encoding="utf-8")
     with pytest.raises(ValueError, match="run_id"):
         inventory.launch_stamp(tmp_path)
+    missing = tmp_path / "mistyped"
+    with pytest.raises(FileNotFoundError, match="mistyped"):
+        inventory.write_launch_stamp(missing, stamp)
+    assert not missing.exists()
 
 
 def write_stamp(run_dir: pathlib.Path, *, run_id: str, ended: int | None = None, started: int = 1_763_478_000) -> None:

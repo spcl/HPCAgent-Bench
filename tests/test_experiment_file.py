@@ -6,8 +6,11 @@ template, catalogs, typed config keys, launch/overlay serialization, secrets and
 import copy
 import dataclasses
 import json
+import os
 import pathlib
 import shlex
+import subprocess
+import sys
 from collections.abc import Sequence
 from typing import Any, cast
 
@@ -152,6 +155,15 @@ def test_a_key_a_script_reads_under_its_own_name_is_pinned_under_both(tmp_path: 
     pinned = serialized(doc, tmp_path)
     assert (pinned["AGENTS_PER_NODE"], pinned["HPCAGENT_BENCH_AGENT_WORKERS"]) == ("3", "3")
     assert (pinned["JUDGE_SLOTS_PER_NODE"], pinned["CLAUDE_BARE"]) == ("2", "1")
+
+
+# Reproducer (never remove): `config.judge.drain_reserve_s: 1200` reached run_cluster.sh as 1200.0, whose `$(( ))` ended the
+# job before its results were merged; a null reached a script as the text null (GRADE_CPUS=null).
+def test_a_script_reads_whole_seconds_and_an_empty_null(tmp_path: pathlib.Path) -> None:
+    doc = compiled(tmp_path, {"config": {"judge": {"drain_reserve_s": 1200, "grade_cpus": None}}})[2]
+    pinned = serialized(doc, tmp_path)
+    assert (pinned["JUDGE_DRAIN_RESERVE_SECONDS"], pinned["HPCAGENT_BENCH_JUDGE_DRAIN_RESERVE_S"]) == ("1200", "1200")
+    assert (pinned["GRADE_CPUS"], pinned["HPCAGENT_BENCH_JUDGE_GRADE_CPUS"]) == ("", "null")
 
 
 def test_a_config_key_present_at_its_default_is_explicit(tmp_path: pathlib.Path) -> None:
@@ -640,13 +652,12 @@ def test_a_literal_secret_is_refused_naming_the_field(tmp_path: pathlib.Path) ->
     assert "config.mpi.env.SERPAPI_API_KEY" in run_err(tmp_path, mpi_env("SERPAPI_API_KEY", "sk-live"))
 
 
-# Reproducer: a bare alphanumeric key read as a variable name, and these two fields are the key itself.
-@pytest.mark.parametrize("name", ["api_key", "litellm_key"])
-def test_the_engines_literal_key_is_never_written_in_a_file(tmp_path: pathlib.Path, name: str) -> None:
-    why = run_err(tmp_path, {"config": {"inference": {name: "AbCd1234realKEY"}}})
-    assert f"config.inference.{name}" in why
+# Reproducer: a bare alphanumeric key read as a variable name, and this field is the key itself.
+def test_the_engines_literal_key_is_never_written_in_a_file(tmp_path: pathlib.Path) -> None:
+    why = run_err(tmp_path, {"config": {"inference": {"api_key": "AbCd1234realKEY"}}})
+    assert "config.inference.api_key" in why
     assert "AbCd1234" not in why
-    assert run_file.secret_fields({"config": {"inference": {name: "EMPTY"}}}) == []
+    assert run_file.secret_fields({"config": {"inference": {"api_key": "EMPTY"}}}) == []
 
 
 def test_an_empty_secret_value_is_fine(tmp_path: pathlib.Path) -> None:
@@ -870,7 +881,9 @@ def test_the_launcher_knobs_are_always_compiled_from_the_scheduler_block(tmp_pat
         "FUSED_START_MARGIN_SECONDS": "1800",
     }
     assert {name: env[name] for name in knobs} == knobs
-    assert "scheduler.fused_poll_seconds" in run_err(tmp_path, {"scheduler": {"fused_poll_seconds": 0}})
+    # Reproducer (never remove): a poll over a minute outlasted the start margin and read as a dead launcher (run_file.py)
+    for poll in (0, 61):
+        assert "scheduler.fused_poll_seconds" in run_err(tmp_path, {"scheduler": {"fused_poll_seconds": poll}})
 
 
 @pytest.mark.parametrize(
@@ -890,3 +903,30 @@ def test_submit_sh_drops_every_generated_run_key() -> None:
     assert not (experiment.RUN_KEY_EXCEPTIONS & set(block.split()))
     for name in ("HPCAGENT_BENCH_JOB_MEM", "HPCAGENT_BENCH_HARDWARE", "HPCAGENT_BENCH_NICE", "AGENT_MEMORY_CAP_GB"):
         assert name in block
+
+
+# Reproducer (never remove): ``experiment check`` called a packet of the file's own ``run.plugins`` unknown, which
+# submit.sh accepts, unless the shell named the plugin folder (run_file.main, Tactics dry runs on 87a8ebdd61)
+def test_check_reads_the_packets_of_the_plugins_the_file_names(tmp_path: pathlib.Path) -> None:
+    folder = tmp_path / "ownplugin"
+    folder.mkdir()
+    packet = "packets: {own-packet: {name: Own}}\n"
+    (folder / "plugin.yaml").write_text(f"name: ownplugin\n{packet}", encoding="utf-8")
+    named = write_run(tmp_path, over(run_with(plugins=str(folder), packets=["none", "own-packet"])))
+    without = tmp_path / "without.yaml"
+    without.write_text(named.read_text(encoding="utf-8").replace(str(folder), "''"), encoding="utf-8")
+    shell = {**os.environ, "HPCAGENT_BENCH_USER_PLUGIN_DIRS": str(folder)}
+    checks = [
+        subprocess.run(
+            [sys.executable, "-m", "hpcagent_bench", "experiment", "check", str(path)],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        for path, env in ((named, dict(os.environ)), (without, shell))
+    ]
+    assert checks[0].returncode == 0, checks[0].stderr
+    # As submit.sh: a plugin only the shell names is no part of the run.
+    assert checks[1].returncode == 2
+    assert "unknown packet or skill 'own-packet'" in checks[1].stderr

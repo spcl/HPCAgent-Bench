@@ -210,7 +210,8 @@ def test_an_integral_float_scalar_stays_a_float_through_the_sharded_plan() -> No
     with tempfile.TemporaryDirectory() as tmp:
         path = pathlib.Path(tmp) / "plan.json"
         path.write_text(mpi_shard_driver.ShardPlan.model_validate({"draws": [plan]}).model_dump_json())
-        (read,) = mpi_shard_driver.read_plan(path)
+        (read,), device = mpi_shard_driver.read_plan(path)
+    assert device == "cuda"
     for draw in (plan, read):
         for rank in draw["ranks"]:
             for arg in binding.scalars:

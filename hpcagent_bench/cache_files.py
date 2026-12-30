@@ -11,13 +11,23 @@ import hashlib
 import json
 import os
 import pathlib
+import stat
 import uuid
 from collections.abc import Iterator
 
 from hpcagent_agent.records import drop_torn_tail
 from hpcagent_agent.regular_file import opened_regular
 
-__all__ = ["append_line", "file_sha256", "json_digest", "read_regular", "replacing", "sha256_hex", "write_atomic"]
+__all__ = [
+    "append_line",
+    "file_sha256",
+    "json_digest",
+    "read_regular",
+    "replacing",
+    "sha256_hex",
+    "sync",
+    "write_atomic",
+]
 
 
 def sha256_hex(data: bytes) -> str:
@@ -63,7 +73,21 @@ def replacing(path: pathlib.Path, mode: int | None = None, parent_mode: int = 0o
 def write_atomic(path: pathlib.Path, data: bytes, mode: int | None = None) -> None:
     """Replace ``path`` with ``data`` (:func:`replacing`)."""
     with replacing(path, mode) as tmp:
+        if mode is not None:
+            tmp.touch(mode | stat.S_IWUSR)  # never wider than ``mode``, not even while it is written
         tmp.write_bytes(data)
+
+
+def sync(path: pathlib.Path) -> None:
+    """Flush the file or folder ``path`` to its disk and drop it from the page cache, so that the next read checks what
+    the disk holds. A write error the system had kept back raises here."""
+    descriptor = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(descriptor)
+        if stat.S_ISREG(os.fstat(descriptor).st_mode):
+            os.posix_fadvise(descriptor, 0, 0, os.POSIX_FADV_DONTNEED)
+    finally:
+        os.close(descriptor)
 
 
 def append_line(path: pathlib.Path, line: str) -> None:

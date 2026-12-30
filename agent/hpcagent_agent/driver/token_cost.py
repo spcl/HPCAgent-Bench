@@ -6,7 +6,7 @@ and output (definitions and cards: ``docs/token_accounting.md``).
 
 Standard library only, no ``hpcagent_bench`` import: the agent step runs where that package is absent.
 
-Per turn N, with ``input_N`` the turn's prompt tokens::
+Per turn N of one conversation (the episode's own, or one subagent run), with ``input_N`` the turn's prompt tokens::
 
     fresh_N  = max(0, input_N - input_{N-1})        cached_N = min(input_N, input_{N-1})
 
@@ -42,7 +42,6 @@ from hpcagent_agent.driver.token_fold import (
     request_completed,
     stream_message_id,
     track_open_message,
-    transcripts,
     usage_event,
 )
 from hpcagent_agent.records import ArchiveWorker, UsageLine, parse_log
@@ -73,6 +72,7 @@ __all__ = [
     "episode_cost",
     "episode_totals",
     "events_cost",
+    "extracted_workers",
     "final_attempt_start",
     "fold_prompt",
     "is_synthetic",
@@ -89,6 +89,8 @@ __all__ = [
     "usage_lines_cost",
     "usage_model_calls",
     "usage_records",
+    "worker_cost",
+    "worker_dirs",
 ]
 
 #: One episode's cost row. Mostly counts, plus the two strings that say where ``output`` came from.
@@ -186,6 +188,11 @@ def fold_prompt(prompt: int, previous: int) -> PromptFold:
     return PromptFold(prompt - previous, previous, 0)
 
 
+#: The last prompt of each conversation: the episode's own ("") and each subagent run's. A call repeats the prefix of its
+#: own conversation, never of the one that happened to answer before it.
+Prefixes = dict[str, int]
+
+
 def usage_episode_cost(path: pathlib.Path) -> CostRow:
     """:func:`episode_cost` for a runner's usage.jsonl under the same assumptions.
 
@@ -213,7 +220,8 @@ def usage_lines_cost(lines: list[str]) -> CostRow:
     lost_calls = {
         index for index, record in enumerate(records) if record.driver_resume is not None and record.lost == "in_flight"
     }
-    fresh = cached = previous_input = output = thinking = calls = compactions = 0
+    fresh = cached = output = thinking = calls = compactions = 0
+    previous: Prefixes = {}
     lost = LostTokens()
     for index, record in enumerate(records):
         if record.driver_resume is not None and index not in lost_calls:
@@ -221,7 +229,8 @@ def usage_lines_cost(lines: list[str]) -> CostRow:
         call_input = record.prompt()
         # A call without its prompt total says nothing about the prefix the next one reuses.
         known = record.input is not None
-        fold = fold_prompt(call_input, previous_input if known else 0)
+        conversation = record.conversation or ""
+        fold = fold_prompt(call_input, previous.get(conversation, 0) if known else 0)
         reasoning = record.reasoning or 0
         generated = (record.output or 0) + reasoning
         if index in lost_calls:
@@ -230,7 +239,8 @@ def usage_lines_cost(lines: list[str]) -> CostRow:
         fresh += fold.fresh
         cached += fold.cached
         compactions += fold.compacted
-        previous_input = call_input if known else previous_input
+        if known:
+            previous[conversation] = call_input
         output += generated
         thinking += reasoning
         calls += 1
@@ -279,19 +289,21 @@ def usage_model_calls(lines: list[str]) -> list[ModelCall]:
     """:class:`ModelCall` per line of a runner's usage.jsonl, folded as :func:`usage_lines_cost` folds them."""
     records = usage_records(lines)
     calls: list[ModelCall] = []
-    previous = attempt = 0
+    attempt = 0
+    previous: Prefixes = {}
     for record in records:
         marker = record.driver_resume
         if marker is not None and record.lost == "in_flight":
             prompt = record.prompt()
-            fold = fold_prompt(prompt, previous)
+            fold = fold_prompt(prompt, previous.get("", 0))
             calls.append(ModelCall(None, prompt, fold.fresh, fold.cached, record.output or 0, 0, True, attempt))
         if marker is not None:
             attempt = marker or attempt
             continue
         prompt = record.prompt()
         known = record.input is not None
-        fold = fold_prompt(prompt, previous if known else 0)
+        conversation = record.conversation or ""
+        fold = fold_prompt(prompt, previous.get(conversation, 0) if known else 0)
         reasoning = record.reasoning or 0
         calls.append(
             ModelCall(
@@ -308,7 +320,8 @@ def usage_model_calls(lines: list[str]) -> list[ModelCall]:
                 tuple(name for name, count in (("prompt", record.input), ("output", record.output)) if count is None),
             )
         )
-        previous = prompt if known else previous
+        if known:
+            previous[conversation] = prompt
     return calls
 
 
@@ -337,6 +350,8 @@ class OpenCall:
     lost: bool = False
     attempt: int = 0
     cache_read: int | None = None
+    #: The Task call that started the subagent making the request; "" for the episode's own.
+    conversation: str = ""
 
     def read_cache(self, usage: Usage) -> None:
         """Take the provider's cache read from ``usage`` when it reports one (its largest reading)."""
@@ -365,7 +380,8 @@ def claude_model_calls(events: Sequence[ClaudeEvent | Mapping[str, object]]) -> 
             current = started
             message = event.body().message
             usage = message.usage if message and message.usage else Usage()
-            opened = calls.setdefault(started, OpenCall(attempt=attempt))
+            conversation = event.parent_tool_use_id or ""
+            opened = calls.setdefault(started, OpenCall(attempt=attempt, conversation=conversation))
             opened.prompt = usage.prompt()
             opened.read_cache(usage)
             continue
@@ -389,14 +405,15 @@ def claude_model_calls(events: Sequence[ClaudeEvent | Mapping[str, object]]) -> 
             continue
         usage = message.usage or Usage()
         call = calls.setdefault(message.id, OpenCall(attempt=attempt))
+        call.conversation = event.parent_tool_use_id or call.conversation
         call.prompt = max(usage.prompt(), call.prompt)
         call.read_cache(usage)
         call.output = max(call.output, usage.output_tokens or 0)
         call.ts_ms = iso_ms(event.timestamp) or call.ts_ms
     ledger: list[ModelCall] = []
-    previous = 0
+    previous: Prefixes = {}
     for call in calls.values():
-        fold = fold_prompt(call.prompt, previous)
+        fold = fold_prompt(call.prompt, previous.get(call.conversation, 0))
         output = delta_total(call.series)[0] if call.series else call.output
         ledger.append(
             ModelCall(
@@ -412,7 +429,7 @@ def claude_model_calls(events: Sequence[ClaudeEvent | Mapping[str, object]]) -> 
             )
         )
         if not call.lost:
-            previous = call.prompt
+            previous[call.conversation] = call.prompt
     return ledger
 
 
@@ -463,15 +480,18 @@ def lost_request(
     order: list[str],
     deltas: dict[str, list[int]],
     started_input: dict[str, int],
+    conversations: Mapping[str, str],
 ) -> LostTokens:
     """Remove request ``message`` from a fold and return the tokens it spent: its prompt (own usage, else its
-    ``message_start``'s) folded against the last kept turn's by :func:`fold_prompt`, and what it generated."""
+    ``message_start``'s) folded against the last kept turn's of its conversation by :func:`fold_prompt`, and what it
+    generated."""
     usage = per_turn.pop(message, None)
     if usage is not None:
         order.remove(message)
     series = deltas.pop(message, [])
     prompt = max(usage.prompt() if usage else 0, started_input.get(message, 0))
-    before = per_turn[order[-1]].prompt() if order else 0
+    kept = [turn for turn in order if conversations.get(turn, "") == conversations.get(message, "")]
+    before = per_turn[kept[-1]].prompt() if kept else 0
     generated = max(delta_total(series)[0] if series else 0, (usage.output_tokens or 0) if usage else 0)
     fold = fold_prompt(prompt, before)
     return LostTokens(fold.fresh, fold.cached, generated)
@@ -498,6 +518,8 @@ def events_cost(events: Sequence[ClaudeEvent | Mapping[str, object]]) -> CostRow
     # The requests whose message_stop arrived.
     ended: set[str] = set()
     started_input: dict[str, int] = {}
+    # The conversation of each request: the Task call that started its subagent, "" for the episode's own.
+    conversations: dict[str, str] = {}
     # Input fields a request's message_delta reported, by request.
     delta_inputs: dict[str, Usage] = {}
     lost = LostTokens()
@@ -512,13 +534,14 @@ def events_cost(events: Sequence[ClaudeEvent | Mapping[str, object]]) -> CostRow
         started = stream_message_id(event)
         if started is not None:
             current = started
+            conversations[started] = event.parent_tool_use_id or ""
             opened = event.body().message
             started_input[started] = opened.usage.prompt() if opened and opened.usage else 0
             continue
         if is_resume(event):
             # The request in flight at the failure left nothing in the resumed context: lost, not cost.
             if current and current not in ended:
-                taken = lost_request(current, per_turn, order, deltas, started_input)
+                taken = lost_request(current, per_turn, order, deltas, started_input, conversations)
                 lost = lost.plus(*taken)
             current = ""
             if not leg_reported:
@@ -567,18 +590,19 @@ def events_cost(events: Sequence[ClaudeEvent | Mapping[str, object]]) -> CostRow
         # turn's usage, so summing the events multiplies a turn by its content-block count.
         if turn_id not in per_turn:
             order.append(turn_id)
+            conversations[turn_id] = event.parent_tool_use_id or conversations.get(turn_id, "")
         per_turn[turn_id] = usage.fuller(delta_inputs.get(turn_id, Usage()))
 
     fresh = cached = compactions = 0
-    previous_input = 0
+    previous: Prefixes = {}
     for key in order:
         usage = per_turn[key]
         turn_input = usage.prompt()
-        fresh_now, cached_now, compacted = fold_prompt(turn_input, previous_input)
+        fresh_now, cached_now, compacted = fold_prompt(turn_input, previous.get(conversations[key], 0))
         fresh += fresh_now
         cached += cached_now
         compactions += compacted
-        previous_input = turn_input
+        previous[conversations[key]] = turn_input
     output, source, shape = resolve_output(deltas, output_total if reported else None)
     if compacted_by_cli and model_usage_event is not None:
         # The compaction request's own tokens (model_usage_totals), absent from every turn above: charged as a
@@ -884,6 +908,37 @@ def packed_workers(run_dir: pathlib.Path) -> list[pathlib.Path]:
     return [worker for worker in workers if not (worker / "prompt.txt").exists()]
 
 
+def worker_dirs(run_dir: pathlib.Path) -> list[pathlib.Path]:
+    """The worker directory of every episode of ``run_dir``."""
+    return sorted(path for path in run_dir.glob("agents/*/*") if path.is_dir())
+
+
+#: The extract a collected copy holds in place of a claude transcript (``hpcagent_bench.results.transcripts``).
+EXTRACT_NAME = "transcript.extract.jsonl.zst"
+
+
+def extracted_workers(run_dir: pathlib.Path) -> list[pathlib.Path]:
+    """The worker directories of the collected copy ``run_dir`` that hold an extract and no transcript to count."""
+    return [
+        worker
+        for worker in worker_dirs(run_dir)
+        if (worker / EXTRACT_NAME).is_file() and not attempt_transcripts(worker)
+    ]
+
+
+def worker_cost(worker_dir: pathlib.Path) -> CostRow | None:
+    """:func:`episode_cost` summed over every attempt of the episode in ``worker_dir``, those before a fresh relaunch
+    included, and their number as ``attempts``; None without a transcript. The texts of the row are the last attempt's."""
+    costs = [episode_cost(log) for log in attempt_transcripts(worker_dir)]
+    if not costs:
+        return None
+    row = dict(costs[-1])
+    for name, value in row.items():
+        if not isinstance(value, str):
+            row[name] = sum(cast("float", cost[name]) for cost in costs)
+    return row | {"attempts": len(costs)}
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("run_dirs", nargs="+", type=pathlib.Path)
@@ -897,7 +952,14 @@ def main() -> int:
             f"run `hpcagent-bench runs unpack {run_dir}` first",
             file=sys.stderr,
         )
-    if packed:
+    extracted = {run_dir: workers for run_dir in args.run_dirs if (workers := extracted_workers(run_dir))}
+    for run_dir, workers in extracted.items():
+        print(
+            f"{run_dir}: a copy with the transcript extracts of {len(workers)} episodes, first {workers[0].name}: "
+            "count the run itself or a `collect copy --full-transcripts` of it",
+            file=sys.stderr,
+        )
+    if packed or extracted:
         return 2
 
     rows: list[CostRow] = []
@@ -905,11 +967,10 @@ def main() -> int:
         if not run_dir.is_dir():
             print(f"no such run dir: {run_dir}", file=sys.stderr)
             continue
-        for log in transcripts(run_dir):
-            row = episode_cost(log)
-            row["run_dir"] = run_dir.name
-            row["episode"] = log.parent.name
-            rows.append(row)
+        for worker in worker_dirs(run_dir):
+            row = worker_cost(worker)
+            if row is not None:
+                rows.append(row | {"run_dir": run_dir.name, "episode": worker.name})
     if not rows:
         print("no transcripts found", file=sys.stderr)
         return 2
@@ -929,7 +990,7 @@ def main() -> int:
             "api_ms",
         ):
             total[key] += int(cast("float", row.get(key, 0)))
-    print(f"{len(rows)} episodes")
+    print(f"{len(rows)} episodes, {sum(int(row['attempts']) for row in rows)} attempts")
     print(f"  fresh input   {total['fresh_input']:>16,}")
     print(f"  cached input  {total['cached_input']:>16,}   billed at {CACHE_DISCOUNT:.0%}")
     print(f"  output        {total['output']:>16,}   every generated token, reasoning included")
@@ -949,12 +1010,18 @@ def main() -> int:
         fields = [
             "run_dir",
             "episode",
+            "attempts",
             "turns",
             "fresh_input",
             "cached_input",
             "output",
             "thinking_estimate",
             "compactions",
+            "compaction_estimate",
+            "lost_fresh_input",
+            "lost_cached_input",
+            "lost_output",
+            "lost_effective",
             "output_source",
             "output_delta_shape",
             "naive_total",

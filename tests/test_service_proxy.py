@@ -26,6 +26,8 @@ from hpcagent_agent import node
 from hpcagent_bench import paths
 
 LIVE_KEY_ENV = "SWISSAI_API_KEY"
+#: What the claude CLI names its session with, and what some Anthropic gateways route by.
+SESSION_HEADER = "x-claude-code-session-id"
 #: The upstream replies the mock replays, one file per path LiteLLM calls.
 FIXTURES = paths.ROOT / "tests" / "data" / "service_proxy"
 LIVE_BASE_URL = os.environ.get("SWISSAI_BASE_URL", "")
@@ -54,9 +56,9 @@ def free_port() -> int:
         return int(probe.getsockname()[1])
 
 
-def launcher_config(model: str, base_url: str, slot: int) -> str:
+def launcher_config(model: str, base_url: str, slot: int, api: str = "openai") -> str:
     """The slot config exactly as an agent node writes it."""
-    return node.service_config(model, "openai", base_url, slot)
+    return node.service_config(model, api, base_url, slot, "bearer")
 
 
 def proxy_command() -> list[str]:
@@ -71,14 +73,18 @@ def proxy_command() -> list[str]:
 
 @contextlib.contextmanager
 def slot_proxy(
-    tmp_path: pathlib.Path, model: str, base_url: str, upstream_key: str
+    tmp_path: pathlib.Path, model: str, base_url: str, upstream_key: str, api: str = "openai"
 ) -> collections.abc.Iterator[tuple[str, str]]:
     """Start key slot 0's proxy as the launcher does; yield its URL and master key."""
     master_key = f"sk-proxy-{secrets.token_hex(24)}"
     config = tmp_path / "litellm-k0.yaml"
-    config.write_text(launcher_config(model, base_url, 0))
+    config.write_text(launcher_config(model, base_url, 0, api))
     port = free_port()
-    environ = {**os.environ, "LITELLM_UPSTREAM_KEY_0": upstream_key, "VLLM_API_KEY": master_key}
+    keys = {
+        f"{node.UPSTREAM_KEY_PREFIX}0": upstream_key,
+        f"{node.UPSTREAM_AUTHORIZATION_PREFIX}0": f"Bearer {upstream_key}",
+    }
+    environ = {**os.environ, **keys, "VLLM_API_KEY": master_key}
     log = (tmp_path / "litellm-k0.log").open("w")
     proxy = subprocess.Popen(
         [*proxy_command(), "--config", str(config), "--host", "127.0.0.1", "--port", str(port)],
@@ -104,9 +110,11 @@ def slot_proxy(
 
 
 def messages(
-    url: str, model: str, token: str | None, extra: dict[str, object] | None = None
+    url: str, model: str, token: str | None, extra: dict[str, object] | None = None, session: str = ""
 ) -> tuple[int, dict[str, object]]:
     headers = {"content-type": "application/json", "anthropic-version": "2023-06-01"}
+    if session:
+        headers[SESSION_HEADER] = session
     if token is not None:
         headers["Authorization"] = f"Bearer {token}"
     body = json.dumps({"model": model, **ADD_REQUEST, **(extra or {})}).encode()
@@ -232,20 +240,28 @@ def test_the_launcher_proxy_turns_an_openai_service_into_anthropic_tool_calls(tm
     assert_no_key_in(tmp_path, upstream_key)
 
 
+# Reproducer (never remove): the proxy sent the max of Kimi K3.1 as xhigh, which its service refuses (node.service_config)
 @pytest.mark.integration
-def test_the_launcher_proxy_passes_the_xhigh_rung_through(tmp_path: pathlib.Path) -> None:
-    """Regression: LiteLLM clamped the claude CLI's adaptive xhigh request to reasoning_effort high, which a Qwen3.8
-    service refuses. The ladder (effort.py) picks the rung, so the service receives xhigh."""
+@pytest.mark.parametrize(
+    ("rung", "received"),
+    [("low", "low"), ("medium", "medium"), ("high", "high"), ("xhigh", "xhigh"), ("max", "max"), ("", "medium")],
+)
+def test_the_launcher_proxy_passes_every_rung_through(tmp_path: pathlib.Path, rung: str, received: str) -> None:
+    """The ladder (effort.py) picks the rung, so the service receives it. A request without one gets LiteLLM's own
+    medium, which the episode's record then states (``driver_launch.claude_effort``)."""
     MockService.seen, MockService.bodies = [], []
     with (
         serving(MockService) as base_url,
         slot_proxy(tmp_path, "mock-model", base_url, "sk-slot0") as (url, master_key),
     ):
         status, reply = messages(
-            url, "mock-model", master_key, {"thinking": {"type": "adaptive"}, "output_config": {"effort": "xhigh"}}
+            url,
+            "mock-model",
+            master_key,
+            {"thinking": {"type": "adaptive"}, **({"output_config": {"effort": rung}} if rung else {})},
         )
     assert status == 200, reply
-    assert [body.get("reasoning_effort") for body in MockService.bodies] == ["xhigh"]
+    assert [body.get("reasoning_effort") for body in MockService.bodies] == [received]
 
 
 class ThrottledService(MockService):
@@ -296,6 +312,69 @@ def test_the_launcher_proxy_waits_out_throttling_only_up_to_its_retries(tmp_path
     assert status == 200, reply
     assert tool_inputs(reply) == [{"a": 17, "b": 25}]
     assert [auth for _, auth in MockService.seen] == ["429"] * retries + ["Bearer sk-slot0"]
+
+
+class GatewayService(http.server.BaseHTTPRequestHandler):
+    """An Anthropic-format gateway: refuses a request without its session header, and answers the queued statuses first."""
+
+    seen: list[dict[str, str]] = []
+    queued: list[int] = []
+
+    def do_POST(self) -> None:  # noqa: N802 -- the name http.server dispatches to
+        self.rfile.read(int(self.headers["Content-Length"]))
+        names = ("authorization", "x-api-key", SESSION_HEADER)
+        GatewayService.seen.append({"path": self.path, **{name: self.headers.get(name, "") for name in names}})
+        status = GatewayService.queued.pop(0) if GatewayService.queued else 200
+        status = status if self.headers.get(SESSION_HEADER) else 400
+        ok = {
+            "id": "msg_1",
+            "type": "message",
+            "role": "assistant",
+            "model": "gateway-model",
+            "content": [{"type": "text", "text": "42"}],
+            "stop_reason": "end_turn",
+            "usage": {"input_tokens": 100, "cache_read_input_tokens": 900, "output_tokens": 50},
+        }
+        refusal = {"type": "error", "error": {"type": "authentication_error", "message": "no"}}
+        body = json.dumps(ok if status == 200 else refusal).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, format: str, *args: object) -> None:  # noqa: A002 -- the signature http.server calls
+        del format, args
+
+
+# Reproducer (never remove): the proxy sent an Anthropic gateway x-api-key alone, and after one refused request it answered
+# every agent of the key with 429 for five seconds (node.service_config)
+@pytest.mark.integration
+def test_the_launcher_proxy_serves_an_anthropic_gateway_with_one_bearer_key(tmp_path: pathlib.Path) -> None:
+    """The session header and both spellings of the key arrive, the job's own key does not, the usage comes back as sent,
+    and a refused request reaches the one agent that sent it."""
+    upstream_key = f"sk-slot0-{secrets.token_hex(8)}"
+    GatewayService.seen, GatewayService.queued = [], [401]
+    with (
+        serving(GatewayService) as base_url,
+        slot_proxy(tmp_path, "gateway-model", base_url, upstream_key, "anthropic") as (url, master_key),
+    ):
+        statuses = [messages(url, "gateway-model", master_key, session=f"s{index}")[0] for index in range(2)]
+        status, reply = messages(url, "gateway-model", master_key, session="s2")
+    assert (statuses, status) == ([401, 200], 200)
+    assert GatewayService.seen == [
+        {
+            "path": "/v1/messages",
+            "authorization": f"Bearer {upstream_key}",
+            "x-api-key": upstream_key,
+            SESSION_HEADER: f"s{index}",
+        }
+        for index in range(3)
+    ]
+    usage = reply["usage"]
+    assert isinstance(usage, dict)
+    assert [usage[name] for name in ("input_tokens", "cache_read_input_tokens", "output_tokens")] == [100, 900, 50]
+    assert_no_key_in(tmp_path, upstream_key)
 
 
 @pytest.mark.integration

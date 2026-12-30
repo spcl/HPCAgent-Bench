@@ -117,7 +117,6 @@ def draw_estimate(
     bounds: tuple[float, float] = (-math.inf, math.inf),
     size: float = 74.0,
     width: float = 0.24,
-    base: float = 0.0,
     log10: bool = False,
 ) -> tuple[float, float]:
     """``estimate`` drawn as ``body`` in ``look``, with its interval (when both ends are finite) cut to

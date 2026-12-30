@@ -70,7 +70,6 @@ __all__ = [
     "CHAR_EM",
     "CONTROL_MARKER",
     "DOT_ROW_HEIGHT_IN",
-    "EXTRA_MARKERS",
     "FEW_KERNELS_NOTE",
     "GROUPED_BY_DELIVERY",
     "GROUP_STEP",
@@ -128,7 +127,6 @@ __all__ = [
     "cost_card_name",
     "cost_row_label",
     "default_config",
-    "delivery_markers",
     "delivery_order",
     "difference_factor",
     "difference_middle",
@@ -581,17 +579,6 @@ def delivery_order() -> tuple[str, ...]:
     names = study_tags.names("languages")
     ordered = [names[tag] for tag in study_tags.order("languages") if tag in names]
     return (*ordered, study_tags.OFFLOAD_DELIVERY_NAME)
-
-
-#: Shapes for deliveries past the registry's eight markers, appended here (growing the registry would reshape the
-#: standalone optimizers, which take shapes from its back).
-EXTRA_MARKERS: tuple[str, ...] = ("<", ">", "p", "h", "8")
-
-
-@functools.lru_cache(maxsize=1, typed=True)
-def delivery_markers() -> tuple[Marker, ...]:
-    """The shape table deliveries draw from: the registry's, then :data:`EXTRA_MARKERS`."""
-    return (*palette.markers(), *EXTRA_MARKERS)
 
 
 #: Clearance added past a measurement, inches -- the same margin :func:`~hpcagent_bench.stats.style.

@@ -368,15 +368,15 @@ def flavor_plugin(optimizer: str) -> str:
 @contextlib.contextmanager
 def openmp_environment(name: str) -> Iterator[None]:
     """Context manager setting plugin ``name``'s OpenMP context for one child process, and the run file of the setup
-    this context serves: a fused judge scopes each request's setup, and a child reads its config from the run file."""
+    this context serves: a fused judge scopes each request's setup, and a child reads its config from the run file. This
+    process's own configuration, and a child another request starts, never read that file."""
     # Deferred: figures never need judge machinery.
     from hpcagent_bench import config
     from hpcagent_bench.frameworks.forked import child_environment
     from hpcagent_bench.openmp import context as omp_context
 
     context = openmp_context(name)
-    run = {key: value for key, value in config.environment().items() if key == config.RUN_ENV}
-    with child_environment({**run, **(omp_context.context_env(context) if context else {})}):
+    with child_environment({**config.child_run(), **(omp_context.context_env(context) if context else {})}):
         yield
 
 

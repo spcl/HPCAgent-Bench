@@ -419,3 +419,36 @@ def test_aggregate_db_cli_without_sources_scans_beside_the_destination(
     seed_shard(record_identity.shard_db_path(1, dest), run="s1.r1", kernels=["gemm"], timestamp=2)
     assert cli.main(["aggregate-db", "--db", dest]) == 0
     assert _count(dest, "grades") == 4
+
+
+def test_a_merge_into_another_file_holds_what_only_the_runs_results_db_does(tmp_path: pathlib.Path) -> None:
+    """# Reproducer: ``--out`` elsewhere exited 0 without the grades ``grade-under apply`` had added and without what was
+    read from the loose files of a packed episode."""
+    seed_shard(str(tmp_path / "judge" / "rank-0" / "hpcagent_bench0.db"), run="r0", kernels=["gemm"])
+    own, out = tmp_path / MERGED_DB_NAME, tmp_path / "elsewhere" / "x.db"
+    out.parent.mkdir()
+    assert merge_results.main([str(tmp_path)]) == 0
+    with contextlib.closing(results_schema.open_db(own)) as conn:
+        episode = results_db.ensure_episode(conn, "r0", "r0", results_schema.LOCAL_JOB)
+        conn.execute("UPDATE episodes SET start_ms = 7 WHERE id = ?", (episode,))
+        stamp = {"preset": "S", "datatype": "float64", "source_mode": "restricted", "task_hash": "test-task"}
+        results_db.add_grade(conn, episode, "gemm", "promoted", ts_ms=3, values=stamp)
+        conn.commit()
+
+    assert merge_results.main([str(tmp_path), "--out", str(out)]) == 0
+
+    assert graded(out) == graded(own)
+    with results_db.reading(out) as conn:
+        assert conn.execute("SELECT start_ms FROM episodes WHERE label = 'r0'").fetchone()[0] == 7
+
+
+def test_a_packed_run_without_its_results_db_is_not_merged(tmp_path: pathlib.Path) -> None:
+    """The start, calls and prompts of its episodes are in the archives alone: the merge read none of them, exit 0."""
+    seed_shard(str(tmp_path / "judge" / "rank-0" / "hpcagent_bench0.db"), run="r0", kernels=["gemm"])
+    archive = tmp_path / "episodes" / "s" / "s.n0.p1.w1"
+    archive.mkdir(parents=True)
+    (archive / "episode.json").write_text('{"worker": "agents/node-0/problem-1-worker-1", "schema": 3}')
+    for out in (tmp_path / MERGED_DB_NAME, tmp_path / "x.db"):
+        with pytest.raises(SystemExit, match="runs unpack"):
+            merge_results.main([str(tmp_path), "--out", str(out)])
+        assert not out.exists()

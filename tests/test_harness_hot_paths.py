@@ -215,16 +215,6 @@ def test_the_cold_first_call_gets_its_own_alarm(tmp_path: pathlib.Path) -> None:
         call()
 
 
-#: A python kernel whose first call in a process sleeps ``COLD_S`` seconds and every later call none.
-COLD_KERNEL = (
-    "import time\nCALLS = []\ndef kern(x):\n    if not CALLS:\n        time.sleep({cold})\n"
-    "    CALLS.append(1)\n    return x + 1.0\n"
-)
-#: The cold call's sleep, and the per-rep alarm it outlasts.
-COLD_S = 1.0
-REP_S = 0.5
-
-
 def slow_draw(seconds: float, rep: int) -> dict[str, np.ndarray]:
     """A rep's inputs from an initializer that takes ``seconds``."""
     time.sleep(seconds)

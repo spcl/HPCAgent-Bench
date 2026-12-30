@@ -158,12 +158,8 @@ def without_valueless_returns(body: Sequence[ast.stmt]) -> list[ast.stmt]:
     """``body``, in TAIL position, with every ``return`` that carries no value structured away.
 
     :func:`numpyto_common.frontend.helper_specialize.rewrite_returns_to_outparam` closes a promoted-return helper
-    with ``hret[:] = expr`` plus a bare ``return``, which is what the C and Fortran legs emit as a
-    ``void`` out-param procedure. dace lowers any ``return`` into a ReturnBlock, and its codegen
-    emits a nested program's blocks INLINE in the caller's function -- so that bare return becomes
-    a C ``return;`` that leaves the CALLER. Every statement after the call site is skipped and the
-    kernel computes a wrong answer in silence, which is how eigh_test, nbody, channel_flow and
-    cp2k_density_matrix_trs4 all stopped agreeing with numpy.
+    with a bare ``return``. dace emits a nested program's blocks INLINE in the caller's function, so that return would
+    leave the CALLER and skip every statement after the call site, a wrong answer in silence.
 
     Two exact rewrites, both of which say what falling off the end already says:
 
@@ -484,9 +480,8 @@ def program_symbols(
     # to a module-level symbol and drop it from the scalar params below (the caller binds it as a symbol).
     # Ordered: the loop below appends into ``symbol_names``, which IS the emitted dc.symbol
     # declaration block, so these have to keep the parameter order ``scalars`` came in.
-    # A scalar used ONLY as a body extent -- lenet's ``C_before_fc1`` in
-    # ``np.reshape(x, (N, C_before_fc1))`` -- appears in no declared array shape, so the scan above
-    # never sees it and it stays a runtime scalar. DaCe cannot take a data descriptor as an extent:
+    # A scalar used ONLY as a body extent, ``C`` in ``np.reshape(x, (N, C))``, appears in no declared array shape, so
+    # the scan above never sees it and it stays a runtime scalar. DaCe cannot take a data descriptor as an extent:
     # the frontend tries to mint a symbol of that name and collides with the descriptor already
     # bound to it. Normalized on a COPY so both reshape spellings reach ``shape_argument`` in the
     # one form it reads. A rebound name is excluded -- a dc.symbol is immutable, and a name cannot

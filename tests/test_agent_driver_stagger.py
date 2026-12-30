@@ -34,7 +34,7 @@ def test_only_the_first_wave_waits_its_slot_after_the_driver_start(
     run_config({"agent.start_stagger_s": 10, "agent.start_stagger_max_s": 600})
     driver = load_driver(monkeypatch)
     slept: list[float] = []
-    monkeypatch.setattr(driver.time, "sleep", slept.append)
+    monkeypatch.setattr(driver_prompt.JOB_CANCELLED, "wait", slept.append)
     monkeypatch.setattr(driver.time, "time", lambda: 1000.0)
     driver_prompt.stagger_start(3, {driver_env.DRIVER_STARTED_ENV: "995"})
     driver_prompt.stagger_start(70, {driver_env.DRIVER_STARTED_ENV: "0"})

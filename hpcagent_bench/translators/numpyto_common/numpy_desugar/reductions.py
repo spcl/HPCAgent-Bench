@@ -344,8 +344,8 @@ def masked_reduce_of(node: ast.AST, gathers: dict[str, tuple]) -> tuple[str, str
     return None
 
 
-def masked_reduce_lines(temp: str, a: str, mask: str, rank: int, op: str, p: str) -> list[str]:
-    """Source lines reducing ``a[mask]`` into scalar ``temp`` with an accumulate loop; an empty selection
+def masked_reduce_lines(temp: str, a: str, mask: str, rank: int, p: str) -> list[str]:
+    """Source lines averaging ``a[mask]`` into scalar ``temp`` with an accumulate loop; an empty selection
     gives ``np.nan``, as numpy's mean-of-empty."""
     idx = ", ".join(f"{p}_i{d}" for d in range(rank))
     lines = [f"{p}_s = 0.0", f"{p}_n = 0"]
@@ -354,7 +354,6 @@ def masked_reduce_lines(temp: str, a: str, mask: str, rank: int, op: str, p: str
         lines.append(f"{deep}for {p}_i{d} in range({a}.shape[{d}]):")
         deep += "    "
     lines += [f"{deep}if {mask}[{idx}]:", f"{deep}    {p}_s += {a}[{idx}]", f"{deep}    {p}_n += 1"]
-    # ``mean`` is the only supported op.
     lines += [f"if {p}_n > 0:", f"    {temp} = {p}_s / {p}_n", "else:", f"    {temp} = np.nan"]
     return lines
 
@@ -400,15 +399,14 @@ def hoist_masked_reduce(node: ast.expr, hoist: ValueHoist) -> ast.expr | None:
     hit = masked_reduce_of(node, gathers)
     if hit is None:
         return None
-    op, v = hit
-    a, mask = gathers[v]
+    a, mask = gathers[hit[1]]
     p = f"__mr{hoist.ctr}"
     hoist.ctr += 1
     temp = f"{p}_o"
     rank = expr_rank(a, hoist.tables.ranks)
     if rank is None:
         return None
-    hoist.queue(masked_reduce_lines(temp, a.id, ast.unparse(mask), rank, op, p))
+    hoist.queue(masked_reduce_lines(temp, a.id, ast.unparse(mask), rank, p))
     return name_(temp)
 
 

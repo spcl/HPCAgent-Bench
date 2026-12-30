@@ -68,8 +68,8 @@ def driver_fixture() -> ModuleType:
 
 
 def fake_context(mcp_config: pathlib.Path) -> SimpleNamespace:
-    """The two fields claude_command reads off Context; a NamedTuple is not enforced at runtime."""
-    return SimpleNamespace(prompt="optimize it", mcp_config=mcp_config)
+    """The fields claude_command reads off Context; a NamedTuple is not enforced at runtime."""
+    return SimpleNamespace(prompt="optimize it", mcp_config=mcp_config, tools=("score", "submit"))
 
 
 def flag_index(argv: list[str], name: str) -> int:
@@ -106,13 +106,10 @@ def test_claude_bare_0_drops_bare_and_serves_the_measured_native_tools(
 
 
 def frozen_argv(driver: ModuleType, monkeypatch: pytest.MonkeyPatch, mcp_config: pathlib.Path) -> list[str]:
-    """``claude_command`` with what the CLI probe and the tool registry answer held fixed."""
+    """``claude_command`` with what the CLI probe answers held fixed."""
     stub_claude_supports_flag = lambda binary, flag: True
     for module in (driver_env, driver_launch):
         monkeypatch.setattr(module, "claude_supports_flag", stub_claude_supports_flag)
-    stub_agent_tools = lambda: ("score", "submit")
-    for module in (driver_env, driver_launch):
-        monkeypatch.setattr(module, "agent_tools", stub_agent_tools)
     return driver_launch.claude_command(fake_context(mcp_config))
 
 

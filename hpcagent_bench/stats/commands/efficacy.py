@@ -273,7 +273,7 @@ def corrected(rows: Sequence[dict[str, float | str | int]]) -> pd.DataFrame:
 
 def load_all(paths: Sequence[pathlib.Path], card: cost.CostModel | None = None) -> pd.DataFrame:
     """Every observations file as one frame, tokens priced by ``card``."""
-    frame = pd.concat([studies.read_observations(path) for path in paths], ignore_index=True)
+    frame = studies.joined([studies.read_observations(path) for path in paths])
     return population.condition_rows(cost.priced(frame, card or theme.cost_card()))
 
 
@@ -737,7 +737,7 @@ def experiment_rows(
     observations: Sequence[pathlib.Path], experiment: str, card: cost.CostModel, setups: str = ""
 ) -> pd.DataFrame:
     """The rows of one experiment across every observations file, as one frame."""
-    return pd.concat([studies.setup_rows(path, experiment, card, setups) for path in observations], ignore_index=True)
+    return studies.joined([studies.setup_rows(path, experiment, card, setups) for path in observations])
 
 
 def spec_experiment(

@@ -159,6 +159,7 @@ results/plots/*
 *.csv
 !tests/data/llr40/data/*.csv
 !tests/sample_plugin/tasks/*/public/*.csv
+!tests/fixtures/nsys_stats/*.csv
 /opt_reports/
 # Documented default outputs of `hf export`, `harbor generate/run` and `grade-under worklist/run`.
 hf_dataset/
@@ -230,3 +231,5 @@ web/node_modules/
 web/dist/
 web/*.tsbuildinfo
 tests/data/*.db.lock
+# What a submission stages beside the experiment files; tests stage it in their data folder.
+/tests/data/experiments/.rendered/

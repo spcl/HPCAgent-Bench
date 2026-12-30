@@ -43,6 +43,7 @@ __all__ = [
     "HasFamily",
     "catalog_path",
     "catalog_record",
+    "child_env",
     "context_build_env",
     "context_dir",
     "context_env",
@@ -229,6 +230,11 @@ def context_env(context: str, base: Mapping[str, str] | None = None) -> dict[str
         "NUMBA_THREADING_LAYER": NUMBA_LAYER[context],
         CONTEXT_ENV: context,
     }
+
+
+def child_env(context: str) -> dict[str, str]:
+    """:func:`context_env` for a child that has to be spawned to run in ``context``, empty for one that may fork."""
+    return context_env(context) if spawn_needed(context) else {}
 
 
 def context_build_env(context: str, base: Mapping[str, str] | None = None) -> dict[str, str]:

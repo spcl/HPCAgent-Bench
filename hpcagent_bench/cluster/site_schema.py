@@ -30,7 +30,6 @@ MERGED_MAPS: frozenset[str] = frozenset({"inference.engine_env"})
 
 #: The ``config`` keys no table but the named one sets: a requests preset, ``premises:`` and ``gates:``.
 REQUESTS_PREFIX = "requests."
-# launcher phase 3: delete -- the names the shell scripts read for the keys below; the Python launcher reads the keys.
 #: Config key -> the env name the launch scripts read for it, where the name is not the key's own
 #: (:func:`hpcagent_bench.config.env_name`). A key absent here reaches the scripts under its ``HPCAGENT_BENCH_<KEY>`` name.
 SHELL_NAMES: dict[str, str] = {
@@ -51,7 +50,6 @@ SHELL_NAMES: dict[str, str] = {
     "agent.start_concurrency": "AGENT_START_CONCURRENCY",
     "agent.mcp_attempts": "AGENT_MCP_ATTEMPTS",
     "agent.mcp_ready_s": "AGENT_MCP_READY_SECONDS",
-    "agent.llm_mode": "AGENT_LLM_MODE",
     "agent.promote_budget_s": "PROMOTE_BUDGET_SECONDS",
     "agent.optimizer": "HPCAGENT_BENCH_OPTIMIZER",
     "agent.claude.bin": "CLAUDE_BIN",
@@ -80,7 +78,6 @@ SHELL_NAMES: dict[str, str] = {
     "inference.master_port": "VLLM_MASTER_PORT",
     "inference.api_key": "VLLM_API_KEY",
     "inference.litellm_port": "LITELLM_PORT",
-    "inference.litellm_key": "LITELLM_MASTER_KEY",
     "inference.ready_timeout_s": "VLLM_READY_TIMEOUT_SECONDS",
     "inference.context_length": "CONTEXT_LENGTH",
     "inference.kv_tokens_per_agent": "KV_TOKENS_PER_AGENT",
@@ -290,7 +287,7 @@ class ServeOverrides(Strict):
 class Protocol(Strict):
     """``protocol.yaml``: the run protocol and the defaults every site shares."""
 
-    #: launcher phase 3: delete -- names the launch scripts take from the env file and the launcher computes per setup.
+    #: Names the launch scripts take from the env file and the launcher computes per setup.
     launcher: Env
     #: What a submission's ``requests`` may ask the judge for; only a preset sets ``requests.*``.
     requests: dict[str, RequestsPreset]

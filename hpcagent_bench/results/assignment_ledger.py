@@ -113,6 +113,15 @@ FIELD_MAP: tuple[FieldMapEntry, ...] = tuple(
             "attempts = relaunches + 1",
             "13",
         ),
+        (
+            "launch.effort",
+            "episodes",
+            "$.effort of resources",
+            "name",
+            "None: no model, or a record before 1.2.1",
+            "'' = a request without an effort",
+            "48",
+        ),
         ("launch.time_limit_s", "episodes", "time_limit_s", "s", "NULL = not recorded (before 22)", "", "22"),
         (
             "launch.wall_ms",
@@ -338,6 +347,7 @@ class Launch(Strict):
     launch_kind: str
     result: str | None
     attempts: int | None
+    effort: str | None
     time_limit_s: int | None
     wall_ms: int | None
     cap: CapUsage
@@ -464,7 +474,8 @@ LAUNCH_COLUMNS = (
     "run_uid, job, label, setup, kernel, slot, launch, launch_kind, result, returncode, relaunches, time_limit_s, wall_ms, "
     "launch_mode, turns, cause, start_ms, throttled_seconds, token_limit, output_token_limit, billed_tokens, "
     "lost_fresh_input_tokens, lost_cached_input_tokens, lost_output_tokens, fresh_relaunches, "
-    "fresh_input_tokens, cached_input_tokens, output_tokens, effective_tokens, crashed_effective_tokens"
+    "fresh_input_tokens, cached_input_tokens, output_tokens, effective_tokens, crashed_effective_tokens, "
+    "json_extract(NULLIF(resources, ''), '$.effort') AS effort"
 )
 #: The study tables holding evidence keyed by an assignment id.
 EVIDENCE_TABLES = ("attempts", "costs", "captures", "choices", "replays")
@@ -542,6 +553,7 @@ def launch_of(episode: Mapping[str, object], segments: Sequence[ClockSegment]) -
         launch_kind=str(episode["launch_kind"]),
         result=str(episode["result"]) if recorded else None,
         attempts=integer(episode["relaunches"]) + 1 if recorded else None,
+        effort=None if episode["effort"] is None else str(episode["effort"]),
         time_limit_s=optional(episode["time_limit_s"]),
         wall_ms=wall if recorded and wall else None,
         cap=cap_usage(episode, segments),

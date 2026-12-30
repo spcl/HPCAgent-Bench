@@ -20,6 +20,7 @@ from hpcagent_agent.plugins import PACKET_AGENTS_ENV, PACKET_MCP_ENV
 
 from hpcagent_bench import config, paths, plugins
 from hpcagent_bench import study_tags as tags
+from hpcagent_bench.cluster.site_schema import SHELL_NAMES
 from hpcagent_bench.config_schema import RequestCapability
 from hpcagent_bench.cpf.cache import CACHE_ENV as CPF_CACHE_PLACEHOLDER
 from hpcagent_bench.skill_frontmatter import Applies, SkillFrontmatter, split_frontmatter
@@ -51,7 +52,6 @@ __all__ = [
     "expand_skill_token",
     "expand_token",
     "fill_placeholder",
-    "has_part",
     "label",
     "lead",
     "leaves",
@@ -123,6 +123,23 @@ def tool_pages() -> frozenset[str]:
     )
 
 
+#: What a skill page says that needs a profiler: the judge's tool by name or route, or a profiler the agent would start.
+PROFILE_CALL = re.compile(
+    r"`(?:POST )?/?profile`"
+    r"|\b(?:rocprof(?:v2|v3|-compute|-sys[a-z-]*)?|omniperf|omnitrace|nsys|ncu|nvprof|likwid-\w+|papi(?:_\w+)?)\b"
+    r"|`perf\b|\bperf (?:stat|record|report|top|annotate|mem|c2c)\b",
+    re.IGNORECASE,
+)
+
+
+def page_text(page: str) -> str:
+    """The text of skill page ``page``. Raises ValueError when none defines it."""
+    path = page_file(page)
+    if path is None:
+        raise ValueError(f"skill page {page!r} is neither shipped nor external")
+    return path.read_text(encoding="utf-8")
+
+
 def page_file(page: str) -> pathlib.Path | None:
     """The file of skill page ``page``: shipped, else a plugin's; None when none defines it."""
     shipped = SKILLS_DIR / page / "SKILL.md"
@@ -134,10 +151,7 @@ def page_file(page: str) -> pathlib.Path | None:
 @functools.lru_cache(maxsize=None, typed=True)
 def page_applies(page: str) -> Applies:
     """``page``'s ``applies:`` frontmatter block (:class:`Applies`)."""
-    path = page_file(page)
-    if path is None:
-        raise ValueError(f"skill page {page!r} is neither shipped nor external")
-    return split_frontmatter(path.read_text(encoding="utf-8"))[0].applies
+    return split_frontmatter(page_text(page))[0].applies
 
 
 def applies_to(page: str, language: str, image: str | None, multinode: bool) -> bool:
@@ -388,6 +402,14 @@ def resolve(
     overlays = (*config.current().prompt.overlays, *prompt_layers(spec))
     if refusal := submission_mode.study_refusal(env, (*packet.tools, *packet.mcp), overlays):
         raise ValueError(f"packet spec {spec!r}: {refusal}")
+    mode = submission_mode.current(env)
+    if mode.study and not mode.allows(submission_mode.Capability.PROFILE):
+        described = [page for page in packet.pages if PROFILE_CALL.search(page_text(page))]
+        if described:
+            raise ValueError(
+                f"packet spec {spec!r}: {mode.text} serves no `profile`, and these pages call it or name a "
+                f"profiler: {described}"
+            )
     return packet
 
 
@@ -405,11 +427,6 @@ def canonical(spec: str) -> str:
         if (definition.skills or definition.packets) and leaves(key, definitions) == wanted:
             return key
     return "+".join(sorted(parts))
-
-
-def has_part(spec: str, part: str) -> bool:
-    """Whether ``spec``'s canonical parts include ``part`` (either spelling; composites decompose)."""
-    return canonical(part) in spec_parts(spec)
 
 
 def label(spec: str) -> str:
@@ -497,8 +514,11 @@ def print_packet_list() -> None:
 
 
 def packet_lines(resolved: Packet, allow: str | None, requests_allow: str | None) -> list[str]:
-    """The ``KEY=VALUE`` lines a launcher pins for ``resolved``, the record key last."""
+    """The ``KEY=VALUE`` lines a launcher pins for ``resolved``, the record key last. A key with a script's name and a
+    config key's gets both, else the staged env keeps the base experiment's value under the other one."""
+    config_names = {name: config.env_name(dotted) for dotted, name in SHELL_NAMES.items()}
     lines = [f"{key}={value}" for key, value in resolved.env]
+    lines += [f"{config_names[key]}={value}" for key, value in resolved.env if key in config_names]
     if resolved.tools:
         lines.append(f"{PACKET_TOOLS_ENV}={','.join(resolved.tools)}")
     if resolved.mcp:

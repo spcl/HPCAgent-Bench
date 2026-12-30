@@ -1,7 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """run_cluster.sh's node-sum check and its COLOCATE mode (three roles on one node). run_cluster.sh runs from a temp
-copy against stub ``scontrol``, ``srun``, ``lscpu``, ``lfs`` and ``prepare_job.sh``."""
+copy against stub ``scontrol``, ``srun``, ``lscpu`` and ``lfs``, and a host python that only notes a preparation."""
 
 import os
 import pathlib
@@ -56,7 +56,12 @@ def cluster_tree(root: pathlib.Path, nodes: dict[str, str]) -> pathlib.Path:
     shutil.copytree(
         REPO / "helpers" / "scripts", root / "helpers" / "scripts", ignore=shutil.ignore_patterns("checks", "*.py")
     )
-    bash_stub(cluster, "prepare_job.sh", 'touch "${STUB_MARKERS}/prepare-called"')
+    bash_stub(
+        root / "bin",
+        "host-python",
+        f'[[ "$*" != "-m hpcagent_bench.launch prepare "* ]] || exec touch "${{STUB_MARKERS}}/prepare-called"\n'
+        f'exec {sys.executable} "$@"',
+    )
     bash_stub(root / "bin", "srun", 'touch "${STUB_MARKERS}/srun-called"; exit 1')
     bash_stub(root / "bin", "scontrol", 'tr "," "\\n" <<<"$3"')
     bash_stub(root / "bin", "lfs", "exit 1")
@@ -100,7 +105,7 @@ def run_cluster(root: pathlib.Path, env_file: pathlib.Path, **knobs: str) -> sub
         HF_HOME=str(root / "hf"),
         JIT_CACHE_ROOT=str(root / "jit"),
         HPCAGENT_BENCH_GENERATED_CACHE_HOST=str(root / "generated"),
-        HPCAGENT_BENCH_HOST_PYTHON=sys.executable,
+        HPCAGENT_BENCH_HOST_PYTHON=str(root / "bin" / "host-python"),
         **knobs,
     )
     return subprocess.run(

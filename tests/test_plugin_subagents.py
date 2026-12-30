@@ -7,6 +7,7 @@ own system prompt and tools, on the episode's usage log."""
 import asyncio
 import contextlib
 import copy
+import json
 import os
 import pathlib
 import subprocess
@@ -179,4 +180,6 @@ def test_the_task_tool_runs_the_subagent_as_a_nested_conversation(
     assert nested["messages"][0] == {"role": "user", "content": "go"}
     assert after["messages"][-1]["content"][0]["content"] == "the summary"
     assert usage.calls == 3, "the subagent's calls are the episode's tokens too"
+    lines = [json.loads(line) for line in (tmp_path / "usage.jsonl").read_text().splitlines()]
+    assert [line.get("conversation") for line in lines] == [None, "subagent-1-helper", None]
     assert (tmp_path / "anthropic.subagent-1-helper.jsonl").is_file()

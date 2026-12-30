@@ -288,7 +288,9 @@ def test_a_refused_credential_ends_the_leg_and_no_record_or_output_holds_the_key
     assert {tool.get("name") or tool["function"]["name"] for tool in request["tools"]} == {"bash"}
     assert StubModel.credentials == [KEY]
     end = json.loads((tmp_path / "harness-end.json").read_text(encoding="utf-8"))
-    assert end["reason"] == "error", end
+    # A refused key is a fault of the service, and the record names it.
+    assert end["reason"] == "api_timeout", end
+    assert "AuthenticationError" in end["detail"], end
     leaks = [path.name for path in tmp_path.iterdir() if path.is_file() and KEY in path.read_text(encoding="utf-8")]
     assert leaks == []
     assert KEY not in "".join(capsys.readouterr())

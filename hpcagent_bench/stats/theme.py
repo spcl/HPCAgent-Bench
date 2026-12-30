@@ -28,7 +28,6 @@ __all__ = [
     "iclr_wrap_width",
     "min_figure_title_pt",
     "min_interval_samples",
-    "min_repetitions",
     "output_dir",
     "output_path",
     "placed_rtol",
@@ -171,11 +170,6 @@ def cost_card() -> cost.CostModel:
 def min_interval_samples() -> int:
     """Fewest samples an interval may be drawn from."""
     return statistics().min_interval_samples
-
-
-def min_repetitions() -> int:
-    """Fewest runs a designed repeat must hold before its intervals are reported."""
-    return statistics().min_repetitions
 
 
 def iclr_text_width() -> float:

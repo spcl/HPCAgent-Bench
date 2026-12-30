@@ -13,20 +13,19 @@ names the file and the field, before any staging or submission.
 import argparse
 import contextlib
 import dataclasses
-import enum
-import json
 import pathlib
 import re
 import shlex
+import subprocess
 import sys
 from collections.abc import Mapping
 from typing import Any, TypedDict
 
 import yaml
-from hpcagent_agent import yaml_file
+from hpcagent_agent import run_config, yaml_file
 from hpcagent_agent.coded import Coded
 
-from hpcagent_bench import config, run_file
+from hpcagent_bench import config, paths, run_file
 from hpcagent_bench.cluster import env_spec
 from hpcagent_bench.cluster.site_schema import ENGINE_NAMES, SHELL_NAMES
 from hpcagent_bench.run_file import Experiment, ExperimentFileError
@@ -35,6 +34,7 @@ __all__ = [
     "Compiler",
     "ExperimentCompileError",
     "OverlayDoc",
+    "checked_out_plugins",
     "compile_file",
     "config_leaves",
     "load_run",
@@ -86,30 +86,16 @@ def stage_kernels(path: pathlib.Path, kind: str, name: str) -> tuple[str, ...]:
         raise ExperimentCompileError(f"{path}: {field}: {exc.args[0] if isinstance(exc, KeyError) else exc}") from exc
 
 
-def env_text_of(validated: object) -> str:
-    """A validated config value as env text (``${...}`` passes through verbatim, a coded list is comma-separated)."""
+def setting_text(dotted: str, value: object) -> str:
+    """``value`` validated as config leaf ``dotted``, as launch text: null ``null``, coded choices comma-separated,
+    another list or a map JSON, a whole float without its ``.0`` (shell arithmetic refuses one)."""
+    validated = config.validate_value(dotted, value)
     if validated is None:
         return "null"
-    if isinstance(validated, bool):
-        return "true" if validated else "false"
-    if isinstance(validated, (int, str)):
-        return str(validated)
-    if isinstance(validated, float):
-        return repr(validated)
-    if isinstance(validated, Coded):
-        return validated.text
-    if isinstance(validated, enum.Enum):
-        return validated.name
     if isinstance(validated, (list, tuple)) and all(isinstance(item, Coded) for item in validated):
         return ",".join(item.text for item in validated if isinstance(item, Coded))
-    if isinstance(validated, (list, tuple, Mapping)):
-        return json.dumps(config.jsonable(validated), sort_keys=True)
-    raise ValueError(f"no env text for {validated!r}")
-
-
-def setting_text(dotted: str, value: object) -> str:
-    """``value`` as the launch text of config leaf ``dotted``, validated."""
-    return env_text_of(config.validate_value(dotted, value))
+    plain = config.jsonable(validated)
+    return env_spec.number_text(plain) if isinstance(plain, float) else run_config.shell_text(plain)
 
 
 def config_leaves(tree: Mapping[str, Any], prefix: str = "") -> list[tuple[str, object]]:
@@ -133,12 +119,6 @@ def config_leaves(tree: Mapping[str, Any], prefix: str = "") -> list[tuple[str, 
 REFERENCE = re.compile(r"(\$\{[A-Za-z_][A-Za-z0-9_]*\})")
 
 
-def assign_text(dotted: str, value: object) -> str:
-    """The one serialization of config leaf ``dotted`` to shell text: validated, ``${NAME}`` left for the sourcing
-    shell to expand, every other character shlex-quoted. Both the overlay reader and the launch writer use it."""
-    return quoted(setting_text(dotted, value))
-
-
 def quoted(text: str) -> str:
     """``text`` shell-quoted, its ``${NAME}`` references left to expand."""
     return "".join(part if REFERENCE.fullmatch(part) else shlex.quote(part) for part in REFERENCE.split(text) if part)
@@ -157,16 +137,16 @@ def overlay_settings(path: pathlib.Path) -> list[str]:
         raise ExperimentCompileError(f"overlay {path}: config: must be a mapping")
     lines = []
     for dotted, value in config_leaves(doc["config"]):
-        text = assign_text(dotted, value)
-        lines.append(f"{config.env_name(dotted)}={text}")
+        text = setting_text(dotted, value)
+        lines.append(f"{config.env_name(dotted)}={quoted(text)}")
         # record_identity.sh alone writes the row identity, and a key is never pinned.
         if dotted in SHELL_NAMES and not dotted.startswith("record.") and dotted != "inference.api_key":
-            lines.append(f"{SHELL_NAMES[dotted]}={int(value) if isinstance(value, bool) else text}")
+            script_text = shell_value(value) if value is None or isinstance(value, bool) else text
+            lines.append(f"{SHELL_NAMES[dotted]}={quoted(script_text)}")
         if dotted in ENGINE_NAMES:
             # The setup's engine is not known here, and no engine reads another one's name. The submit reads these lines
             # without a shell, so they are quoted as env_spec writes the layers'.
-            plain = setting_text(dotted, value)
-            lines += [f"{name}={env_spec.shell_text(plain)}" for name in ENGINE_NAMES[dotted].values()]
+            lines += [f"{name}={env_spec.shell_text(text)}" for name in ENGINE_NAMES[dotted].values()]
         if dotted == "inference.engine_env" and isinstance(value, Mapping):
             lines += [f"{name}={quoted(str(item))}" for name, item in value.items()]
     return lines
@@ -334,6 +314,23 @@ def plugins_of(path: pathlib.Path) -> pathlib.Path | None:
     if not pins.is_file() and not (pins.is_dir() and (pins / "plugin.yaml").is_file()):
         raise ExperimentCompileError(f"{path}:\n  run.plugins: no pins file or plugin folder {str(pins)!r}")
     return pins
+
+
+def checked_out_plugins(path: pathlib.Path) -> str:
+    """The plugin folders of experiment file ``path``, ``:``-joined, fetched where ``submit.sh`` fetches them; "" when it
+    names none."""
+    pins = plugins_of(path)
+    if pins is None:
+        return ""
+    script = paths.repo_root() / "helpers" / "scripts" / "user_plugins.py"
+    if not script.is_file():
+        raise ExperimentCompileError(f"{path}:\n  run.plugins: only a checkout can fetch plugins (no {script})")
+    dest = paths.EXPERIMENTS_DIR / ".rendered" / "user-plugins"
+    command = [sys.executable, str(script), "--pins", str(pins), "checkout", str(dest)]
+    done = subprocess.run(command, capture_output=True, text=True, check=False)
+    if done.returncode != 0:
+        raise ExperimentCompileError(f"{path}:\n  run.plugins: {done.stderr.strip()}")
+    return done.stdout.strip()
 
 
 def load_run(path: pathlib.Path) -> Compiler:
