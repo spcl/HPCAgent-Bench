@@ -36,11 +36,9 @@ __all__ = [
     "OverlayDoc",
     "checked_out_plugins",
     "compile_file",
-    "config_leaves",
     "load_run",
     "main",
     "plugins_of",
-    "resource_env",
     "run_keys",
     "scheduler_env",
     "setting_text",
@@ -98,22 +96,6 @@ def setting_text(dotted: str, value: object) -> str:
     return env_spec.number_text(plain) if isinstance(plain, float) else run_config.shell_text(plain)
 
 
-def config_leaves(tree: Mapping[str, Any], prefix: str = "") -> list[tuple[str, object]]:
-    """``(dotted key, value)`` of every leaf of a ``config`` tree, in file order; an unknown key is refused by name."""
-    leaves: list[tuple[str, object]] = []
-    for key, item in tree.items():
-        dotted = f"{prefix}{key}"
-        if dotted in config.FIELDS:
-            leaves.append((dotted, item))
-        elif any(field.startswith(f"{dotted}.") for field in config.FIELDS):
-            if not isinstance(item, Mapping):
-                raise ExperimentCompileError(f"config.{dotted}: names a section: give its keys")
-            leaves += config_leaves(item, f"{dotted}.")
-        else:
-            raise ExperimentCompileError(f"config.{dotted}: unknown config key")
-    return leaves
-
-
 #: One ``${NAME}`` reference in serialized shell text (a capturing group so :meth:`re.split` keeps it); only these
 #: expand when the launcher sources the text.
 REFERENCE = re.compile(r"(\$\{[A-Za-z_][A-Za-z0-9_]*\})")
@@ -136,7 +118,7 @@ def overlay_settings(path: pathlib.Path) -> list[str]:
     if not isinstance(doc, dict) or not isinstance(doc.get("config", {}), Mapping):
         raise ExperimentCompileError(f"overlay {path}: config: must be a mapping")
     lines = []
-    for dotted, value in config_leaves(doc["config"]):
+    for dotted, value in config.run_leaves(doc["config"]):
         text = setting_text(dotted, value)
         lines.append(f"{config.env_name(dotted)}={quoted(text)}")
         # record_identity.sh alone writes the row identity, and a key is never pinned.
@@ -152,43 +134,34 @@ def overlay_settings(path: pathlib.Path) -> list[str]:
     return lines
 
 
-#: Run-selection keys the launch names (``run.<key>`` -> its shell name) when the file sets them.
-RUN_PINS: dict[str, str] = {
-    "offload": "OFFLOAD",
-    "offload_residency": "OFFLOAD_RESIDENCY",
-    "experiment": "EXPERIMENT",
-    "record_study": "RECORD_STUDY",
-    "stamp": "STAMP",
-    "setup_suffix": "SETUP_SUFFIX",
-    "libraries_of": "LIBRARIES_OF",
-    "repeat": "REPEAT",
-    "endpoint_file": "ENDPOINT_FILE",
-}
+#: Run-selection keys the launch names, each under its own name in upper case.
+RUN_PINS = (
+    "offload",
+    "offload_residency",
+    "experiment",
+    "record_study",
+    "stamp",
+    "setup_suffix",
+    "libraries_of",
+    "repeat",
+    "endpoint_file",
+)
 
-#: Node counts of ``resources`` the launch names under their own shell names.
-NODE_PINS: dict[str, str] = {
+#: The env name each ``resources`` key pins.
+RESOURCE_ENV: dict[str, str] = {
     "agents_per_node": "AGENTS_PER_NODE",
     "agent_nodes": "AGENT_NODES",
     "judge_nodes": "JUDGE_NODES",
+    "gpus_per_node": "HPCAGENT_BENCH_JOB_GPUS_PER_NODE",
+    "hardware": "HPCAGENT_BENCH_HARDWARE",
+    "mem": "HPCAGENT_BENCH_JOB_MEM",
+    "agent_memory_gb": "AGENT_MEMORY_CAP_GB",
+    "agent_cpus": "HPCAGENT_BENCH_AGENT_CPUS",
+    "container_memory": "HPCAGENT_BENCH_CONTAINER_MEMORY",
+    "container_cpus": "HPCAGENT_BENCH_CONTAINER_CPUS",
+    "image_flavor": "CE_IMAGE_FLAVOR",
+    "image_release": "CE_IMAGE_RELEASE",
 }
-
-
-def resource_env(key: str) -> str:
-    """The env name a ``resources`` key pins."""
-    return (
-        NODE_PINS.get(key)
-        or {
-            "gpus_per_node": "HPCAGENT_BENCH_JOB_GPUS_PER_NODE",
-            "hardware": "HPCAGENT_BENCH_HARDWARE",
-            "mem": "HPCAGENT_BENCH_JOB_MEM",
-            "agent_memory_gb": "AGENT_MEMORY_CAP_GB",
-            "agent_cpus": "HPCAGENT_BENCH_AGENT_CPUS",
-            "container_memory": "HPCAGENT_BENCH_CONTAINER_MEMORY",
-            "container_cpus": "HPCAGENT_BENCH_CONTAINER_CPUS",
-            "image_flavor": "CE_IMAGE_FLAVOR",
-            "image_release": "CE_IMAGE_RELEASE",
-        }[key]
-    )
 
 
 def scheduler_env(key: str) -> str:
@@ -208,17 +181,13 @@ RUN_KEY_EXCEPTIONS = frozenset({"SBATCH_ACCOUNT", "ENV_ONLY", "HPCAGENT_BENCH_US
 
 def run_keys() -> tuple[str, ...]:
     """Every env name submit.sh drops before sourcing the compiled launch, generated from the schema: all
-    ``Scheduler``, ``Resources``, run pin and node pin names, plus every ``systems.py`` field and extra, minus
+    ``Scheduler``, ``Resources`` and run pin names, plus every ``systems.py`` field and extra, minus
     :data:`RUN_KEY_EXCEPTIONS`."""
     from hpcagent_bench.cluster import systems
 
     names = {scheduler_env(key) for key in run_file.Scheduler.model_fields}
-    names |= {resource_env(key) for key in run_file.Resources.model_fields}
-    names |= (
-        set(RUN_PINS.values())
-        | set(NODE_PINS.values())
-        | {"BASE", "MODELS", "LANGUAGES", "PACKETS", "HARNESSES", "TEMPERATURES", "PLUGINS", "TAG", "KERNELS_FILE"}
-    )
+    names |= set(RESOURCE_ENV.values()) | {key.upper() for key in RUN_PINS}
+    names |= {"BASE", "MODELS", "LANGUAGES", "PACKETS", "HARNESSES", "TEMPERATURES", "PLUGINS", "TAG", "KERNELS_FILE"}
     names |= {field[1] for field in systems.FIELDS.values()}
     names |= {extra[1] for extra in systems.EXTRAS.values()}
     return tuple(sorted(names - RUN_KEY_EXCEPTIONS))
@@ -269,11 +238,11 @@ class Compiler:
         lines.append(
             "HARNESSES=" + shlex.quote(" ".join(values["harnesses"]) if "harnesses" in run.model_fields_set else "")
         )
-        for key, shell in RUN_PINS.items():
-            lines.append(f"{shell}={shlex.quote(shell_value(values[key]))}")
+        for key in RUN_PINS:
+            lines.append(f"{key.upper()}={shlex.quote(shell_value(values[key]))}")
         resources = self.experiment.resources.model_dump()
         for key in run_file.Resources.model_fields:
-            lines.append(f"{resource_env(key)}={shlex.quote(shell_value(resources[key]))}")
+            lines.append(f"{RESOURCE_ENV[key]}={shlex.quote(shell_value(resources[key]))}")
         scheduler = self.experiment.scheduler.model_dump()
         for key in run_file.Scheduler.model_fields:
             lines.append(f"{scheduler_env(key)}={shlex.quote(shell_value(scheduler[key]))}")
@@ -282,7 +251,7 @@ class Compiler:
     def changed_config(self) -> list[tuple[str, object]]:
         """The ``config`` leaves the file names: presence makes a key explicit, whatever its value, so a file can
         restore a config.yaml default over a site or protocol value."""
-        return config_leaves(self.experiment.config)
+        return list(config.run_leaves(self.experiment.config))
 
     def overlay_doc(self) -> OverlayDoc:
         """The overlay YAML doc: the config leaves the file names and its assignment plan, nested by section."""

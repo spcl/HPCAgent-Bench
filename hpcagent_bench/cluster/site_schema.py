@@ -45,11 +45,6 @@ SHELL_NAMES: dict[str, str] = {
     "agent.per_pipeline": "AGENTS_PER_PIPELINE",
     "agent.per_judge_node": "AGENTS_PER_JUDGE_NODE",
     "agent.ready_timeout_s": "AGENT_READY_TIMEOUT_SECONDS",
-    "agent.start_stagger_s": "AGENT_START_STAGGER_SECONDS",
-    "agent.start_stagger_max_s": "AGENT_START_STAGGER_MAX_SECONDS",
-    "agent.start_concurrency": "AGENT_START_CONCURRENCY",
-    "agent.mcp_attempts": "AGENT_MCP_ATTEMPTS",
-    "agent.mcp_ready_s": "AGENT_MCP_READY_SECONDS",
     "agent.promote_budget_s": "PROMOTE_BUDGET_SECONDS",
     "agent.optimizer": "HPCAGENT_BENCH_OPTIMIZER",
     "agent.claude.bin": "CLAUDE_BIN",
@@ -60,8 +55,6 @@ SHELL_NAMES: dict[str, str] = {
     "agent.claude.api_timeout_ms": "API_TIMEOUT_MS",
     "judge.nodes": "JUDGE_NODES",
     "judge.port": "JUDGE_PORT",
-    "judge.ready_timeout_s": "JUDGE_READY_TIMEOUT_SECONDS",
-    "judge.upstream_ready_timeout_s": "JUDGE_UPSTREAM_READY_TIMEOUT_SECONDS",
     "judge.upstream_timeout_s": "JUDGE_UPSTREAM_TIMEOUT_SECONDS",
     "judge.slots": "JUDGE_SLOTS_PER_NODE",
     "judge.gang_nodes": "JUDGE_GANG_NODES",
@@ -92,10 +85,31 @@ SHELL_NAMES: dict[str, str] = {
     "inference.service.auth": "INFERENCE_SERVICE_AUTH",
     "inference.service.key_env": "INFERENCE_SERVICE_KEY_ENV",
     "inference.service.key_parallel": "INFERENCE_SERVICE_KEY_PARALLEL",
-    "inference.service.key_agents": "INFERENCE_SERVICE_KEY_AGENTS",
     "inference.service.proxies": "INFERENCE_SERVICE_PROXIES",
     "inference.service.lease_dir": "INFERENCE_SERVICE_LEASE_DIR",
     "timeouts.tool_s": "TOOL_TIMEOUT_SECONDS",
+    "images.base_hardware": "HPCAGENT_BENCH_BASE_HARDWARE",
+    "images.edf.inference": "INFERENCE_CE_ENV",
+    "images.edf.judge": "JUDGE_CE_ENV",
+    "images.edf.agent": "AGENT_CE_ENV",
+    "images.edf.amd": "AMD_CE_ENV",
+    "runtime.backend": "CONTAINER_RUNTIME",
+    "record.language": "LANGUAGE",
+    "record.device": "SUBMIT_DEVICE",
+    "cluster.repeat": "SUBMIT_REPEAT",
+}
+#: The launch names of 1.2.0 that no script reads any more: ``migrate-site`` converts them, and a setup staged then is
+#: read with them. A render writes none.
+OLD_NAMES: dict[str, str] = {
+    "agent.start_stagger_s": "AGENT_START_STAGGER_SECONDS",
+    "agent.start_stagger_max_s": "AGENT_START_STAGGER_MAX_SECONDS",
+    "agent.start_concurrency": "AGENT_START_CONCURRENCY",
+    "agent.mcp_attempts": "AGENT_MCP_ATTEMPTS",
+    "agent.mcp_ready_s": "AGENT_MCP_READY_SECONDS",
+    "agent.llm_mode": "AGENT_LLM_MODE",
+    "judge.ready_timeout_s": "JUDGE_READY_TIMEOUT_SECONDS",
+    "judge.upstream_ready_timeout_s": "JUDGE_UPSTREAM_READY_TIMEOUT_SECONDS",
+    "inference.service.key_agents": "INFERENCE_SERVICE_KEY_AGENTS",
     "websearch.serpapi_url": "SERPAPI_URL",
     "websearch.max_results": "WEBSEARCH_MAX_RESULTS",
     "websearch.max_pages": "WEBSEARCH_MAX_PAGES",
@@ -111,34 +125,10 @@ SHELL_NAMES: dict[str, str] = {
     "websearch.llm.verbosity": "WEBSEARCH_LLM_VERBOSITY",
     "websearch.llm.temperature": "WEBSEARCH_LLM_TEMPERATURE",
     "websearch.llm.empty_retry_multiplier": "WEBSEARCH_LLM_EMPTY_RETRY_MULTIPLIER",
-    "images.base_hardware": "HPCAGENT_BENCH_BASE_HARDWARE",
-    "images.edf.inference": "INFERENCE_CE_ENV",
-    "images.edf.judge": "JUDGE_CE_ENV",
-    "images.edf.agent": "AGENT_CE_ENV",
-    "images.edf.amd": "AMD_CE_ENV",
-    "runtime.backend": "CONTAINER_RUNTIME",
-    "record.language": "LANGUAGE",
-    "record.device": "SUBMIT_DEVICE",
-    "cluster.repeat": "SUBMIT_REPEAT",
 }
-#: The keys of :data:`SHELL_NAMES` whose ``config.yaml`` default a script does not take (a script's own default differs, or the
-#: key predates the launch names): they reach a script only when a table sets them.
-EXPLICIT_ONLY: frozenset[str] = frozenset(
-    {"runtime.backend", "record.language", "record.device", "timeouts.tool_s"}
-    | {
-        "websearch.bm25_threshold",
-        "websearch.bm25_language",
-        "websearch.page_timeout_ms",
-        "websearch.crawl_concurrency",
-        "websearch.check_robots_txt",
-        "websearch.llm.token_field",
-        "websearch.llm.max_tokens",
-        "websearch.llm.reasoning_effort",
-        "websearch.llm.verbosity",
-        "websearch.llm.temperature",
-        "websearch.llm.empty_retry_multiplier",
-    }
-)
+#: The keys of :data:`SHELL_NAMES` whose ``config.yaml`` default a script does not take (its own default differs): they
+#: reach a script only when a table sets them.
+EXPLICIT_ONLY: frozenset[str] = frozenset({"runtime.backend", "record.language", "record.device", "timeouts.tool_s"})
 #: Keys a script reads under the name of the engine that uses them (``inference.engine`` picks the name; an engine that
 #: has none ignores the key).
 ENGINE_NAMES: dict[str, dict[str, str]] = {
@@ -189,13 +179,6 @@ def check_config(value: dict[str, object]) -> dict[str, object]:
 
 #: A ``config:`` map of dotted ``config.yaml`` keys to their values, validated when the file loads.
 type Config = Annotated[dict[str, object], AfterValidator(check_config)]
-
-
-def under(prefix: str, value: dict[str, object]) -> dict[str, object]:
-    """``value`` when every key starts with ``prefix``."""
-    if stray := sorted(key for key in value if not key.startswith(prefix)):
-        raise ValueError(f"{stray}: a requests preset sets {prefix}* keys alone")
-    return value
 
 
 class Strict(BaseModel):
@@ -267,7 +250,9 @@ class Experiment(Strict):
 
 def requests_keys(entries: dict[str, object]) -> dict[str, object]:
     """``entries`` when every key is a ``requests.*`` key."""
-    return under(REQUESTS_PREFIX, entries)
+    if stray := sorted(key for key in entries if not key.startswith(REQUESTS_PREFIX)):
+        raise ValueError(f"{stray}: a requests preset sets {REQUESTS_PREFIX}* keys alone")
+    return entries
 
 
 class RequestsPreset(Strict):

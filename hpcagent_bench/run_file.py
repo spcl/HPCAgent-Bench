@@ -22,7 +22,7 @@ import re
 import sys
 import types
 from collections.abc import Mapping
-from typing import Annotated, Any, ClassVar, Literal, Union, get_args, get_origin
+from typing import Annotated, Any, Literal, Union, get_args, get_origin
 
 import pydantic
 import yaml
@@ -506,8 +506,6 @@ class Experiment(Strict):
     #: ``config.yaml`` keys, nested by section; a key the file omits keeps its config.yaml default.
     config: dict[str, Any] = {}
 
-    sections: ClassVar[tuple[str, ...]] = ("scheduler", "resources", "run", "config")
-
     @model_validator(mode="before")
     @classmethod
     def no_key_material(cls, data: object) -> object:
@@ -631,25 +629,15 @@ def config_text() -> list[str]:
     return kept
 
 
-def template(edits: Mapping[str, object] | None = None, header: str = "", *, with_defaults: bool = False) -> str:
+def template(*, with_defaults: bool = False) -> str:
     """The experiment file template: every run key with its default, every required value empty, ``config: {}`` for
-    no pinned config key. ``with_defaults`` adds the full ``config.yaml`` inventory instead. ``edits`` (a dotted
-    key of ``scheduler``, ``resources`` or ``run`` -> its value) replaces defaults; ``header`` adds comment lines."""
+    no pinned config key. ``with_defaults`` adds the full ``config.yaml`` inventory instead."""
     values = Experiment.model_construct().model_dump()
-    for dotted, value in (edits or {}).items():
-        *trail, leaf = dotted.split(".")
-        node = values
-        for part in trail:
-            node = node[part]
-        if leaf not in node:
-            raise KeyError(f"template edit {dotted!r} names no key")
-        node[leaf] = value
     lines = [
         "# Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.",
         "# SPDX-License-Identifier: GPL-3.0-or-later",
         "# An HPCAgent-Bench experiment file (hpcagent-bench experiment template). Every key shows its default; fill",
         f"# the required values ({', '.join(REQUIRED)}) and edit the rest. docs/launch.md describes each section.",
-        *(f"# {line}" if line else "#" for line in header.splitlines()),
         "",
     ]
     for name in ("scheduler", "resources", "run"):
@@ -883,7 +871,7 @@ def write_frozen_text(out: pathlib.Path, text: str) -> pathlib.Path:
 
 def main(argv: list[str] | None = None) -> int:
     """``hpcagent-bench experiment template [--out FILE]``, ``check FILE`` and ``migrate-site OLD NEW``. For launch scripts ``shell [RUN]``,
-    ``names``, ``get KEY [RUN]``, ``freeze --out OUT [--base RUN] RESOLVED``, ``values --out OUT RESOLVED``, ``agent --out OUT RUN`` and
+    ``names``, ``freeze --out OUT [--base RUN] RESOLVED``, ``agent --out OUT RUN`` and
     ``derive --out OUT [--base RUN] dotted=value...``."""
     parser = argparse.ArgumentParser(prog="hpcagent-bench experiment", description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -900,9 +888,6 @@ def main(argv: list[str] | None = None) -> int:
     shell = sub.add_parser("shell", help="a run file's keys as read-only shell declarations, for eval")
     shell.add_argument("run", type=pathlib.Path, nargs="?", help="the run file (default config.yaml)")
     sub.add_parser("names", help="the shell name of every config key, one per line")
-    get = sub.add_parser("get", help="one key of a run file as a shell reads it (empty for null)")
-    get.add_argument("key")
-    get.add_argument("run", type=pathlib.Path, nargs="?", help="the run file (default config.yaml)")
     agent = sub.add_parser("agent", help="freeze a run file cut to the keys the agent side reads and print its path")
     agent.add_argument("--out", type=pathlib.Path, required=True)
     agent.add_argument("--values", action="store_true", help="the file is a fused setup's keys, not a run file")
@@ -911,9 +896,6 @@ def main(argv: list[str] | None = None) -> int:
     frozen.add_argument("--out", type=pathlib.Path, required=True)
     frozen.add_argument("--base", type=pathlib.Path, help="the run file the lines go over (default config.yaml)")
     frozen.add_argument("resolved", type=pathlib.Path)
-    setup_values = sub.add_parser("values", help="write the keys a resolved launch env sets as JSON and print its path")
-    setup_values.add_argument("--out", type=pathlib.Path, required=True)
-    setup_values.add_argument("resolved", type=pathlib.Path)
     derived = sub.add_parser("derive", help="freeze a run file with assignments over another and print its path")
     derived.add_argument("--out", type=pathlib.Path, required=True)
     derived.add_argument("--base", type=pathlib.Path, help="the run file the assignments go over (default config.yaml)")
@@ -925,13 +907,6 @@ def main(argv: list[str] | None = None) -> int:
         return migrate_site.main([str(args.old), str(args.new)])
     if args.command == "shell":
         sys.stdout.write(shell_declarations(args.run))
-        return 0
-    if args.command == "get":
-        try:
-            print(run_config.shell_text(run_config.key_value(resolved_tree(args.run), args.key)))
-        except run_config.RunFileError as exc:
-            print(f"run file: {exc}", file=sys.stderr)
-            return 2
         return 0
     if args.command == "names":
         print("\n".join(config.env_name(dotted) for dotted in config.FIELDS))
@@ -947,13 +922,6 @@ def main(argv: list[str] | None = None) -> int:
         try:
             print(freeze(args.resolved, args.out, args.base))
         except (ExperimentFileError, pydantic.ValidationError) as exc:
-            print(f"run file: {args.resolved}: {exc}", file=sys.stderr)
-            return 2
-        return 0
-    if args.command == "values":
-        try:
-            print(write_values(args.resolved, args.out))
-        except ExperimentFileError as exc:
             print(f"run file: {args.resolved}: {exc}", file=sys.stderr)
             return 2
         return 0

@@ -436,7 +436,6 @@ SITE_ALLOW = {
     "tests/test_check_repo_rules.py": "synthetic offenders for this check",
     "hpcagent_bench/examples/experiments/mi300-example.yaml::beverin": "the worked MI300 launch selects its shipped system",
     "hpcagent_bench/examples/experiments/mixed-example.yaml::beverin": "the worked mixed launch selects its shipped system",
-    "helpers/scripts/example_experiments.py::beverin": "writes the worked MI300 launch, which selects its shipped system",
     "containers/inference/serve-private.sbatch::PRESET_PARTITION=mi300": (
         "MI300A serving recipe: the preset is the hardware, checked against its partition"
     ),

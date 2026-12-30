@@ -42,6 +42,7 @@ from hpcagent_bench.cluster.site_schema import (
     EXPLICIT_ONLY,
     LIMIT_OVERRIDE_KEYS,
     MERGED_MAPS,
+    OLD_NAMES,
     REQUESTS_PREFIX,
     SHELL_NAMES,
     Config,
@@ -462,11 +463,11 @@ def shell_env(cfg: Mapping[str, object], *, defaults: bool = False) -> dict[str,
     return out
 
 
-#: The names of one key each, for :func:`staged_values`: the inverse of :data:`SHELL_NAMES`, without the row identity
+#: The names of one key each, for :func:`staged_values`: the inverse of :data:`SHELL_NAMES` and :data:`OLD_NAMES`, without the row identity
 #: (``record_identity.sh`` alone writes it, and ``LANGUAGE`` is the build language) and the endpoint's key.
 KEY_OF_NAME: dict[str, str] = {
     name: dotted
-    for dotted, name in SHELL_NAMES.items()
+    for dotted, name in (SHELL_NAMES | OLD_NAMES).items()
     if not dotted.startswith("record.") and dotted != "inference.api_key"
 } | {config.env_name(dotted): dotted for dotted in config.FIELDS}
 
