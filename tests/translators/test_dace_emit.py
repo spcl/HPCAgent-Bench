@@ -39,6 +39,7 @@ from hpcagent_bench.translators.numpyto_c.dace.rewrites import (
     DesugarChainedCompare,
     DesugarTernary,
     DropIdentityAsarray,
+    ElementOfZeroDim,
     FoldLiteralMath,
     RewriteBuiltinDtype,
     RewriteFrameworkDtype,
@@ -1797,3 +1798,18 @@ def test_an_array_the_manifest_pins_to_float32_does_not_follow_the_run_precision
     unused, unpinned = emit_("mlp")
     assert "dc.float32" not in unpinned
     assert "dc_float[" in unpinned
+
+
+# Reproducer: matmul_min_subtract's shape () input was a by-value scalar, and the C ABI passes every array by pointer.
+def test_a_zero_dimensional_argument_is_an_array_of_one_element() -> None:
+    unused, source = emit_("matmul_min_subtract")
+    assert "constant_value: dc_float[1]" in source
+    assert "np.minimum(x1, constant_value[0])" in source
+    assert "x2 - constant_value[0]" in source
+
+
+@pytest.mark.parametrize("read", ["c", "c[()]", "c[...]"])
+def test_every_spelling_of_a_zero_dimensional_array_reads_and_writes_its_element(read: str) -> None:
+    rewrite = ElementOfZeroDim({"c"})
+    assert ast.unparse(rewrite.visit(ast.parse(f"x[i] = {read} * y"))) == "x[i] = c[0] * y"
+    assert ast.unparse(rewrite.visit(ast.parse(f"{read} = x[i]"))) == "c[0] = x[i]"

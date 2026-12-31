@@ -6,7 +6,7 @@ import ast
 import copy
 import functools
 import math
-from collections.abc import Iterable, Sequence
+from collections.abc import Collection, Iterable, Sequence
 
 from hpcagent_bench.translators.numpyto_common import dtypes
 from hpcagent_bench.translators.numpyto_common.ast_build import (
@@ -48,6 +48,7 @@ __all__ = [
     "DesugarTernary",
     "DropIdentityAsarray",
     "DropSymbolAssign",
+    "ElementOfZeroDim",
     "FillOutputParamRealloc",
     "FloorDivToPyFloor",
     "FoldLiteralMath",
@@ -374,12 +375,37 @@ def declared_extent(dim: str) -> str:
 PINNED_DTYPES = {"float32": "dc.float32", "complex64": "dc.complex64"}
 
 
-def array_annotation(arr: ArrayDesc, keep_single: bool = True) -> str:
-    """``a`` of shape ``(LEN_1D,)`` float64 -> ``dc_float[LEN_1D]``; a 0-d array -> a dace scalar. ``keep_single``: a
-    single-precision array keeps its element type (:data:`PINNED_DTYPES`)."""
+class ElementOfZeroDim(ast.NodeTransformer):
+    """Read and write each of ``names``, 0-d arrays declared with one element (:func:`array_annotation`), as
+    ``name[0]``: the bare name, ``name[()]`` and ``name[...]`` alike."""
+
+    __slots__ = ("names",)
+
+    def __init__(self, names: Collection[str]) -> None:
+        self.names = names
+
+    def visit_Name(self, node: ast.Name) -> ast.Name | ast.Subscript:
+        """Index the bare name."""
+        if node.id not in self.names:
+            return node
+        array = ast.Name(id=node.id, ctx=ast.Load())
+        return ast.copy_location(ast.Subscript(value=array, slice=ast.Constant(value=0), ctx=node.ctx), node)
+
+    def visit_Subscript(self, node: ast.Subscript) -> ast.AST:
+        """A 0-d array has one element, so whatever its index says is element 0."""
+        if isinstance(node.value, ast.Name) and node.value.id in self.names:
+            node.slice = ast.Constant(value=0)
+            return node
+        return self.generic_visit(node)
+
+
+def array_annotation(arr: ArrayDesc, keep_single: bool = True, nested: bool = False) -> str:
+    """``a`` of shape ``(LEN_1D,)`` float64 -> ``dc_float[LEN_1D]``. A 0-d array is a pointer in the C ABI, so the kernel
+    takes one element, and a ``nested`` helper takes the value. ``keep_single``: a single-precision array keeps its
+    element type (:data:`PINNED_DTYPES`)."""
     dtype = (PINNED_DTYPES.get(arr.dtype) if keep_single else None) or dace_dtype(arr.dtype)
     if not arr.shape:
-        return dtype
+        return dtype if nested else f"{dtype}[1]"
     return f"{dtype}[{', '.join(declared_extent(s) for s in arr.shape)}]"
 
 
