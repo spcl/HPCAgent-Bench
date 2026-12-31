@@ -658,7 +658,7 @@ def give_zero_dim_arrays_a_length(sdfg: dace.SDFG, kwargs: dict[str, ArgValue]) 
     from dace import data as dace_data
 
     for name, value in list(kwargs.items()):
-        if is_numpy_array(value) and value.ndim == 0 and isinstance(sdfg.arrays.get(name), dace_data.Array):
+        if isinstance(value, np.ndarray) and value.ndim == 0 and isinstance(sdfg.arrays.get(name), dace_data.Array):
             kwargs[name] = value.reshape(1)
 
 
