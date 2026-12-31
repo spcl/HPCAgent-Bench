@@ -287,7 +287,8 @@ def test_the_launch_file_submits_one_held_shard_of_the_staged_worklist(
 ) -> None:
     text = j1_preflight.launch_script(plan, tmp_path / "run", "a123")
     assert "--hold" in text
-    assert "--nodes 1 --ntasks-per-node 1 grade-under.sbatch" in text  # one shard: a block's grades run back to back
+    assert "--nodes 1 --ntasks-per-node 1 grade-under.sbatch" in text
+    assert text.endswith(" --one-worker\n")  # a block's grades run back to back
     assert "--system beverin --account a123" in text
     assert f"{tmp_path / 'run' / 'worklist.jsonl'} {tmp_path / 'run' / 'grades'}" in text
     assert "--aa" not in text  # the A/A is of one source graded twice, never the baseline calibration
