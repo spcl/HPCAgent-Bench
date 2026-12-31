@@ -129,3 +129,19 @@ def test_a_host_only_run_never_imports_cupy_and_writes_the_logical_output_tiles(
     assert float(gathered["y"][0]) == float(sum(range(1, N + 1)))
     assert result.convert_in == [0.0] * K
     assert result.convert_out == [0.0] * K
+
+
+def test_the_warmup_adds_nothing_to_the_mpi_time_bracket(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Reproducer (never remove): the warmup, where MPI connects the ranks, opened a bracket too, so the shim's mean
+    # MPI time came out above the timed call it was part of (1676 against 655 us).
+    events: list[str] = []
+    install_fakes(monkeypatch, events, with_cupy=False)
+    note_level = lambda level: events.append(f"bracket {level}")
+    monkeypatch.setattr(sys.modules["mpi4py"].MPI, "Pcontrol", note_level)
+    draw = draw_for(tmp_path, [])
+    mpi_shard_driver.run_tile_draw(draw, 0, FakeCart(events), tmp_path)
+    called = [event for event in events if event != "barrier"]
+    timed = ["bracket 1", "kernel", "bracket 0"]
+    assert called == ["bracket 0", "kernel", "bracket 0", *timed * K]
