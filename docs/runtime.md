@@ -91,7 +91,7 @@ given as `--runtime` (the launchers pass `CONTAINER_RUNTIME`), so no caller bran
 | `podman`, `docker` | `<runtime> run --rm --network host --env NAME ... [GPU flags] --volume <mount> <image>`; podman adds `--security-opt unmask=ALL` for the seal, docker `--security-opt seccomp=unconfined --security-opt systempaths=unconfined` (its default seccomp profile refuses the seal's namespaces, so a docker step filters no syscalls: the seal is the isolation) | an image reference |
 
 The agent's root filesystem (the preinstalled libraries) is the one hardening a site opts into:
-`isolation.agent_rootfs` (`HPCAGENT_BENCH_ISOLATION_AGENT_ROOTFS`; `writable`, the default and today's behavior,
+`isolation.agent_rootfs` (`writable`, the default and today's behavior,
 or `read-only`) starts an AGENT step of docker or podman with `--read-only` and its scratch (`/tmp`, `/dev/shm`)
 as writable tmpfs (`rw,nosuid,nodev,exec`: the launch venv's binaries and the JIT's objects run and load from
 `/tmp`), and an apptainer agent with that scratch as binds (a SIF rootfs is immutable by default, so its table row

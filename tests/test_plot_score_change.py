@@ -1161,6 +1161,7 @@ def test_a_difference_label_sits_above_both_intervals_not_on_the_treated_mark() 
     """Beside the bracket the label landed on the treated mark, which is only ``dodge`` away."""
     import matplotlib.pyplot as plt
 
+    plotstyle.apply()  # as every figure entry does: the panel below is sized for the plots' own font
     fig, ax = plt.subplots()
     row = efficacy_layout.SetupRow("qwen38", "HIP", "#1f77b4", setup(4.0, 5.0), setup(4.5, 6.0))
     efficacy_draw.draw_measure_row(ax, [row], Measure.SPEEDUP, "^", {}, differences=frozenset({("qwen38", "HIP")}))

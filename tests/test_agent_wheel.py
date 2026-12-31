@@ -8,7 +8,6 @@ import pathlib
 import shutil
 import subprocess
 import sys
-import sysconfig
 import zipfile
 
 from hpcagent_agent import prompt_blocks
@@ -72,7 +71,9 @@ def test_the_built_wheels_resolve_every_packets_prompts_without_the_checkout(tmp
     python = venv / "bin" / "python"
     subprocess.run([uv, "pip", "install", "-q", "--no-deps", "--python", str(python), *dist.glob("*.whl")], check=True)
     (venv_site,) = venv.glob("lib/python*/site-packages")
-    (venv_site / "dependencies.pth").write_text(sysconfig.get_paths()["purelib"] + "\n", encoding="utf-8")
+    # Every site directory: an image's launch venv takes most packages from the image's own venv.
+    sites = [entry for entry in sys.path if pathlib.Path(entry).name in ("site-packages", "dist-packages")]
+    (venv_site / "dependencies.pth").write_text("\n".join(sites) + "\n", encoding="utf-8")
     # The packet vocabulary reads the site directory (models, studies), which no wheel carries: it is the checkout's.
     env = {**os.environ, paths.EXPERIMENTS_ENV: str(paths.EXPERIMENTS_DIR)}
     env.pop("PYTHONPATH", None)

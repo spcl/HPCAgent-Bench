@@ -24,6 +24,7 @@ SKIP_DIRS = frozenset(
         ".cache",
         ".ruff_cache",
         ".scratch",
+        "build",
         ".venv",
         "__pycache__",
         "docs",

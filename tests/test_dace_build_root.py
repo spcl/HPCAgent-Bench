@@ -20,28 +20,25 @@ def clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.parametrize(
-    ("env", "expected", "under_scratch"),
+    ("env", "expected"),
     [
         pytest.param(
             {"JIT_CACHE_ROOT": "/scratch/.hpcagentbench-cache", "SCRATCH": "/scratch"},
             pathlib.Path("/scratch/.hpcagentbench-cache/dace_numeric"),
-            True,
             id="jit-cache-root-set",
         ),
         # Without a JIT cache root the build tree is in the checkout, never under scratch.
         pytest.param(
             {"SCRATCH": "/scratch", "HPCAGENT_BENCH_CACHE": "/scratch/.hpcagentbench-cache"},
             paths.ROOT / ".cache" / "jit" / "dace_numeric",
-            False,
             id="no-jit-cache-root",
         ),
     ],
 )
 def test_the_build_tree_lives_under_the_jit_cache_root(
-    monkeypatch: pytest.MonkeyPatch, env: dict[str, str], expected: pathlib.Path, under_scratch: bool
+    monkeypatch: pytest.MonkeyPatch, env: dict[str, str], expected: pathlib.Path
 ) -> None:
     for name, value in env.items():
         monkeypatch.setenv(name, value)
     root = no.dace_build_root()
     assert root == expected
-    assert root.is_relative_to("/scratch") is under_scratch

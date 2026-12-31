@@ -42,6 +42,10 @@ BATCH_BYTES = 2 << 30
 #: Block of the LU and of the triangular solves, and the tile of the panel solves and updates.
 NB = 64
 TILE = 64
+#: The same tile on a GeForce GPU: a complex product holds its four fp64 operands in shared memory, 128 KB at 64 x 64, and
+#: those GPUs have about 100 KB (compute capability 8.6 and 8.9).
+SMALL_TILE = 32
+SMALL_MEMORY_GPUS = ((8, 6), (8, 9))
 
 #: (rows, columns, warps) tiles of the two-dimensional kernels.
 TILES_2D = ((32, 32, 4), (64, 32, 4), (32, 64, 4), (64, 64, 8), (128, 32, 8), (16, 128, 4))
@@ -388,7 +392,9 @@ def contour_integral(
     blocks = triton.cdiv(NR, NB)
     inverses = torch.empty(chunk * blocks * 4 * NB * NB, dtype=sdtype, device=device)
     orders = torch.empty(chunk * blocks * 2 * NB, dtype=torch.int32, device=device)
-    column_tiles = triton.cdiv(NM, TILE)
+    small = torch.version.cuda is not None and torch.cuda.get_device_capability(device) in SMALL_MEMORY_GPUS
+    tile = SMALL_TILE if small else TILE
+    column_tiles = triton.cdiv(NM, tile)
     for first in range(0, points, chunk):
         count = min(chunk, points - first)
         z = z_all[first : first + count]
@@ -398,12 +404,12 @@ def contour_integral(
         # Blocked right-looking LU with pivoting among the 2 NB rows from each block (three launches a block).
         for k in range(0, NR, NB):
             lu_diagonal[(count,)](Tz_real, Tz_imag, inverses, orders, NR, k, NB=NB, num_warps=8)
-            tiles = triton.cdiv(NR - k - NB, TILE)
+            tiles = triton.cdiv(NR - k - NB, tile)
             if tiles > 0:
                 lu_panel[(2 * tiles - 1, count)](
-                    Tz_real, Tz_imag, inverses, orders, NR, k, tiles - 1, NB=NB, TILE=TILE, num_warps=4
+                    Tz_real, Tz_imag, inverses, orders, NR, k, tiles - 1, NB=NB, TILE=tile, num_warps=4
                 )
-                lu_update[(tiles, tiles, count)](Tz_real, Tz_imag, NR, k, NB=NB, TILE=TILE, num_warps=4)
+                lu_update[(tiles, tiles, count)](Tz_real, Tz_imag, NR, k, NB=NB, TILE=tile, num_warps=4)
         # X = U^-1 L^-1 Y by blocks: solve a block row with its stored inverse, then update the unsolved rows.
         X_real[:count].copy_(Y_real.expand(count, NR, NM))
         X_imag[:count].copy_(Y_imag.expand(count, NR, NM))
@@ -412,12 +418,12 @@ def contour_integral(
             for block in order:
                 k = block * NB
                 solve_block[(column_tiles, count)](
-                    inverses, orders, X_real, X_imag, NR, NM, k, UPPER=upper, NB=NB, TILE=TILE, num_warps=4
+                    inverses, orders, X_real, X_imag, NR, NM, k, UPPER=upper, NB=NB, TILE=tile, num_warps=4
                 )
                 rows = k if upper else NR - k - NB
                 if rows > 0:
-                    solve_update[(triton.cdiv(rows, TILE), column_tiles, count)](
-                        Tz_real, Tz_imag, X_real, X_imag, NR, NM, k, UPPER=upper, NB=NB, TILE=TILE, num_warps=4
+                    solve_update[(triton.cdiv(rows, tile), column_tiles, count)](
+                        Tz_real, Tz_imag, X_real, X_imag, NR, NM, k, UPPER=upper, NB=NB, TILE=tile, num_warps=4
                     )
         accumulate[lambda meta: (triton.cdiv(NR, meta["BLOCK_SIZE_N"]), triton.cdiv(NM, meta["BLOCK_SIZE_M"]))](
             X_real, X_imag, P0_real, P1_real, z, count, radius_sq, NR, NM
