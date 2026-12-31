@@ -16,6 +16,7 @@ from typing import Any
 
 import pydantic
 
+from hpcagent_agent import compiler_log
 from hpcagent_agent.gpu_targets import cuda_arch_flag, detect_gfx, detect_sm
 from hpcagent_agent.tools import http_json, syntax_check
 from hpcagent_agent.tools.registry import Spec, tool
@@ -128,6 +129,10 @@ class BuildCheckInput(pydantic.BaseModel):
     source_file: str = pydantic.Field(description="Path to the file to build, as you would send it to the judge.")
 
 
+#: The grade compiles host code for this CPU: without it an AVX-512 or SVE intrinsic does not build here.
+NATIVE = "-march=native"
+
+
 def command_for(language: str, source: pathlib.Path, out: pathlib.Path) -> list[str] | None:
     """The build line for ``language``; None when this image has no compiler for it."""
     std = syntax_check.LANGUAGE_DIALECT.get(language, ())
@@ -135,11 +140,11 @@ def command_for(language: str, source: pathlib.Path, out: pathlib.Path) -> list[
         if not shutil.which("nvcc"):
             return None
         arch = cuda_arch_flag(detect_sm())
-        return ["nvcc", *std, *arch.split(), "-c", str(source), "-o", str(out)]
+        return ["nvcc", *std, *arch.split(), "-c", str(source), "-o", str(out), f"-Xcompiler={NATIVE}"]
     if language == "hip":
         if not shutil.which("hipcc"):
             return None
-        return ["hipcc", *std, f"--offload-arch={detect_gfx()}", "-c", str(source), "-o", str(out)]
+        return ["hipcc", NATIVE, "-fopenmp", *std, f"--offload-arch={detect_gfx()}", "-c", str(source), "-o", str(out)]
     if language == "softhier":
         gcc = shutil.which("riscv32-unknown-elf-gcc")
         if gcc is None:
@@ -150,7 +155,7 @@ def command_for(language: str, source: pathlib.Path, out: pathlib.Path) -> list[
     compiler = syntax_check.compiler_for(language)
     if compiler is None:
         return None
-    return [*compiler, "-fopenmp", "-Wall", *std, "-c", str(source), "-o", str(out)]
+    return [*compiler, NATIVE, "-fopenmp", "-Wall", *std, "-c", str(source), "-o", str(out)]
 
 
 def first_class(line: str) -> str:
@@ -158,17 +163,9 @@ def first_class(line: str) -> str:
     return next((name for name, pattern, note in CLASSES if pattern.search(line)), "")
 
 
-#: The compilers' closing tallies ("1 error generated.", "Ptx assembly aborted due to errors"): no content.
-TALLY = re.compile(r"^\d+ errors? (generated|detected)|aborted due to errors")
-
-
 def error_lines(log: str) -> list[str]:
-    """The log's lines that report an error: no include trail, caret line or closing tally."""
-    return [
-        line
-        for line in log.splitlines()
-        if "error" in line.lower() and not line.lstrip().startswith(("In file included", "|")) and not TALLY.match(line)
-    ]
+    """The log's lines that report an error: no warning, include trail, quoted source or closing tally."""
+    return [line for line in log.splitlines() if compiler_log.is_error(line)]
 
 
 #: The note of an error line no class of :data:`CLASSES` matches.
