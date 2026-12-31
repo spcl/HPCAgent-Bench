@@ -63,6 +63,7 @@ __all__ = [
     "Workload",
     "archive_root",
     "baseline_device",
+    "being_built",
     "cache_key",
     "child_result",
     "child_timeout",
@@ -199,6 +200,16 @@ def locked(path: pathlib.Path) -> Iterator[None]:
         yield
 
 
+def being_built(path: pathlib.Path) -> bool:
+    """Whether Inductor's C++ builder has not finished the listed file ``path``. The compiler writes ``<name>.so`` in place,
+    and the builder keeps the folder ``<name>_CxxBuild`` beside it from before the compile until after it: a file that
+    was there before this looks, without that folder, is whole. A killed builder leaves the folder, and its half file is
+    never archived."""
+    from torch._inductor import cpp_builder
+
+    return path.with_name(f"{path.stem}_{cpp_builder._BUILD_TEMP_DIR}").exists()
+
+
 @dataclasses.dataclass(frozen=True, slots=True)
 class CacheLayer:
     """One key's node-local working directory and the shared archive it is seeded from: a directory of parts, each
@@ -251,10 +262,13 @@ class CacheLayer:
             return tar.getnames()
 
     def publish(self) -> None:
-        """Write the files of the working directory that no part holds as one new part, atomically."""
+        """Write the files of the working directory that no part holds as one new part, atomically. What another child is
+        still compiling stays out, and that child publishes it."""
         with self.lock():
             files = {str(path.relative_to(self.work)): path for path in self.work.rglob("*") if path.is_file()}
-            fresh = sorted(files.keys() - self.archived() - {SEEDED_MARKER})
+            fresh = sorted(
+                name for name in files.keys() - self.archived() - {SEEDED_MARKER} if not being_built(files[name])
+            )
             if not fresh:
                 return
             part = self.archive / f"{uuid.uuid4().hex}{PART_SUFFIX}"
