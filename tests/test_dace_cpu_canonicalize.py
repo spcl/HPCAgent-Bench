@@ -158,7 +158,7 @@ def test_a_block_set_on_the_offloaded_program_is_the_block_its_kernel_launches_w
 
     def set_block(program: dace.SDFG) -> None:
         for node, state in program.all_nodes_recursive():
-            if isinstance(node, dace.nodes.MapEntry) and node.map.schedule is dace.ScheduleType.GPU_Device:
+            if isinstance(node, dace.nodes.MapEntry) and node.map.schedule == dace.ScheduleType.GPU_Device:
                 offloaded.append(node.map.gpu_block_size)
                 node.map.gpu_block_size = [8, 8, 1]
 
@@ -170,8 +170,8 @@ def test_a_block_set_on_the_offloaded_program_is_the_block_its_kernel_launches_w
     kernels = [
         node.map
         for node, state in sdfg.all_nodes_recursive()
-        if isinstance(node, dace.nodes.MapEntry) and node.map.schedule is dace.ScheduleType.GPU_Device
+        if isinstance(node, dace.nodes.MapEntry) and node.map.schedule == dace.ScheduleType.GPU_Device
     ]
     # The pipeline's own pick is [64, 1, 1]. dace-extended 1.2.0 tiles the kernel per thread (BlockTileKernels), a
     # step the block does not set.
-    assert kernels and all(kernel.gpu_block_size == [8, 8, 1] for kernel in kernels)
+    assert kernels and all(tuple(kernel.gpu_block_size) == (8, 8, 1) for kernel in kernels)
