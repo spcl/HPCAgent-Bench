@@ -2413,6 +2413,16 @@ def test_apply_takes_a_regrade_that_leaves_one_mode(tmp_path: pathlib.Path, regr
     assert [used for unused, used in final_modes(db)] == [mode, mode if regraded == 2 else "torch-eager-gpu"]
 
 
+def test_modes_that_were_mixed_before_do_not_stop_another_regrade(tmp_path: pathlib.Path) -> None:
+    db, submissions = submitted(tmp_path)
+    for ts, (submission, mode) in enumerate(
+        zip(submissions, ("torch-eager-gpu", "torch-default-gpu"), strict=True), 100
+    ):
+        mode_final(db, submission, ts, mode)
+    grade_under.apply_shards(db, [])
+    assert [used for unused, used in final_modes(db)] == ["torch-eager-gpu", "torch-default-gpu"]
+
+
 @pytest.mark.parametrize(
     "other",
     [
