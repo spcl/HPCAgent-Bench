@@ -1812,4 +1812,16 @@ def test_a_zero_dimensional_argument_is_an_array_of_one_element() -> None:
 def test_every_spelling_of_a_zero_dimensional_array_reads_and_writes_its_element(read: str) -> None:
     rewrite = ElementOfZeroDim({"c"})
     assert ast.unparse(rewrite.visit(ast.parse(f"x[i] = {read} * y"))) == "x[i] = c[0] * y"
-    assert ast.unparse(rewrite.visit(ast.parse(f"{read} = x[i]"))) == "c[0] = x[i]"
+    assert ast.unparse(rewrite.visit(ast.parse(f"{read} += x[i]"))) == "c[0] += x[i]"
+
+
+@pytest.mark.parametrize("element", ["c[()]", "c[...]"])
+def test_an_assigned_element_of_a_zero_dimensional_array_is_written(element: str) -> None:
+    assert ast.unparse(ElementOfZeroDim({"c"}).visit(ast.parse(f"{element} = x[i]"))) == "c[0] = x[i]"
+
+
+# Reproducer: `c = c * 2` binds a local in numpy, and the rewrite wrote it into the caller's array.
+@pytest.mark.parametrize("statement", ["c = c * 2", "d, c = x, y"])
+def test_a_zero_dimensional_argument_that_is_bound_again_is_refused(statement: str) -> None:
+    with pytest.raises(ValueError, match="0-d array c"):
+        ElementOfZeroDim({"c"}).visit(ast.parse(statement))

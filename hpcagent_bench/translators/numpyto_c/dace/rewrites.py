@@ -384,6 +384,14 @@ class ElementOfZeroDim(ast.NodeTransformer):
     def __init__(self, names: Collection[str]) -> None:
         self.names = names
 
+    def visit_Assign(self, node: ast.Assign) -> ast.AST:
+        """Refuse ``name = ...``: numpy binds a local there, and ``name[0] = ...`` would write into the caller's array."""
+        for target in node.targets:
+            for name in ast.walk(target):
+                if isinstance(name, ast.Name) and isinstance(name.ctx, ast.Store) and name.id in self.names:
+                    raise ValueError(f"the 0-d array {name.id} is assigned a new value: use another name for the local")
+        return self.generic_visit(node)
+
     def visit_Name(self, node: ast.Name) -> ast.Name | ast.Subscript:
         """Index the bare name."""
         if node.id not in self.names:
