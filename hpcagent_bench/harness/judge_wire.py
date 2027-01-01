@@ -7,6 +7,7 @@ the shape stdlib ``json`` in the agent containers reads."""
 
 import enum
 from collections.abc import Mapping
+from typing import Annotated
 
 import pydantic
 from hpcagent_agent.coded import Coded
@@ -117,6 +118,8 @@ class RequestFields(pydantic.BaseModel):
     residency: Residency | None = None
     reps: int | None = None
     threads: int | list[int] | None = None
+    #: The rank counts to run a distributed task at (``distributed_profile.ranks_refusal`` bounds them).
+    ranks: Annotated[list[int], pydantic.Field(min_length=1)] | None = None
     device_kernel: str | None = None
     counters: bool | None = None
     counter_group: str | None = None

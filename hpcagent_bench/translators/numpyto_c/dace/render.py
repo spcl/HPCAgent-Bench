@@ -35,6 +35,7 @@ from hpcagent_bench.translators.numpyto_c.dace.rewrites import (
     DesugarTernary,
     DropIdentityAsarray,
     DropSymbolAssign,
+    ElementOfZeroDim,
     FillOutputParamRealloc,
     FoldLiteralMath,
     PrecisionAllocations,
@@ -227,7 +228,7 @@ def render_program(
     keep_single = not (nested and kir.opmath)
     for arg in kir.input_args:
         if arg in arrays:
-            params.append(f"{arg}: {array_annotation(arrays[arg], keep_single)}")
+            params.append(f"{arg}: {array_annotation(arrays[arg], keep_single, nested)}")
         elif arg in scalars and arg not in shape_scalars and arg not in seeded:
             params.append(f"{arg}: {dace_dtype(scalars[arg].dtype)}")
         # symbols (and scalars promoted to symbols): skip (declared at module scope below)
@@ -413,6 +414,9 @@ def render_program(
     # the argument expressions they rewrite have settled.
     if helpers:
         body = materialized_helper_args(kir, helpers, body, arr_shapes, symbol_names, default_dtype)
+    zero_dim = set() if nested else {arg for arg in kir.input_args if arg in arrays and not arrays[arg].shape}
+    if zero_dim:  # after every pass above, which know these names as values of rank 0
+        body = [ast.fix_missing_locations(ElementOfZeroDim(zero_dim).visit(stmt)) for stmt in body]
     # A kept helper's out-param: redeclare it with the extent its OWN body allocates, so the
     # closing ``hret[:] = out`` compares one expression with itself. See body_allocated_shape.
     hret = kir.return_kind if kir.return_kind in arrays else ""

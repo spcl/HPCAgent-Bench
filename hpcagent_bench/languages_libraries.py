@@ -44,6 +44,7 @@ from hpcagent_bench.openmp import context as omp_context
 __all__ = [
     "DEFAULT_LOADER_DIRS",
     "DEVICE_DRIVER_FAMILY",
+    "DRIVER_REPORT_REFS",
     "LIBRARIES_ADAPTER",
     "LIBRARY_COMPILE_PREFIXES",
     "LIBRARY_LINK_PREFIXES",
@@ -440,6 +441,9 @@ def block_omp_context(block: CompilerBlock) -> str:
     return omp_context.context_for_family(family) if family else omp_context.DEFAULT_CONTEXT
 
 
+#: Drivers whose report says more than their family's.
+DRIVER_REPORT_REFS: Mapping[str, str] = types.MappingProxyType({"hipcc": "HIP_OPT_REPORT"})
+
 #: Report family -> the flags that switch its vectorizer cost model off (``perf_reports.vect_cost_model``).
 VECT_UNLIMITED_REFS: Mapping[str, str] = types.MappingProxyType(
     {"gcc": "GCC_VECT_UNLIMITED", "llvm": "CLANG_VECT_UNLIMITED"}
@@ -452,20 +456,21 @@ def vect_cost_model() -> VectCostModel:
 
 
 @functools.lru_cache(maxsize=None, typed=True)
-def base_report_flags(family: str) -> str:
-    """:data:`REPORT_REFS` resolved to flags; ``""`` for a family with no report channel."""
-    ref = REPORT_REFS.get(family)
+def base_report_flags(family: str, driver: str = "") -> str:
+    """The report flags of ``driver`` (:data:`DRIVER_REPORT_REFS`), else of its ``family`` (:data:`REPORT_REFS`), which
+    only narrate the build; ``""`` for a family with no report channel."""
+    ref = DRIVER_REPORT_REFS.get(driver) or REPORT_REFS.get(family)
     if ref is None:
         return ""
     if not modules.defines(flags, ref):
-        raise KeyError(f"REPORT_REFS[{family!r}] = {ref!r} is not a constant in hpcagent_bench.flags")
+        raise KeyError(f"the report flags {ref!r} of {driver or family!r} are not a constant in hpcagent_bench.flags")
     return flag_constant(ref)
 
 
-def family_report_flags(family: str) -> str:
-    """The family's report flags plus its cost-model switch under ``perf_reports.vect_cost_model`` ``unlimited``
-    (not cached: config may change per run)."""
-    report = base_report_flags(family)
+def family_report_flags(family: str, driver: str = "") -> str:
+    """:func:`base_report_flags` for the ``--opt-reports`` compile: plus the family's cost-model switch under
+    ``perf_reports.vect_cost_model`` ``unlimited`` (not cached: config may change per run)."""
+    report = base_report_flags(family, driver)
     unlimited = VECT_UNLIMITED_REFS.get(family) if report and vect_cost_model() is VectCostModel.UNLIMITED else None
     return f"{report} {flag_constant(unlimited)}" if unlimited else report
 
@@ -473,7 +478,8 @@ def family_report_flags(family: str) -> str:
 def report_flags(lang: Language, *, compiler: str | None = None) -> str:
     """The optimization-report flags for ``lang`` (or a ``compiler`` block); ``""`` for a compiler with no report
     channel."""
-    return family_report_flags(block_family(resolved_compiler_for(lang, compiler).block))
+    block = resolved_compiler_for(lang, compiler).block
+    return family_report_flags(block_family(block), block.cc)
 
 
 def mpi_wrapper_flags(wrapper_cc: str) -> tuple[list[str], list[str]]:

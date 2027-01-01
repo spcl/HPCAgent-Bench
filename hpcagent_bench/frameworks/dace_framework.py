@@ -107,6 +107,7 @@ __all__ = [
     "device_copy_func",
     "device_staging_module",
     "enforce_gpu_residency",
+    "give_zero_dim_arrays_a_length",
     "local_gpu_arch",
     "mpi_rank",
     "pin_build_caching",
@@ -651,6 +652,16 @@ def stage_device_arguments(sdfg: dace.SDFG, kwargs: dict[str, ArgValue], cupy: D
             kwargs[name] = stage_to_device(cupy, value)
 
 
+def give_zero_dim_arrays_a_length(sdfg: dace.SDFG, kwargs: dict[str, ArgValue]) -> None:
+    """Pass, in place, every 0-d host array whose descriptor is an array as one element of the same memory: DaCe takes a
+    numpy array without a shape for a by-value scalar."""
+    from dace import data as dace_data
+
+    for name, value in list(kwargs.items()):
+        if isinstance(value, np.ndarray) and value.ndim == 0 and isinstance(sdfg.arrays.get(name), dace_data.Array):
+            kwargs[name] = value.reshape(1)
+
+
 class TimedCompiledSDFG:
     """Callable wrapper around a ``CompiledSDFG`` that exposes ``.sdfg`` (release-agnostic)."""
 
@@ -1054,8 +1065,10 @@ class DaceFramework(Framework):
         kwargs.update(self.shape_symbols(impl, bench, resolved, kwargs))
         if declared is not None:
             kwargs.update(bind_closure_arrays(self.import_kernel(bench), declared))
-        if isinstance(impl, TimedCompiledSDFG) and self.column.arch is Arch.GPU:
-            stage_device_arguments(impl.sdfg, kwargs, device_staging_module())
+        if isinstance(impl, TimedCompiledSDFG):
+            give_zero_dim_arrays_a_length(impl.sdfg, kwargs)
+            if self.column.arch is Arch.GPU:
+                stage_device_arguments(impl.sdfg, kwargs, device_staging_module())
         return [], kwargs
 
     def arg_renames(self, bench: Benchmark) -> dict[str, str]:

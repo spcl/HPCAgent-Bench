@@ -53,6 +53,19 @@ def test_a_host_buffer_for_a_device_descriptor_is_staged(staged: bool) -> None:
         assert kwargs == {"x": already, "table": table, "alpha": 2.0, "N": 8}
 
 
+# Reproducer: DaCe refused matmul_min_subtract's shape () input for the one-element array its program declares.
+def test_a_zero_dimensional_host_array_reaches_an_array_descriptor_as_one_element() -> None:
+    sdfg = dace.SDFG("one_element")
+    sdfg.add_array("c", [1], dace.float64)
+    sdfg.add_scalar("alpha", dace.float64)
+    c, alpha = np.array(3.0), np.array(2.0)
+    kwargs = {"c": c, "alpha": alpha, "N": 8}
+    dace_framework.give_zero_dim_arrays_a_length(sdfg, kwargs)
+    assert kwargs["c"].shape == (1,)
+    assert np.shares_memory(kwargs["c"], c)
+    assert kwargs["alpha"] is alpha
+
+
 class FakeSpec:
     input_args = ("A", "x")
     output_args = ("x",)
