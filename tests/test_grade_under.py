@@ -2335,3 +2335,107 @@ def test_a_fused_runs_setups_folder_gives_a_setup_its_grading_keys(tmp_path: pat
     setup = "study-qwen38-hip-icml-preview-on+lang"
     (tmp_path / f"{setup}.env").write_text("HPCAGENT_BENCH_MEASUREMENT_BASELINE=triton-gpu\n", encoding="utf-8")
     assert grade_under_setups.setup_env(setup, [tmp_path]).settings == {"measurement.baseline": "triton-gpu"}
+
+
+def submitted(root: pathlib.Path, **values: Any) -> tuple[pathlib.Path, list[int]]:  # noqa: ANN401
+    """A results DB under ``root`` with two submissions of kernel k1, by two episodes of one setup."""
+    db = judge_shard(root)
+    with contextlib.closing(record_identity.connect(str(db))) as conn:
+        results_db.ensure_episode(conn, SETUP, f"{RUN}-b", JOB, slot=2)
+        conn.commit()
+    return db, [
+        add_grade(db, "k1", ts, episode=episode, **credited(2.0, "mwd-v2") | values)
+        for ts, episode in ((10, RUN), (11, f"{RUN}-b"))
+    ]
+
+
+def mode_final(db: pathlib.Path, submission: int, ts: int, mode: str, **values: Any) -> None:  # noqa: ANN401
+    """A solved ``torch-fastest`` final of ``submission`` on one input, which divided by ``mode``."""
+    with connect(db) as conn:
+        (label,) = conn.execute(
+            "SELECT r.label FROM episodes r JOIN grades g ON g.episode_id = r.id WHERE g.id = ?", (submission,)
+        ).fetchone()
+    final = {"correct": 1, "status": "graded", "denominator": "torch-fastest", "gpu": "MI300A"}
+    grade_id = add_grade(
+        db,
+        "k1",
+        ts,
+        kind="final",
+        episode=label,
+        of_grade_id=submission,
+        timing_reduction=timing.FINAL_GRADE_REDUCTION,
+        **final | values,
+    )
+    with contextlib.closing(record_identity.connect(str(db))) as conn:
+        results_db.add_cells(conn, grade_id, [{"label": "in0", "baseline": mode, "ratio": 2.0}])
+        conn.commit()
+
+
+def final_modes(db: pathlib.Path) -> list[tuple[int, str]]:
+    with connect(db) as conn:
+        return [
+            tuple(row)
+            for row in conn.execute(
+                "SELECT g.ts_ms, c.baseline FROM grades g JOIN grade_cells c ON c.grade_id = g.id "
+                "WHERE g.kind = 'final' ORDER BY g.of_grade_id"
+            )
+        ]
+
+
+def study_and_shard(tmp_path: pathlib.Path, regraded: int, mode: str) -> tuple[pathlib.Path, pathlib.Path]:
+    """A study whose two finals divided by eager, and a shard that regraded the first ``regraded`` of them in ``mode``."""
+    db, submissions = submitted(tmp_path)
+    shard, copies = submitted(tmp_path / "shard")
+    for ts, submission in enumerate(submissions, 100):
+        mode_final(db, submission, ts, "torch-eager-gpu")
+    for ts, submission in enumerate(copies[:regraded], 200):
+        mode_final(shard, submission, ts, mode)
+    return db, shard
+
+
+# Reproducer: a regrade of some finals in a new image divided them by another PyTorch mode than the rest, and apply
+# wrote them beside each other.
+def test_apply_refuses_to_leave_one_kernel_with_two_pytorch_modes(tmp_path: pathlib.Path) -> None:
+    db, shard = study_and_shard(tmp_path, 1, "torch-default-gpu")
+    before = final_modes(db)
+    with pytest.raises(grade_under.MixedModesError) as refused:
+        grade_under.apply_shards(db, [shard])
+    message = str(refused.value)
+    assert "k1 (float64, MI300A" in message and "torch-default-gpu and torch-eager-gpu" in message
+    assert f"grade-under worklist --db {db.resolve()} --stale-before " in message
+    assert final_modes(db) == before
+
+
+@pytest.mark.parametrize(("regraded", "mode"), [(2, "torch-default-gpu"), (1, "torch-eager-gpu")])
+def test_apply_takes_a_regrade_that_leaves_one_mode(tmp_path: pathlib.Path, regraded: int, mode: str) -> None:
+    db, shard = study_and_shard(tmp_path, regraded, mode)
+    grade_under.apply_shards(db, [shard])
+    assert [used for unused, used in final_modes(db)] == [mode, mode if regraded == 2 else "torch-eager-gpu"]
+
+
+def test_modes_that_were_mixed_before_do_not_stop_another_regrade(tmp_path: pathlib.Path) -> None:
+    db, submissions = submitted(tmp_path)
+    for ts, (submission, mode) in enumerate(
+        zip(submissions, ("torch-eager-gpu", "torch-default-gpu"), strict=True), 100
+    ):
+        mode_final(db, submission, ts, mode)
+    grade_under.apply_shards(db, [])
+    assert [used for unused, used in final_modes(db)] == ["torch-eager-gpu", "torch-default-gpu"]
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        {"mode": "torch-default-cpu", "cpu": "EPYC"},
+        {"mode": "torch-default-gpu", "gpu": "GH200"},
+        {"mode": "torch-default-gpu", "datatype": "bf16"},
+        {"mode": "torch-default-gpu", "correct": 0},
+    ],
+)
+def test_finals_that_do_not_compare_may_differ_in_their_mode(tmp_path: pathlib.Path, other: dict[str, Any]) -> None:
+    """Each device model and datatype has a choice of its own, and an unsolved final divides nothing."""
+    db, (first, second) = submitted(tmp_path)
+    mode_final(db, first, 100, "torch-eager-gpu")
+    mode_final(db, second, 101, **other)
+    grade_under.apply_shards(db, [])
+    assert len(final_modes(db)) == 2
