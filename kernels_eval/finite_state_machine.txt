@@ -4,4 +4,3 @@ dfa
 huffman_decode
 kmp
 nfa_frontier
-utf8_validate
